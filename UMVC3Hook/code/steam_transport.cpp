@@ -5,6 +5,7 @@
 
 #include <Windows.h>
 #include <atomic>
+#include <cstdio>
 
 extern void HookLog(const char* fmt, ...);
 
@@ -26,6 +27,10 @@ static constexpr DWORD JITTER_WINDOW_MS = 500;
 static int32_t g_jitterWindowPeakUsec = -1;
 static DWORD g_jitterWindowStartTick = 0;
 static DWORD g_bridgeCreatedTick = 0;
+// For the hold log (SteamTransport_TakeGaps): messages from Steam, and the
+// longest time between two deliveries and between two runs of the pump.
+static std::atomic<uint32_t> g_gapMessages{0}, g_gapSilenceMs{0}, g_gapPauseMs{0};
+static DWORD g_lastReceiveTick = 0, g_lastPumpTick = 0; // bridge thread only
 
 // The route Steam is carrying the connection on. Steam may move a live
 // connection between its direct and relayed transports at any time.
@@ -153,6 +158,10 @@ static constexpr enet_uint32 kLoopbackHandoffTimeoutMs = 10 * 60 * 1000;
 static bool PumpBridgeOnce()
 {
     if (!g_bridgeRunning || g_bridgePumpLock.test_and_set()) return false;
+    const DWORD pumpTick = GetTickCount();
+    if (g_lastPumpTick && pumpTick - g_lastPumpTick > g_gapPauseMs)
+        g_gapPauseMs = pumpTick - g_lastPumpTick;
+    g_lastPumpTick = pumpTick;
 
     ENetEvent event;
     while (g_bridgeHost && enet_host_service(g_bridgeHost, &event, 0) > 0) {
@@ -177,6 +186,12 @@ static bool PumpBridgeOnce()
 
     SteamNetworkingMessage_t* messages[32] = {};
     int count = g_sockets->ReceiveMessagesOnConnection(g_connection, messages, 32);
+    if (count > 0) {
+        if (g_lastReceiveTick && pumpTick - g_lastReceiveTick > g_gapSilenceMs)
+            g_gapSilenceMs = pumpTick - g_lastReceiveTick;
+        g_lastReceiveTick = pumpTick;
+        g_gapMessages += static_cast<uint32_t>(count);
+    }
     for (int i = 0; i < count; ++i) {
         SteamNetworkingMessage_t* message = messages[i];
         enet_uint32 flags = (message->m_nFlags & k_nSteamNetworkingSend_Reliable)
@@ -358,6 +373,17 @@ bool SteamTransport_CreateBridge(bool isHost, ISteamNetworkingSockets* sockets,
     }
     HookLog("SteamTransport: local ENet bridge ready (%s)\n", isHost ? "host" : "client");
     return true;
+}
+
+void SteamTransport_TakeGaps(char* out, size_t size)
+{
+    const uint32_t messages = g_gapMessages.exchange(0);
+    const uint32_t silence = g_gapSilenceMs.exchange(0), pause = g_gapPauseMs.exchange(0);
+    if (!size) return;
+    out[0] = '\0';
+    if (SteamTransport_IsActive())
+        snprintf(out, size, " | Steam delivered %u messages, longest silence %u ms, "
+                 "bridge thread longest pause %u ms", messages, silence, pause);
 }
 
 void SteamTransport_Pump()

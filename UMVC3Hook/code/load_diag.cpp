@@ -116,6 +116,17 @@ void LoadDiag_Install()
         HookLog("LoadDiag: FAILED to hook the archive decode\n");
 }
 
+bool LoadDiag_Loading()
+{
+    if (g_stretch.active) return true;
+    // Asked directly as well: a load requested during this frame is not in
+    // the stretch until the next tick.
+    using GetInstance = uint8_t*(__fastcall*)();
+    const uint8_t* resource = reinterpret_cast<GetInstance>(_addr(FN_RESOURCE_GET_INSTANCE))();
+    return resource && (*reinterpret_cast<const uint32_t*>(resource + RESOURCE_QUEUED) != 0 ||
+                        resource[RESOURCE_BUSY] != 0 || resource[RESOURCE_CURRENT_PATH] != 0);
+}
+
 void LoadDiag_Tick()
 {
     using GetInstance = uint8_t*(__fastcall*)();

@@ -1,12 +1,15 @@
 #include "frame_pacing.h"
 
+#include "controller.h"
 #include "d3d9ex.h"
+#include "load_diag.h"
 #include "mk10utils.h"
 
 #include <Windows.h>
 #include <d3d9.h>
 #include <atomic>
 #include <cmath>
+#include <cstdio>
 
 extern void HookLog(const char* fmt, ...);
 extern bool IsLaunchVsyncEnabled();
@@ -44,6 +47,11 @@ struct Ring {
 Ring g_intervals, g_starts, g_work, g_presentTime;
 LONGLONG g_lastStart = 0;   // previous frame start
 LONGLONG g_frameStart = 0;  // this frame's, until its Present
+LONGLONG g_presentedStart = 0; // the start of the frame now in Present, 0 if not seen
+
+// A frame this long after the one before it is written to the log with where
+// the time went, unless the game is loading (long frames are ordinary then).
+constexpr double kStallMs = 250.0;
 
 // Even pacing (FramePacing_BeforePresent).
 // The hold point is set from five seconds of work times: the third longest
@@ -198,6 +206,40 @@ bool BoostWaitingThread()
     return registered;
 }
 
+// Called after every Present of the game's device, outside the lock.
+void LogStall(LONGLONG previousPresent, LONGLONG frameStart, LONGLONG beforePresent, LONGLONG now)
+{
+    // What the frames up to this one spent on netcode, by difference.
+    static int64_t lastWaitQpc = 0;
+    static uint32_t lastResimulated = 0;
+    int64_t waitQpc;
+    uint32_t resimulated;
+    Controller_GetLagTotals(&waitQpc, &resimulated);
+    const double inputWaitMs = (waitQpc - lastWaitQpc) * g_qpcToMs;
+    const uint32_t resimulatedFrames = resimulated - lastResimulated;
+    lastWaitQpc = waitQpc;
+    lastResimulated = resimulated;
+
+    if (!previousPresent || (now - previousPresent) * g_qpcToMs < kStallMs) return;
+    if (LoadDiag_Loading()) return;
+    char parts[96];
+    if (frameStart >= previousPresent && beforePresent >= frameStart)
+        snprintf(parts, sizeof(parts), "%.0f ms before the frame began, %.0f ms of work, %.0f ms in Present",
+                 (frameStart - previousPresent) * g_qpcToMs, (beforePresent - frameStart) * g_qpcToMs,
+                 (now - beforePresent) * g_qpcToMs);
+    else // a Present with no frame start of its own
+        snprintf(parts, sizeof(parts), "%.0f ms before Present, %.0f ms in Present",
+                 (beforePresent - previousPresent) * g_qpcToMs, (now - beforePresent) * g_qpcToMs);
+    const HWND front = GetForegroundWindow();
+    DWORD frontProcess = 0;
+    if (front) GetWindowThreadProcessId(front, &frontProcess);
+    HookLog("FramePacing: the picture stood still for %.0f ms: %s | %.0f ms of it waiting for "
+            "the opponent's input, %u frames resimulated | net frame %d, window %s t=%lu\n",
+            (now - previousPresent) * g_qpcToMs, parts, inputWaitMs, resimulatedFrames,
+            Controller_GetNetFrameCount(),
+            frontProcess == GetCurrentProcessId() ? "in front" : "not in front", GetTickCount());
+}
+
 } // namespace
 
 void FramePacing_OnFrameStart()
@@ -292,6 +334,7 @@ int64_t FramePacing_BeforePresent(IDirect3DDevice9* device)
     AcquireSRWLockExclusive(&g_lock);
     const LONGLONG start = g_frameStart;
     g_frameStart = 0; // one Present per frame start; work is recorded here
+    g_presentedStart = start;
     LONGLONG target = 0;
     g_holdMs = 0.0f;
     if (start && counter.QuadPart >= start) {
@@ -356,6 +399,7 @@ void FramePacing_OnPresent(IDirect3DDevice9* device, int64_t beforeToken)
     AcquireSRWLockExclusive(&g_lock);
     if (beforeToken)
         g_presentTime.Add(static_cast<float>((counter.QuadPart - beforeToken) * g_qpcToMs));
+    const LONGLONG previousPresent = g_lastPresent, frameStart = g_presentedStart;
     if (g_lastPresent)
         g_intervals.Add(static_cast<float>((counter.QuadPart - g_lastPresent) * g_qpcToMs));
     g_lastPresent = counter.QuadPart;
@@ -374,6 +418,7 @@ void FramePacing_OnPresent(IDirect3DDevice9* device, int64_t beforeToken)
         g_log = {};
     }
     ReleaseSRWLockExclusive(&g_lock);
+    LogStall(previousPresent, frameStart, beforeToken, counter.QuadPart);
 
     if (report) {
         // early/late: frames more than 1 ms short of / over 16.67 ms.

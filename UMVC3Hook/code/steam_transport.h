@@ -24,4 +24,7 @@ int32_t SteamTransport_TakeLogJitterPeakUsec();
 // only figure available for the relay route while the match runs direct.
 void SteamTransport_SetRelayPingEstimate(int32_t pingMs);
 int32_t SteamTransport_GetRelayPingEstimate();
+// Writes what Steam delivered since the previous call (nothing when Steam is
+// not carrying the match) and starts counting again.
+void SteamTransport_TakeGaps(char* out, size_t size);
 void SteamTransport_Shutdown();

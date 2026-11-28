@@ -34,8 +34,17 @@ static constexpr bool INPUT_PROVENANCE_TRACE = false;
 static bool g_predictionBudgetExhausted = false;
 static uint64_t g_predictionBudgetExhaustedSince = 0;
 
+// One line in the log for every hold of a quarter second or more, and one
+// every five seconds while a hold lasts (LogInputHold).
+static void BeginInputHold();
+static void LogInputHold(uint64_t since, bool ended);
+static constexpr uint64_t INPUT_HOLD_LOG_MS = 250;
+
 static void ClearPredictionBudgetExhausted()
 {
+    if (g_predictionBudgetExhausted &&
+        GetTickCount64() - g_predictionBudgetExhaustedSince >= INPUT_HOLD_LOG_MS)
+        LogInputHold(g_predictionBudgetExhaustedSince, true);
     g_predictionBudgetExhausted = false;
     g_predictionBudgetExhaustedSince = 0;
 }
@@ -45,6 +54,7 @@ static void SetPredictionBudgetExhausted()
     if (!g_predictionBudgetExhausted) {
         g_predictionBudgetExhausted = true;
         g_predictionBudgetExhaustedSince = GetTickCount64();
+        BeginInputHold();
     }
 }
 
@@ -643,6 +653,9 @@ static struct GameNetStats {
     uint32_t waits, longWaits;  // the game held for the opponent's input
     int64_t waitQpc, longestWaitQpc;
     int32_t lowestDelay = INT32_MAX, highestDelay = INT32_MIN;
+    // Controller reads on consecutive frames (NotePadRead).
+    uint32_t padReads, padReadsUnder14, padReadsUnder10;
+    int64_t shortestPadGapQpc;
 } g_gameNetStats;
 
 // A delay the running game was played at: both sides of a change made
@@ -652,6 +665,17 @@ static void NoteGameDelay(int32_t delay)
     GameNetStats& s = g_gameNetStats;
     if (delay < s.lowestDelay) s.lowestDelay = delay;
     if (delay > s.highestDelay) s.highestDelay = delay;
+}
+
+// Never reset, so two readings a frame apart give what that frame spent
+// (Controller_GetLagTotals).
+static std::atomic<int64_t> g_totalInputWaitQpc{0};
+static std::atomic<uint32_t> g_totalResimulatedFrames{0};
+
+void Controller_GetLagTotals(int64_t* inputWaitQpc, uint32_t* resimulatedFrames)
+{
+    *inputWaitQpc = g_totalInputWaitQpc.load(std::memory_order_relaxed);
+    *resimulatedFrames = g_totalResimulatedFrames.load(std::memory_order_relaxed);
 }
 
 static void NoteInputWait(int64_t startQpc)
@@ -664,6 +688,7 @@ static void NoteInputWait(int64_t startQpc)
     s.waitQpc += waited;
     if (waited > s.longestWaitQpc) s.longestWaitQpc = waited;
     if (waited * 60 > g_qpcFrequency) ++s.longWaits;
+    g_totalInputWaitQpc.fetch_add(waited, std::memory_order_relaxed);
 }
 
 // Where every game ends or begins (Controller_ResetFrameEpoch).
@@ -679,12 +704,49 @@ static void LogGameNetSummary()
     else snprintf(delay, sizeof(delay), "%d-%d", s.lowestDelay, s.highestDelay);
     HookLog("Netplay: game summary: %u frames, delay %s | rollbacks %u (avg %.1f, deepest %u, "
             "%u at the %d-frame limit, %.1f%% of frames resimulated) | input waits %u "
-            "(%u over a frame, %.0f ms in all, longest %.0f ms)\n",
+            "(%u over a frame, %.0f ms in all, longest %.0f ms) | controller read %u times "
+            "under 14 ms after the frame before (%u under 10 ms, shortest %.1f ms) of %u\n",
             s.frames, delay, s.rollbacks,
             s.rollbacks ? static_cast<double>(s.resimulatedFrames) / s.rollbacks : 0.0,
             s.deepest, s.atLimit, g_rollbackFrames,
             100.0 * s.resimulatedFrames / s.frames, s.waits, s.longWaits,
-            s.waitQpc * toMs, s.longestWaitQpc * toMs);
+            s.waitQpc * toMs, s.longestWaitQpc * toMs,
+            s.padReadsUnder14, s.padReadsUnder10, s.shortestPadGapQpc * toMs, s.padReads);
+}
+
+// The game reads the controller once a frame, as its frame begins, and takes
+// two buttons as pressed together when they turn up on the same frame or the
+// next (cChrInput::mSame, 0x14002E5A0). Offline the reads are a frame time
+// apart, so presses up to a frame time apart always qualify. In netplay a
+// frame that begins late (a long rollback, a wait for the opponent's input)
+// is followed by one that begins early, sMain::move keeping to its schedule:
+// two reads close together, and presses further apart than that gap can land
+// two frames apart. Counted per game to see how often (tester report:
+// L~M giving M, A1~A2 an assist, X-Factor not coming out).
+static void NotePadRead()
+{
+    static int32_t lastFrame = -1;
+    static int64_t lastQpc = 0;
+    if (!Netplay_IsActive() || g_isResimulating || g_netFrameCount < 0 || !g_qpcFrequency) {
+        lastFrame = -1;
+        return;
+    }
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    // Only a read for the frame after the last one: a held game reads the
+    // controller again for the same frame.
+    if (g_netFrameCount == lastFrame + 1 && lastFrame >= 0) {
+        GameNetStats& s = g_gameNetStats;
+        const int64_t gap = now.QuadPart - lastQpc;
+        if (!s.padReads || gap < s.shortestPadGapQpc) s.shortestPadGapQpc = gap;
+        ++s.padReads;
+        if (gap * 1000 < g_qpcFrequency * 14) ++s.padReadsUnder14;
+        if (gap * 1000 < g_qpcFrequency * 10) ++s.padReadsUnder10;
+    }
+    if (g_netFrameCount != lastFrame) {
+        lastFrame = g_netFrameCount;
+        lastQpc = now.QuadPart;
+    }
 }
 
 static void RecordRollbackDepth(int32_t depth)
@@ -692,6 +754,7 @@ static void RecordRollbackDepth(int32_t depth)
     GameNetStats& s = g_gameNetStats;
     ++s.rollbacks;
     s.resimulatedFrames += static_cast<uint32_t>(depth);
+    g_totalResimulatedFrames.fetch_add(static_cast<uint32_t>(depth), std::memory_order_relaxed);
     if (static_cast<uint32_t>(depth) > s.deepest) s.deepest = static_cast<uint32_t>(depth);
     if (depth >= g_rollbackFrames) ++s.atLimit;
     g_rollbackStatTick[g_rollbackStatHead % ROLLBACK_STAT_SIZE] = GetTickCount64();
@@ -1745,6 +1808,11 @@ static void __fastcall hkStepResult9_10_11(uint64_t sAction)
 // ---------------------------------------------------------------------------
 // Frame boundaries: receive/resolve input before the tick; schedule/send captures after it.
 // ---------------------------------------------------------------------------
+// Since the hold began (BeginInputHold).
+static uint32_t g_inputPacketsSeen = 0;
+static uint32_t g_inputRequestsSeen = 0;
+static uint32_t g_inputRequestsAnswered = 0;
+
 static void DrainAndProcessPackets()
 {
     InputPacket inPkt;
@@ -1753,6 +1821,7 @@ static void DrainAndProcessPackets()
     {
         if (inPkt.battle_generation != FrameStepper_GetBattleGeneration())
             continue;
+        ++g_inputPacketsSeen;
         SampleTimeSync(inPkt, arrivalQpc);
 
         QueueInboundChecksum(inPkt);
@@ -1816,7 +1885,8 @@ static constexpr uint64_t INPUT_REQUEST_INTERVAL_MS = 50;
 static void RequestMissingInput(int32_t frame)
 {
     static uint64_t lastRequest = 0;
-    if (frame < 0 || g_lastRemoteFrame <= frame) return;
+    // Called after a drain, which may just have brought the frame.
+    if (frame < 0 || g_lastRemoteFrame <= frame || IsFrameConfirmed(frame)) return;
     const uint64_t now = GetTickCount64();
     if (now - lastRequest < INPUT_REQUEST_INTERVAL_MS) return;
     lastRequest = now;
@@ -1835,6 +1905,7 @@ static void AnswerInputRequest()
     uint32_t generation = 0;
     int32_t first = -1;
     if (!Netplay_TakeInputRequest(&generation, &first)) return;
+    ++g_inputRequestsSeen;
     if (generation != FrameStepper_GetBattleGeneration() || first < 0 || g_netFrameCount < 0)
         return;
     // Every frame of a packet is taken as real input by the receiver, so the
@@ -1867,6 +1938,38 @@ static void AnswerInputRequest()
                 first, first + MAX_HISTORY - 1, g_netFrameCount);
     }
     Netplay_SendRepairPacket(packet);
+    ++g_inputRequestsAnswered;
+}
+
+// The hold log: what arrived while the game stood still for the opponent's
+// input. Their newest frame not moving while their packets arrive means their
+// game was not advancing; it jumping ahead means they played on and their
+// packets did not get here (Steam silent: the connection; the bridge thread
+// paused: this machine).
+void SteamTransport_TakeGaps(char* out, size_t size);
+static int32_t g_holdRemoteFrame = -1;
+static uint64_t g_holdNextReport = 0;
+
+static void BeginInputHold()
+{
+    g_holdRemoteFrame = g_lastRemoteFrame;
+    g_holdNextReport = GetTickCount64() + 5000;
+    g_inputPacketsSeen = g_inputRequestsSeen = g_inputRequestsAnswered = 0;
+    SteamTransport_TakeGaps(nullptr, 0);
+}
+
+static void LogInputHold(uint64_t since, bool ended)
+{
+    char steam[160];
+    SteamTransport_TakeGaps(steam, sizeof(steam));
+    HookLog("Netplay: %s %llu ms for the opponent's input | frame %d needs their %d; their newest "
+            "went %d -> %d | %u input packets from them, %u requests to resend (%u answered)%s | "
+            "ping %u ms t=%lu\n",
+            ended ? "held" : "still held after",
+            static_cast<unsigned long long>(GetTickCount64() - since), g_netFrameCount,
+            g_netFrameCount - g_rollbackFrames, g_holdRemoteFrame, g_lastRemoteFrame,
+            g_inputPacketsSeen, g_inputRequestsSeen, g_inputRequestsAnswered, steam,
+            Netplay_GetRTT(), GetTickCount());
 }
 
 static bool WaitForConfirmedFrame(int32_t frame, const char* reason)
@@ -1917,6 +2020,10 @@ static bool WaitForPredictionBudgetFrame(int32_t frame)
     // Asked for before the loop as well: once the popup is up the loop is not
     // entered any more, and this is then called once a frame.
     RequestMissingInput(frame);
+    if (GetTickCount64() >= g_holdNextReport) {
+        g_holdNextReport += 5000;
+        LogInputHold(g_predictionBudgetExhaustedSince, false);
+    }
     while (!IsFrameConfirmed(frame) && Netplay_IsActive() &&
            !Netplay_HasInboundRestartMatch() &&
            !Controller_ShouldShowPredictionBudgetExhausted())
@@ -2692,6 +2799,7 @@ static void __fastcall hkpadPollAllSlots(uint64_t sPad)
     LagDiagnosticScope diagnostic(LagMetric::PadPoll);
     RollbackHookProfileScope profile(RollbackHookProfileId::PadPollAll);
     opadPollAllSlots(sPad);
+    NotePadRead();
     // The netplay Esc menu reads this frame's decoded pad (Start toggles it)
     // and, while open, clears it before anything else consumes it.
     EscMenuImGui_OnPadPoll(sPad);
