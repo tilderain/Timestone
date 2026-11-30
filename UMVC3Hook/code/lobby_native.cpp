@@ -1042,6 +1042,8 @@ void Native_EnsurePadSlotsActive()
     }
 }
 
+extern "C" bool Pad_SlotIsXInputTwin(uint64_t pad, uint32_t slot);
+
 namespace {
 
 // Menu keys follow the game's own fixed keyboard mapping
@@ -1430,6 +1432,9 @@ void Native_ReadInput(Input& input, bool textActive)
     if (pad) {
         for (int slot = 0; slot < 4; ++slot) {
             uint8_t* slotObject = static_cast<uint8_t*>(pad) + SPAD_SLOT_BASE + slot * SPAD_SLOT_STRIDE;
+            // One controller in two slots, XInput and DirectInput, would
+            // press two different buttons at once (controller.cpp).
+            if (Pad_SlotIsXInputTwin(reinterpret_cast<uint64_t>(pad), slot)) continue;
             if (slotObject[SPAD_SLOT_ACTIVE])
                 padHeld |= *reinterpret_cast<uint32_t*>(slotObject + SPAD_SLOT_BUTTONS);
             if (slotObject[SPAD_SLOT_ACTIVE] && slotObject[SPAD_SLOT_KIND]) nativeDevice = true;

@@ -86,6 +86,28 @@ Native redetection at `0x140514950` commonly assigns active XInput slots a kind
 greater than 3. Documentation should not claim that the poller checks exactly
 kind 4; its native branch is `kind != 0 && kind != 2`.
 
+## One Controller In Two Slots
+
+`sPad__initJoyPad` (`0x140513F10`) enumerates DirectInput game controllers
+with `sPad__enumDirectInputControllerCallback` (`0x140510070`). While
+`sPad.mXInput` is set, the callback skips a device that
+`sPad__isXInputDeviceViaWmi` (`0x140510220`) recognises: Microsoft's sample,
+which lists `Win32_PNPEntity`, looks for `IG_` in the device id and compares
+its `VID_`/`PID_` with the product GUID. Every failure in it (COM, the WMI
+service, the 10 s `Next` timeout, ids that do not match) answers "not XInput",
+and the controller is then opened as DirectInput as well: one slot of kind 4
+and one of kind 2 for a single pad, with two different button layouts.
+
+Natively that is invisible, because a player is read from one slot. The plugin
+reads every slot in the lobby and in a netplay match, so the press arrived
+twice (reported 2026-11-28: A in the lobby also pressed X, L in a match also
+called an assist). `Pad_SlotIsXInputTwin` (controller.cpp) asks the DirectInput
+device for its interface path (`GetProperty(DIPROP_GUIDANDPATH)`, vtable
+`+0x28`) and leaves a slot whose path contains `ig_` out of `ReadAllPadSlots`,
+`Native_ReadInput` and `FollowActivePad` while an XInput slot is open. The log
+names each DirectInput device's path once (`Input: pad slot N is a DirectInput
+device ...`). Not yet confirmed on the reporter's machine.
+
 ## XInput Translation
 
 `sPad__decodeXInputState_toButtons` at `0x1405111B0` converts XInput state into

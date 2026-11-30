@@ -1287,6 +1287,92 @@ static constexpr uint32_t PAD_INPUT_SOURCE = 0xC30;
 // 2026-11-26 only the client read every slot; the host read slot 0 through
 // the native getter, and a player whose pad was elsewhere could play as P2
 // and not as P1.) Reads what the native poll already decoded.
+// An XInput controller is a HID device as well, so DirectInput lists it too.
+// The game keeps such a device out of its DirectInput slots with the WMI
+// lookup from Microsoft's sample (root\cimv2, Win32_PNPEntity, "IG_"); where
+// that lookup fails the one controller sits in two slots, once per API, with
+// two different button layouts. Natively that goes unnoticed, since a player
+// is read from one slot. Here every slot is read, and a press arrived twice:
+// A in the lobby was also X (watch), L in a match was also an assist.
+// (Reported 2026-11-28 with a log showing slot 0 XInput, slot 1 DirectInput
+// and one controller plugged in.)
+//
+// The device says which it is: the interface path of an XInput device has
+// "IG_" in it, which is what the WMI lookup was after. Such a DirectInput
+// slot is left out while an XInput slot is open. With no XInput slot it is
+// the only way to the controller and is read as before.
+extern "C" bool Pad_SlotIsXInputTwin(uint64_t pad, uint32_t slot)
+{
+    struct Known {
+        uint64_t device;
+        bool xinput;
+    };
+    static Known known[PAD_MAX_SLOTS] = {};
+    static bool ignoredLogged[PAD_MAX_SLOTS] = {};
+    if (!pad || slot >= PAD_MAX_SLOTS) return false;
+    const uint64_t slotBase = pad + slot * PAD_SLOT_STRIDE;
+    const uint32_t index = *(const uint32_t*)(slotBase + PAD_SLOT_DEVICE_INDEX);
+    if (!*(const uint8_t*)(slotBase + PAD_SLOT_ACTIVE) ||
+        *(const uint8_t*)(slotBase + PAD_SLOT_DEVICE_KIND) != 2 || index >= 4) {
+        known[slot].device = 0;
+        return false;
+    }
+    const uint64_t device = *(const uint64_t*)(pad + PAD_DIRECTINPUT_DEVICES + index * 8);
+    if (!device) {
+        known[slot].device = 0;
+        return false;
+    }
+    if (known[slot].device != device) {
+        // IDirectInputDevice8::GetProperty(DIPROP_GUIDANDPATH), declared here
+        // so that dinput.h is not needed for one call.
+        struct GuidAndPath {
+            DWORD size, headerSize, object, how; // DIPROPHEADER, how 0: the device
+            GUID guidClass;
+            WCHAR path[MAX_PATH];
+        } property = {};
+        property.size = sizeof(property);
+        property.headerSize = 16;
+        using GetPropertyFn = HRESULT(__stdcall*)(void*, const GUID*, void*);
+        const GetPropertyFn getProperty = (*(GetPropertyFn**)device)[5];
+        const HRESULT result = getProperty((void*)device, (const GUID*)(uintptr_t)12, &property);
+        char path[MAX_PATH] = {};
+        bool xinput = false;
+        if (SUCCEEDED(result)) {
+            for (int i = 0; i < MAX_PATH - 1 && property.path[i]; ++i) {
+                const WCHAR c = property.path[i];
+                path[i] = c < 0x80 ? (char)(c >= 'A' && c <= 'Z' ? c + 32 : c) : '?';
+            }
+            xinput = strstr(path, "ig_") != nullptr;
+        }
+        known[slot] = {device, xinput};
+        // A device that drops out is closed and found again a second later:
+        // the same one coming back is not worth another line.
+        static char loggedPath[PAD_MAX_SLOTS][MAX_PATH] = {};
+        static bool everLogged[PAD_MAX_SLOTS] = {};
+        if (!everLogged[slot] || strcmp(loggedPath[slot], path) != 0) {
+            everLogged[slot] = true;
+            memcpy(loggedPath[slot], path, sizeof(path));
+            ignoredLogged[slot] = false;
+            HookLog("Input: pad slot %u is a DirectInput device, %s (path result 0x%08lx, %s)\n",
+                    slot, xinput ? "one that XInput has too" : "not an XInput one",
+                    (unsigned long)result, path[0] ? path : "no path");
+        }
+    }
+    if (!known[slot].xinput) return false;
+    for (uint32_t other = 0; other < PAD_MAX_SLOTS; ++other) {
+        const uint64_t otherBase = pad + other * PAD_SLOT_STRIDE;
+        const uint8_t kind = *(const uint8_t*)(otherBase + PAD_SLOT_DEVICE_KIND);
+        if (!*(const uint8_t*)(otherBase + PAD_SLOT_ACTIVE) || kind == 0 || kind == 2) continue;
+        if (!ignoredLogged[slot]) {
+            ignoredLogged[slot] = true;
+            HookLog("Input: pad slot %u left out: it is the DirectInput side of a controller "
+                    "that XInput slot %u already reads\n", slot, other);
+        }
+        return true;
+    }
+    return false;
+}
+
 static uint32_t ReadAllPadSlots(uint64_t pad)
 {
     static uint32_t loggedSlots = 0;
@@ -1294,7 +1380,8 @@ static uint32_t ReadAllPadSlots(uint64_t pad)
     for (uint32_t slot = 0; slot < PAD_MAX_SLOTS; ++slot) {
         const uint64_t slotBase = pad + slot * PAD_SLOT_STRIDE;
         if (!*(const uint8_t*)(slotBase + PAD_SLOT_ACTIVE) ||
-            !*(const uint8_t*)(slotBase + PAD_SLOT_DEVICE_KIND))
+            !*(const uint8_t*)(slotBase + PAD_SLOT_DEVICE_KIND) ||
+            Pad_SlotIsXInputTwin(pad, slot))
             continue;
         const uint32_t input = *(const uint32_t*)(slotBase + PAD_SLOT_INPUT);
         if (input && !(loggedSlots & (1u << slot))) {

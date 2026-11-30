@@ -37,6 +37,10 @@ static constexpr uint32_t PAD_SLOT_INPUT  = 0x1BC;
 static constexpr uint32_t PAD_MAX_SLOTS   = 4;
 static constexpr uint32_t PAD_DIRECTINPUT_DEVICES = 0xBF0;
 
+// A DirectInput slot holding a controller that an XInput slot reads as well
+// (see controller.cpp). pad is the sPad instance.
+extern "C" bool Pad_SlotIsXInputTwin(uint64_t pad, uint32_t slot);
+
 // Pad global offsets
 static constexpr uint32_t PAD_GLOBAL_VIB_RATE    = 0x48;
 static constexpr uint32_t PAD_GLOBAL_FRAME_TIME  = 0x40;

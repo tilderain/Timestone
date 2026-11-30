@@ -1351,6 +1351,9 @@ void FollowActivePad()
         const uint32_t pressed = *reinterpret_cast<const uint32_t*>(slotObject + 0x16C);
         if (!active || !pressed || assign[0] == slot) continue;
         if (assign[1] == slot || assign[2] == slot || assign[3] == slot) continue;
+        // The DirectInput side of a controller XInput has: following it would
+        // hand the menu the same pad with another button layout.
+        if (Pad_SlotIsXInputTwin(pad, slot)) continue;
         HookLog("LobbyFlow: player 1 menu input moved from pad slot %d to %d\n", assign[0], slot);
         assign[0] = slot;
         return;
