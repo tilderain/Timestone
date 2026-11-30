@@ -238,6 +238,28 @@ upload cost and does not guarantee improved throughput. It does not emulate
 every managed-resource operation for third-party code. Unknown resource paths,
 unusual modded formats, and external overlays require runtime verification.
 
+## The window thread's repaint, and a refused Present (2026-11-30)
+
+`sApp__wndProc` (`0x14051C490`) answers `WM_PAINT` with `sRender__redraw`
+(`0x14053D0F0`), which calls `Present(0,0,0,0)` on the window thread and only
+looks at the result for a lost device. The game thread presents its own frames
+from `sRender__endFrameAndPresent` (`0x14053A250`), so the two can overlap.
+Two 0.6.11 reports came from that:
+
+- minimizing in the lobby: the game thread's Present returned
+  `D3DERR_INVALIDCALL`, and `PresentFrame` treated it as fatal ("restart
+  required" box, exit);
+- an access violation in `gameoverlayrenderer64.dll`, entered from the window
+  thread's Present (crash capture of 2026-11-28).
+
+`d3d9ex.cpp` hooks `sRender__redraw` and marks the thread while it runs;
+`PresentFrame` presents nothing on a marked thread. Separately, a Present that
+fails with `D3DERR_INVALIDCALL` is now skipped the way an out-of-memory one
+already was: fatal only after two seconds of failures with the window on
+screen, never while it is minimized. Whether the overlap is what refused the
+Present is inferred, not measured; the second change covers the case where it
+is not. Neither has been run on the machines that reported it.
+
 ## Verification
 
 - `python3 tools/test_d3d9ex.py`: runs production adapter functions with COM

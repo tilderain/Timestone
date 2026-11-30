@@ -39,8 +39,13 @@ int privateDataReads = 0;
 constexpr int S_OK = 0, E_POINTER = -1, E_NOINTERFACE = -2, D3DERR_INVALIDCALL = -3;
 constexpr int D3D_OK = 0, D3DERR_DEVICELOST = -4, D3DERR_DEVICENOTRESET = -5;
 constexpr int S_PRESENT_OCCLUDED = 1, S_PRESENT_MODE_CHANGED = 2;
+constexpr int E_OUTOFMEMORY = -6, D3DERR_OUTOFVIDEOMEMORY = -7;
 using HWND = void*;
 HWND deviceWindow = nullptr;
+bool iconic = false;
+bool IsIconic(HWND) { return iconic; }
+void EnvironmentLog_Memory(const char*) {}
+thread_local bool inWindowRedraw = false;
 constexpr int IID_IUnknown = 1, stagingKey = 2, bufferCopyKey = 3;
 bool stageBuffers = true;
 constexpr int D3DRTYPE_TEXTURE = 3, D3DRTYPE_CUBETEXTURE = 4, D3DRTYPE_VOLUMETEXTURE = 5;
@@ -461,11 +466,36 @@ int main() {
     assert(doNotWaitRefused && device.polledPresents == polledBefore + 1 && nativePresents == 3);
     assert(PresentFrame(&device, nullptr, nullptr, nullptr, nullptr) == D3D_OK);
     assert(device.polledPresents == polledBefore + 1 && nativePresents == 4);
+    // The window thread's repaint (sRender::redraw) presents nothing.
+    inWindowRedraw = true;
+    assert(PresentFrame(&device, nullptr, nullptr, nullptr, nullptr) == D3D_OK);
+    assert(device.polledPresents == polledBefore + 1 && nativePresents == 4);
+    inWindowRedraw = false;
+    // A refused Present is a skipped frame, not the end of the game...
+    deviceWindow = &device;
     presentResult = D3DERR_INVALIDCALL;
+    assert(PresentFrame(&device, nullptr, nullptr, nullptr, nullptr) == D3D_OK);
+    clockNow += 1000;
+    assert(PresentFrame(&device, nullptr, nullptr, nullptr, nullptr) == D3D_OK);
+    // ...for as long as the window is minimized...
+    iconic = true;
+    clockNow += 60000;
+    assert(PresentFrame(&device, nullptr, nullptr, nullptr, nullptr) == D3D_OK);
+    iconic = false;
+    clockNow += 1500;
+    assert(PresentFrame(&device, nullptr, nullptr, nullptr, nullptr) == D3D_OK);
+    // ...and stops it once it has failed for two seconds on screen.
+    clockNow += 1000;
     presentStopped = false;
     try { PresentFrame(&device, nullptr, nullptr, nullptr, nullptr); }
     catch (const std::runtime_error&) { presentStopped = true; }
     assert(presentStopped);
+    // Out of memory is skipped the same way.
+    presentResult = S_OK;
+    assert(PresentFrame(&device, nullptr, nullptr, nullptr, nullptr) == D3D_OK);
+    presentResult = E_OUTOFMEMORY;
+    assert(PresentFrame(&device, nullptr, nullptr, nullptr, nullptr) == D3D_OK);
+    deviceWindow = nullptr;
     // VSync off: presented with FORCEIMMEDIATE, and never again once refused.
     presentResult = S_OK;
     params.PresentationInterval = D3DPRESENT_INTERVAL_IMMEDIATE;

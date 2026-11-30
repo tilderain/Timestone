@@ -844,10 +844,40 @@ void WarmBuffers()
     }
 }
 
+// The window procedure answers WM_PAINT with sRender::redraw (0x14053D0F0),
+// which presents from the window thread while the game thread draws and
+// presents its own frames; the game only looks at that result for a lost
+// device. On a flip-model device the extra present is not harmless:
+//  - the game thread's own Present was refused with D3DERR_INVALIDCALL as the
+//    window was minimized in the lobby, which closed the game (0.6.11 log,
+//    2026-11-30);
+//  - Steam's overlay, entered from both threads at once, crashed inside
+//    gameoverlayrenderer64.dll (0.6.11 crash capture, 2026-11-28).
+// The game thread presents sixty times a second, so the window is repainted
+// without it: on this thread, inside redraw, nothing is presented.
+using RedrawFn = void(__fastcall*)(void*);
+RedrawFn originalRedraw = nullptr;
+thread_local bool inWindowRedraw = false;
+
+void __fastcall WindowRedraw(void* render)
+{
+    inWindowRedraw = true;
+    originalRedraw(render);
+    inWindowRedraw = false;
+}
+
 HRESULT WINAPI PresentFrame(IDirect3DDevice9* device, const RECT* src, const RECT* dst,
     HWND window, const RGNDATA* dirty)
 {
     HRESULT result;
+    if (device == exDevice && inWindowRedraw) {
+        static bool reported = false;
+        if (!reported) {
+            reported = true;
+            HookLog("D3D9Ex: the window's own repaint does not present (the game thread does)\n");
+        }
+        return D3D_OK;
+    }
     if (device == exDevice && D3D9Reset_TransitionInProgress()) {
         // The renderer is being rebuilt and the window restyled under it.
         // DXVK presents on its own thread, so a present issued now is still
@@ -931,23 +961,30 @@ HRESULT WINAPI PresentFrame(IDirect3DDevice9* device, const RECT* src, const REC
     }
     if (result == S_PRESENT_OCCLUDED) return D3D_OK;
     if (result == S_PRESENT_MODE_CHANGED) return D3DERR_DEVICELOST;
-    // Out of memory on a Present loses that picture and nothing else: the game
-    // and the match go on, and memory may be there again a frame later
-    // (2026-11-26: one such failure closed the game as a lobby's textures were
-    // being made, after a long session). So the frame is skipped and the game
-    // told it was shown, until every Present has failed for two seconds; then
-    // it is handled as any other failure is. A removed device is never retried.
-    static double failingSince = 0.0; // 0: the last Present was not out of memory
-    if (result == E_OUTOFMEMORY || result == D3DERR_OUTOFVIDEOMEMORY) {
+    // A Present that fails for want of memory, or is refused, loses that
+    // picture and nothing else: the game and the match go on, and the next
+    // one may well be taken (2026-11-26: one out-of-memory failure closed the
+    // game as a lobby's textures were being made; 2026-11-30: one refused
+    // Present closed it as the window was minimized). So the frame is skipped
+    // and the game told it was shown, until every Present has failed for two
+    // seconds with the window on screen; then it is handled as any other
+    // failure is. A minimized window shows nothing either way, so the two
+    // seconds do not run while it is. A removed device is never retried.
+    static double failingSince = 0.0; // 0: the last Present did not fail this way
+    if (result == E_OUTOFMEMORY || result == D3DERR_OUTOFVIDEOMEMORY ||
+        result == D3DERR_INVALIDCALL) {
         const double tick = NowMs();
+        const bool minimized = deviceWindow && IsIconic(deviceWindow);
         if (failingSince == 0.0) {
             failingSince = tick;
-            HookLog("D3D9Ex: Present ran out of memory (0x%08X); skipping frames\n", (unsigned)result);
-            EnvironmentLog_Memory("Present out of memory");
+            HookLog("D3D9Ex: Present failed (0x%08X, window %s); skipping frames\n",
+                    (unsigned)result, minimized ? "minimized" : "on screen");
+            if (result != D3DERR_INVALIDCALL) EnvironmentLog_Memory("Present out of memory");
         }
+        if (minimized) failingSince = tick;
         if (tick - failingSince < 2000.0) return D3D_OK;
     } else if (failingSince != 0.0) {
-        HookLog("D3D9Ex: Present no longer out of memory after %.0f ms (0x%08X)\n",
+        HookLog("D3D9Ex: Present works again after %.0f ms (0x%08X)\n",
                 NowMs() - failingSince, (unsigned)result);
         failingSince = 0.0;
     }
@@ -995,6 +1032,7 @@ bool D3D9Ex_Initialize()
         {(void*)_addr(0x14079FDA0), (void*)CreateIndexBuffer, (void**)&originalIndexBufferCreate},
         {(void*)_addr(0x14079F890), (void*)DestroyVertexBuffer, (void**)&originalVertexBufferDestroy},
         {(void*)_addr(0x14079FD30), (void*)DestroyIndexBuffer, (void**)&originalIndexBufferDestroy},
+        {(void*)_addr(0x14053D0F0), (void*)WindowRedraw, (void**)&originalRedraw},
     };
     stageBuffers = !path[0] || GetPrivateProfileIntA("Graphics", "D3D9ExStageBuffers", 1, path) != 0;
     HookLog("D3D9Ex: backend enabled; set [Graphics] ExperimentalD3D9Ex=0 to revert\n");
