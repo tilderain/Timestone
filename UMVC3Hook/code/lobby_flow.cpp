@@ -2076,8 +2076,8 @@ void BeginLaunch()
     TrainingBoot_PrepareNextBoot(true);
     SetNetworkHandles(g_matchHost, g_matchPeer);
     FrameStepper_InitNetplay();
-    // The teams and stage are set: spectators start loading now, with us.
-    Spectate_RecGameAnnounce(FrameStepper_GetBattleGeneration());
+    // Spectators are told of the game once the boot commits
+    // (LobbyFlow_OnBattleBootCommitted).
     g_matchHost = nullptr; // owned by netplay from here on
     g_matchPeer = nullptr;
     g_leaveSeatOnReturn.store(false, std::memory_order_relaxed);
@@ -3228,6 +3228,12 @@ void LobbyFlow_OnBattleBootCommitted()
     g_titleNeedsSetup = true;
     if (g_ui) g_ui->SetBusy(nullptr);
     SetBgm(Bgm::None); // the battle brings its own music
+    // A match's first game: spectators start loading it now, with us. Not
+    // before, because only the boot has what the players exchange on the way
+    // in (each one's voices, auto jump and control type); announced at the
+    // launch, the game went out with whatever the last boot had left there.
+    if (g_phase == Phase::Launching && !g_spectating)
+        Spectate_RecGameAnnounce(FrameStepper_GetBattleGeneration());
     if (g_phase == Phase::Launching) SetPhase(Phase::InMatch);
     HookLog("LobbyFlow: battle boot committed; lobby units released\n");
 }

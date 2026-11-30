@@ -701,8 +701,12 @@ static bool SynchronizeInitialPlayerSettings()
             for (int member = 0; member < 3; ++member) {
                 const int32_t character = remoteTeam == 0
                     ? g_bootConfig.p1Chars[member] : g_bootConfig.p2Chars[member];
-                g_bootConfig.voiceLanguage[remoteTeam][member] = character > 25
-                    ? 1u : packet.voiceLanguage[remoteTeam][member];
+                // Their choice for the character this side has in the slot;
+                // the three they list are for the team as they have it.
+                g_bootConfig.voiceLanguage[remoteTeam][member] =
+                    (packet.flags & LAUNCH_TRAINING_VOICE_MASK_VALID) != 0
+                        ? TrainingBoot_GetVoiceLanguage(remoteTeam, character)
+                        : character > 25 ? 1u : packet.voiceLanguage[remoteTeam][member];
             }
             g_initialSettingsReceived = true;
             HookLog("TrainingBoot: Received initial settings team=%d AutoJump=%u Simple=%d voice=%u/%u/%u\n",
