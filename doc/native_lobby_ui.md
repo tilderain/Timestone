@@ -968,6 +968,18 @@ and could after a rematch. Two causes, both in when it began to load:
   is marked restarted, or the players have opened the select after it. A
   restart during the fight is still played up to.
 
+**2026-11-30 (built, not run):** the rule above now applies from the
+winner's pose (step 8), not only the result screen. Players can skip the pose
+and both pick REMATCH within a second; a spectator, a second or two behind,
+was then still in the pose (or before it), played up to step 9 in real time
+and began loading that much late. With a slower load on top it came up more
+than `kFastForwardStart` frames behind and fast-forwarded the opening of the
+next game. A spectator still before step 8 plays up to it, so the KO is
+always shown. The first game is announced from
+`LobbyFlow_OnBattleBootCommitted` instead of `BeginLaunch`, after the players'
+settings exchange: announced before it, the game went out with the last
+boot's voices, auto jump and control type.
+
 A game announced and never begun (the players left while it loaded) ends the
 watching: `Spectate_GameAbandoned`, asked at the spectator's barrier. If it
 was restarted there with the same teams, the spectator waits for the game

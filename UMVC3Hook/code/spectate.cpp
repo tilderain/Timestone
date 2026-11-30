@@ -34,8 +34,10 @@ constexpr int kFastForwardStart = 120; // further behind than this: catch up...
 constexpr int kFastForwardTarget = 60; // ...to this
 constexpr int kFastForwardPerTick = 8;
 constexpr int kChecksumInterval = 60;
-// sAction steps 9 to 11 are the result screen (8 is the win pose before it).
-constexpr int32_t kResultStep = 9;
+// sAction step 8 is the winner's pose and 9 to 11 the result screen: from 8
+// on the game is decided and nothing a spectator has yet to play changes it.
+constexpr int32_t kDecidedStep = 8;
+constexpr int32_t kLastResultStep = 11;
 // How many spectators one member feeds. A fighting player's link competes
 // with their match, so they take one; a spectator has nothing to protect.
 constexpr int kPlayerChildren = 1;
@@ -1090,12 +1092,14 @@ SpectateStep Spectate_Next(int32_t frame, int32_t actionStep, int32_t* fastForwa
     }
     const int32_t available = game->Frames() - frame;
     g_statBuffered = available > 0 ? available : 0;
-    // On the result screen with the players already gone from it: go with
-    // them now. Playing out the second or so this side is behind would only
-    // start the next game's loading that much after theirs, and that is what
-    // a spectator then had to catch up on.
-    const bool onResult = actionStep >= kResultStep;
-    if (onResult && available > 0) {
+    // The game is decided here and the players have already gone on from it:
+    // go with them now. Playing out the second or two this side is behind
+    // would only start the next game's loading that much after theirs, and
+    // that is what a spectator then had to catch up on. The winner's pose
+    // counts, not just the result screen: players who skip the pose and both
+    // pick REMATCH at once are gone while a spectator is still watching it.
+    const bool decided = actionStep >= kDecidedStep && actionStep <= kLastResultStep;
+    if (decided && available > 0) {
         if (game->finish == FINISH_RESTART) return restartInto(game->next, game->finishSeed);
         if (game->finish == FINISH_NONE && g_select.game == game->id)
             return SpectateStep::Select;
