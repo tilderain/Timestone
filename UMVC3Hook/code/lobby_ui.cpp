@@ -84,7 +84,12 @@ constexpr int kQuickChatCount = 8;
 const char* const kVisibilityNames[] = {"PUBLIC", "FRIENDS ONLY", "PRIVATE"};
 const char* RotationName(Rotation rotation)
 {
-    return rotation == Rotation::WinnerLeaves ? "WINNER LEAVES" : "WINNER STAYS";
+    switch (rotation) {
+    case Rotation::WinnerLeaves: return "WINNER LEAVES";
+    case Rotation::P1Stays: return "P1 STAYS";
+    case Rotation::P2Stays: return "P2 STAYS";
+    default: return "WINNER STAYS";
+    }
 }
 const char* const kSlotStateNames[] = {"OPEN", "WAITING", "STANDBY", "", ""};
 const char* const kTeamSlotNames[] = {"POINT", "SECOND", "ANCHOR"};
@@ -287,7 +292,8 @@ LobbyUi::LobbyUi(RoomService& service, const RosterSource& roster, const UiPrefs
     bool knownFormat = false;
     for (int choice : kFirstToChoices) knownFormat |= choice == prefs_.create.firstTo;
     if (!knownFormat) prefs_.create.firstTo = 3;
-    if (prefs_.create.rotation != Rotation::WinnerLeaves) prefs_.create.rotation = Rotation::WinnerStays;
+    if (!IsRotation(static_cast<int>(prefs_.create.rotation)))
+        prefs_.create.rotation = Rotation::WinnerStays;
     // The team in use always belongs to a slot. (A reserve unit is checked
     // once the game's profile can be read: RefreshPreset.)
     if (prefs_.slot < 0 || prefs_.slot >= kTeamSlots ||
@@ -795,8 +801,9 @@ void LobbyUi::UpdateCreate(const Input& input)
                 changed = false;
                 break;
             }
-            draft.rotation = draft.rotation == Rotation::WinnerStays ? Rotation::WinnerLeaves
-                                                                     : Rotation::WinnerStays;
+            // The four rules are numbered 1 to 4.
+            draft.rotation =
+                static_cast<Rotation>((static_cast<int>(draft.rotation) - 1 + delta + 4) % 4 + 1);
             break;
         case CREATE_FORMAT: {
             int index = 0;
@@ -2685,7 +2692,7 @@ const char* LobbyUi::DrawCreate(Canvas& canvas) const
         "How many tables are in the lobby.",
         "Choose who can find and join this lobby.",
         "Games needed to win a set. Endless is rematch until someone leaves.",
-        "Who makes way for the next player in line when a set ends.",
+        "Who stays on when a set ends and the next player in line comes up.",
         "Choose the music everyone in the lobby hears.",
         "Create a lobby.",
     };

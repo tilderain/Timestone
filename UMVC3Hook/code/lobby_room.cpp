@@ -381,7 +381,9 @@ void SteamRoomService::ApplySettings(const RoomSettings& settings)
         // No set ever ends in an endless room: its rotation rule says nothing.
         if (room_.settings.rotation != oldRotation && firstTo != kFirstToEndless)
             note("%s", room_.settings.rotation == Rotation::WinnerLeaves ? "Winner leaves"
-                                                                         : "Winner stays");
+                       : room_.settings.rotation == Rotation::P1Stays ? "P1 stays"
+                       : room_.settings.rotation == Rotation::P2Stays ? "P2 stays"
+                                                                      : "Winner stays");
     }
     if (!changes[0]) return;
     // The notice comes back through the chat like everyone's.
@@ -398,7 +400,7 @@ bool SteamRoomService::SetFormat(int firstTo, Rotation rotation)
     bool known = false;
     for (int choice : kFirstToChoices) known |= choice == firstTo;
     if (!known) return false;
-    if (rotation != Rotation::WinnerLeaves) rotation = Rotation::WinnerStays;
+    if (!IsRotation(static_cast<int>(rotation))) rotation = Rotation::WinnerStays;
     if (firstTo == room_.settings.firstTo && rotation == room_.settings.rotation) return false;
     char value[8];
     snprintf(value, sizeof(value), "%d", firstTo);
@@ -729,8 +731,7 @@ void SteamRoomService::FinishMatch(bool counted, bool localWon)
     // Under the rule the set began with, not one the host has set since.
     const Rotation rotation = inSet ? local_.setRotation : room_.settings.rotation;
     const bool rotateOut = counted && slot >= 0 && QueueLength(slot) > 0 &&
-                           ((rotation == Rotation::WinnerStays && !localWon) ||
-                            (rotation == Rotation::WinnerLeaves && localWon));
+                           RotatesOut(rotation, local_.side, localWon);
     PublishLocal();
     RefreshRoom();
     if (rotateOut) {
@@ -896,8 +897,9 @@ void SteamRoomService::RefreshRoom()
     if (next.settings.slotCount < 1) next.settings.slotCount = 1;
     if (next.settings.slotCount > kMaxSlots) next.settings.slotCount = kMaxSlots;
     next.settings.firstTo = ParseFirstTo(SteamRoom_GetData(kFirstToKey));
-    next.settings.rotation = atoi(SteamRoom_GetData(kRotationKey)) == 2 ? Rotation::WinnerLeaves
-                                                                         : Rotation::WinnerStays;
+    const int rotation = atoi(SteamRoom_GetData(kRotationKey));
+    next.settings.rotation = IsRotation(rotation) ? static_cast<Rotation>(rotation)
+                                                  : Rotation::WinnerStays;
     next.music = atoi(SteamRoom_GetData(kMusicKey));
     if (FindMusicTrack(next.music) < 0) next.music = kMusicDefault;
 

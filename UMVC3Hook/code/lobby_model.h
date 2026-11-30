@@ -78,7 +78,20 @@ constexpr uint8_t kHealthUnknown = 255;
 enum class Rotation : uint8_t {
     WinnerStays = 1,  // the loser goes to the back of the queue
     WinnerLeaves = 2, // the winner goes to the back of the queue
+    P1Stays = 3,      // whoever sat as player 2 goes to the back, win or lose
+    P2Stays = 4,      // whoever sat as player 1 does
 };
+inline bool IsRotation(int value) { return value >= 1 && value <= 4; }
+// Whether the set's rule sends this player to the back of the queue.
+inline bool RotatesOut(Rotation rotation, int side, bool won)
+{
+    switch (rotation) {
+    case Rotation::WinnerLeaves: return won;
+    case Rotation::P1Stays: return side != 0;
+    case Rotation::P2Stays: return side != 1;
+    default: return !won;
+    }
+}
 
 enum class Visibility : uint8_t {
     Public = 0,

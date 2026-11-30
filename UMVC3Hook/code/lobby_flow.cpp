@@ -701,8 +701,9 @@ UiPrefs LoadPrefs()
     prefs.create.visibility = visibility == 1 ? Visibility::FriendsOnly
                             : visibility == 2 ? Visibility::Private : Visibility::Public;
     prefs.create.firstTo = GetPrivateProfileIntA("Lobby", "RoomFirstTo", 3, path);
-    prefs.create.rotation = GetPrivateProfileIntA("Lobby", "RoomRotation", 1, path) == 2
-        ? Rotation::WinnerLeaves : Rotation::WinnerStays;
+    const int rotation = GetPrivateProfileIntA("Lobby", "RoomRotation", 1, path);
+    prefs.create.rotation = lobby::IsRotation(rotation) ? static_cast<Rotation>(rotation)
+                                                        : Rotation::WinnerStays;
     prefs.create.music = GetPrivateProfileIntA("Lobby", "RoomMusic", lobby::kMusicDefault, path);
     if (lobby::FindMusicTrack(prefs.create.music) < 0) prefs.create.music = lobby::kMusicDefault;
     prefs.muteMusic = GetPrivateProfileIntA("Lobby", "MuteMusic", 0, path) != 0;
@@ -2175,7 +2176,7 @@ bool PumpHandshake(bool bothReady)
                    event.packet->dataLength == sizeof(SetFormatPacket)) {
             const auto& format = *reinterpret_cast<const SetFormatPacket*>(event.packet->data);
             if (format.firstTo >= 0 && format.firstTo <= lobby::kMaxFirstTo &&
-                (format.rotation == 1 || format.rotation == 2) && format.rerollMask <= 0x3F) {
+                lobby::IsRotation(format.rotation) && format.rerollMask <= 0x3F) {
                 g_launchFirstTo = format.firstTo;
                 g_launchRotation = static_cast<Rotation>(format.rotation);
                 g_rerollMask = format.rerollMask;
