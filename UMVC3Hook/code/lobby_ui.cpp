@@ -1965,8 +1965,8 @@ int32_t LobbyUi::PickerCharacter(int cell) const
 }
 
 // The character grid for a team member row: the roster's select-screen faces.
-// Directions move a cell (left and right wrap around the ends), confirm puts
-// the character in the slot.
+// Directions move a cell (all four wrap around the ends), confirm puts the
+// character in the slot.
 void LobbyUi::UpdateCharPicker(const Input& input)
 {
     const int count = roster_.characterCount ? roster_.characterCount() : 0;
@@ -1982,21 +1982,26 @@ void LobbyUi::UpdateCharPicker(const Input& input)
     int next = charPickerCursor_;
     if (input.left) next -= 1;
     if (input.right) next += 1;
+    // Up and down wrap around too, staying in the column: the grid's top row
+    // and its last cell in that column (or the random row under it) are one
+    // step apart.
+    const int column = onRandom ? charPickerColumn_ : charPickerCursor_ % kCharGridColumns;
+    int bottom = (count - 1) / kCharGridColumns * kCharGridColumns + column;
+    if (bottom >= count) bottom -= kCharGridColumns;
+    // The nearer of the two random cells.
+    const int random = count + (column * 2 >= kCharGridColumns ? 1 : 0);
     if (onRandom) {
-        if (input.up) {
-            // Back up to the column it was reached from.
-            next = (count - 1) / kCharGridColumns * kCharGridColumns + charPickerColumn_;
-            if (next >= count) next -= kCharGridColumns;
-        }
-    } else {
-        if (input.up) next -= kCharGridColumns;
-        if (input.down) {
-            next += kCharGridColumns;
-            if (next >= count && cells > count) {
-                charPickerColumn_ = charPickerCursor_ % kCharGridColumns;
-                // The nearer of the two.
-                next = count + (charPickerColumn_ * 2 >= kCharGridColumns ? 1 : 0);
-            }
+        // Back to the column it was reached from.
+        if (input.up) next = bottom;
+        if (input.down) next = column;
+    } else if (input.up || input.down) {
+        next += input.up ? -kCharGridColumns : kCharGridColumns;
+        const bool off = next < 0 || next >= count;
+        if (off && cells > count) {
+            charPickerColumn_ = column;
+            next = random;
+        } else if (off) {
+            next = input.up ? bottom : column;
         }
     }
     if (next < 0) next = input.left ? cells - 1 : charPickerCursor_;

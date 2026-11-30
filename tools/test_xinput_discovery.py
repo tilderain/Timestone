@@ -58,7 +58,8 @@ DWORD BackendCaps(DWORD user, DWORD flags, XINPUT_CAPABILITIES* caps);
 void* GetProcAddress(HMODULE, const char* name) {
     return std::strcmp(name, "XInputGetState") == 0 ? (void*)&BackendState : (void*)&BackendCaps;
 }
-uintptr_t _addr(uintptr_t va) { return va; }
+uintptr_t noPad = 0; // the sPad singleton pointer: no pad object in these tests
+uintptr_t _addr(uintptr_t va) { return va == 0x140E174B8 ? (uintptr_t)&noPad : va; }
 int GameplayHooks_Create(void*, void*, void**) { return MH_OK; }
 int GameplayHooks_QueueEnable(void*) { return MH_OK; }
 bool GetModuleHandleExA(int, LPCSTR, HMODULE*) { return true; }

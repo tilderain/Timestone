@@ -72,3 +72,21 @@ show `IPTX` phases `pre-render` and `frame-end`, but enabling it adds logging
 overhead. Compare prediction-wait frequency/duration and correction costs in
 normal lag captures. Test restart, disconnect, delay changes and zero-delay
 play; do not infer a measured latency improvement from successful compilation.
+
+## Not built: publication at the frame's deadline (noted 2026-11-27)
+
+This depends on a sampling change that is itself only a design so far: a
+frame's local input fixed at its deadline (the moment `sMain` would start it
+on its 60 Hz schedule), read there even when the frame is still busy with a
+resim or an input wait, instead of whenever the frame gets to its pad poll.
+It came out of a tester report of L~M giving M, A1~A2 an assist and X-Factor
+not coming out: a late frame is followed by an early one, the two pad reads
+land close together, and presses a few ms apart end up two frames apart.
+
+The improvement: because the input is fixed at the deadline, it can also be
+sent at the deadline. Today a late frame's input only leaves at pre-render,
+after the resim or wait that made it late. Publishing the moment the window
+closes means our lateness stops turning into extra rollback for the opponent.
+
+To be done as a second step, after the sampling change has been through a few
+sessions.

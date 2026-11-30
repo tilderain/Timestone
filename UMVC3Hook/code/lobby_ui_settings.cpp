@@ -94,6 +94,17 @@ void DrawSpectatorPreview(const Painter& p, int level)
                   Color{0.094f, 0.0f, 0.2f, 0.749f});
 }
 
+// What SCORE DISPLAY shows over a match being played, with a made-up set: the
+// two lines DrawTopText (rollback_hooks.cpp) puts along the top, the score in
+// the centre and the set's format ending at x 1050. Keep them in step with
+// that function. Off draws nothing.
+void DrawScorePreview(const Painter& p, bool shown)
+{
+    if (!shown) return;
+    p.Text("2 - 1", kScreenW * 0.5f, 20.0f, 0.68f, A_MC);
+    p.Text("FT3", 1050.0f, 20.0f, 0.68f, A_MR);
+}
+
 } // namespace
 
 int LobbyUi::SettingLevel(Level setting) const
@@ -194,12 +205,13 @@ const char* LobbyUi::DrawSettings(Canvas& canvas) const
     const float t = EaseOut(screenFrame_ / static_cast<float>(kTransitionFrames));
     const Painter p(canvas, t, (1.0f - t) * 36.0f);
 
-    // On NETWORK STATS and SPECTATOR OVERLAY what the value shows in a match
-    // is previewed where a match has it. The top of the screen is the
-    // match's there, so the title is not drawn on those rows, whatever the
-    // value: off and none preview as nothing at all.
+    // On NETWORK STATS, SPECTATOR OVERLAY and SCORE DISPLAY what the value
+    // shows in a match is previewed where a match has it. The top of the
+    // screen is the match's there, so the title is not drawn on those rows,
+    // whatever the value: off and none preview as nothing at all.
     const Level previewed = kSettingsRowLevel[settingsCursor_];
-    if (previewed == Level::Count)
+    if (settingsCursor_ == SETTINGS_SCORE) DrawScorePreview(p, SettingOn(Setting::ScoreDisplay));
+    else if (previewed == Level::Count)
         p.Text("SETTINGS", 76.0f, 70.0f, 0.62f, A_ML, kText, FONT_HEADING);
     else if (previewed == Level::NetStats) DrawNetStatsPreview(p, SettingLevel(previewed));
     else DrawSpectatorPreview(p, SettingLevel(previewed));

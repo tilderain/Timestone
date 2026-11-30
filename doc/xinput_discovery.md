@@ -68,6 +68,28 @@ fallback and active XInput reads are still synchronous and can independently
 stall. A hotplug can wait for cache expiry, worker completion, and native
 redetection eligibility; this is not an instantaneous device-change mechanism.
 
+## A user index outside 0..3 (2026-11-30)
+
+A 0.6.11 crash capture of 2026-11-29 faulted in `XINPUT1_3.dll+0x8D64`
+(version 9.18.944.0) in the middle of a netplay match, on the game thread,
+under `sPad__pollActiveDevice` -> this module's state hook -> Steam's overlay.
+That build of the library was disassembled: `+0x8D64` is the `rep movs` of a
+16-byte copy, reached from `XInputGetState` (`+0x2ABA`) through the state
+callback at `+0x4EC0`, whose destination is the caller's `pState`. The
+destination was `0x12`: the overlay called `XInputGetState(0, 0x12)`. `rbx`,
+which the state hook keeps the user index in across the call and which that
+unoptimized library never touches, was `0x12` as well. The reading: the slot's
+device index (`slot+0x18`) was 18, and the overlay's hook turned an index it
+did not expect into the output pointer. The overlay was not disassembled, and
+nothing in the plugin was found writing that field.
+
+`ReadState` now answers a user index of 4 or more with
+`ERROR_DEVICE_NOT_CONNECTED` and does not call down. The game closes a slot
+whose poll fails and detects the controller again. The first eight times are
+logged with what all four slots hold (`Input: a pad slot asked for XInput user
+...`). Capability reads are left alone: native detection asks for user 4
+whenever it found no controller, every second, without harm.
+
 ## Diagnostics And Validation
 
 With `LAG_BACKEND_TIMING_ENABLED`:

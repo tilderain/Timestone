@@ -5,6 +5,7 @@
 #include "mk10utils.h"
 #include <XInput.h>
 #include <atomic>
+#include <cstdio>
 
 extern void HookLog(const char* fmt, ...);
 
@@ -128,8 +129,39 @@ bool PrepareSnapshot(uintptr_t pad)
     return ready;
 }
 
+// A pad slot asked for the state of XInput user 18 in the middle of a match,
+// and the call ended in XINPUT1_3.dll copying a state to address 0x12: with
+// Steam's overlay between the game and XInput, the number arrived as the
+// output pointer (0.6.11 crash capture, 2026-11-29; XInput 9.18.944's
+// XInputGetState was read to place the fault). XInput has four users. Any
+// other number is answered here as "not connected", which is what the game
+// closes the slot and looks for the controller again on. What put that
+// number in the slot (sPad slot +0x18) is not known; the line says what the
+// slot held.
+bool ValidUser(DWORD user)
+{
+    if (user < XUSER_MAX_COUNT) return true;
+    static std::atomic<int> reported{0};
+    if (reported.fetch_add(1) < 8) {
+        const uintptr_t pad = *reinterpret_cast<const uintptr_t*>(_addr(0x140E174B8));
+        char slots[160] = {};
+        size_t used = 0;
+        for (unsigned slot = 0; pad && slot < XUSER_MAX_COUNT && used < sizeof(slots); ++slot) {
+            const auto* entry = reinterpret_cast<const uint8_t*>(pad + 0x58 + slot * 0x2E0);
+            const int wrote = snprintf(slots + used, sizeof(slots) - used,
+                " | slot %u active=%u kind=%u index=%u", slot, entry[8], entry[0xB],
+                *reinterpret_cast<const uint32_t*>(entry + 0x18));
+            if (wrote > 0) used += static_cast<size_t>(wrote);
+        }
+        HookLog("Input: a pad slot asked for XInput user %lu, which does not exist; answered "
+                "\"not connected\"%s\n", static_cast<unsigned long>(user), slots);
+    }
+    return false;
+}
+
 DWORD WINAPI ReadState(DWORD user, XINPUT_STATE* state)
 {
+    if (!ValidUser(user)) return ERROR_DEVICE_NOT_CONNECTED;
     if (inDiscovery) {
         if (user >= XUSER_MAX_COUNT)
             return ERROR_DEVICE_NOT_CONNECTED;
