@@ -16,6 +16,9 @@ float SteamTransport_GetRemotePacketLoss();
 int32_t SteamTransport_GetJitter();
 // "Direct", "Relay (SDR)", ... for the route Steam is carrying the match on.
 const char* SteamTransport_GetRouteName();
+// Whether Steam is carrying the match through one of its relays right now. A
+// match that is not on Steam at all (a direct address) is never relayed.
+bool SteamTransport_IsRelayed();
 // Highest jitter Steam reported since the previous call, in microseconds, or
 // -1 if it reported none. For the periodic log line, which owns the reset.
 int32_t SteamTransport_TakeLogJitterPeakUsec();

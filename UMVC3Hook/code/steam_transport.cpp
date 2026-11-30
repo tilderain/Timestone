@@ -426,6 +426,12 @@ const char* SteamTransport_GetRouteName()
     return kRouteNames[g_steamRoute.load(std::memory_order_relaxed)];
 }
 
+bool SteamTransport_IsRelayed()
+{
+    const int route = g_steamRoute.load(std::memory_order_relaxed);
+    return route == kRouteRelay || route == kRouteRelaySdr;
+}
+
 int32_t SteamTransport_TakeLogJitterPeakUsec()
 {
     return g_logJitterPeakUsec.exchange(-1, std::memory_order_relaxed);
