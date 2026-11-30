@@ -15,6 +15,7 @@
 #include "framestepper.h"
 #include "gameplay_hooks.h"
 #include "spectate.h"
+#include "replay.h"
 #include <atomic>
 #include <cstdio>
 #include <cstdint>
@@ -1438,7 +1439,15 @@ static uint32_t __fastcall hkbuttonRemap(uint64_t playerIndex, uint32_t rawInput
     uint32_t inputTeam = playerIndex < 2 ? (uint32_t)playerIndex
                                          : context->ownerTeam;
     if (Spectate_IsViewing()) {
-        // Nothing local reaches the characters of a match being watched.
+        // Nothing local reaches the characters of a match being watched,
+        // unless it is a replay and the player has taken a team over: then
+        // what they press becomes that team's input in the replay's log from
+        // this frame on, and is read back from it like any other.
+        const int taken = Replay_PlayTakeoverTeam();
+        if (taken >= 0 && !g_isResimulating && inputTeam == (uint32_t)taken &&
+            context->ownerTeam == inputTeam && playerIndex == inputTeam)
+            Replay_PlayRecordInput(taken, context->frame,
+                                   RemapLocalInput(inputTeam, rawInput, alternateMap));
         uint32_t watched = ResolveTimelineInput(context, inputTeam, 0, false);
         context->injectedAtButtonRemap = true;
         return watched;
@@ -1495,8 +1504,13 @@ static uint64_t __fastcall hkGetsCurrentInput_withSOCD(uint64_t pad, uint32_t pl
     RollbackHookProfileScope profile(RollbackHookProfileId::GetCurrentInput);
 
     bool is_active = Netplay_IsActive();
-    if (is_active && Spectate_IsViewing())
-        return 0;
+    if (is_active && Spectate_IsViewing()) {
+        // A replay's taken-over team is played from every pad there is.
+        const int taken = Replay_PlayTakeoverTeam();
+        if (taken < 0 || g_isResimulating || playerIndex != (uint32_t)taken)
+            return 0;
+        return ReadAllPadSlots(pad);
+    }
 
     // Suppress the remote slot during live netplay.
     uint64_t raw;
@@ -1825,6 +1839,8 @@ static bool IsEitherPlayerResultContinuePressed()
 
 static void __fastcall hkStepResult8(uint64_t sAction)
 {
+    if (Netplay_IsActive() && !Spectate_IsViewing())
+        Replay_RecResult(*(int32_t*)(sAction + 0x114));
     if (Netplay_IsActive() && (LobbyFlow_InRoomMatch() || Spectate_IsViewing())) {
         // Room matches are sets: the lobby counts this game, and what follows
         // it is chosen by both players on the game's own result menu
@@ -2457,6 +2473,25 @@ extern "C" void Controller_RecordFrameChecksum(int32_t frame)
     }
 }
 
+// Both sides' checksums of a frame, for a desync's replay. Bit 0 of the result:
+// the local one is there; bit 1: the remote one.
+extern "C" int Controller_GetChecksumPair(int32_t frame, uint32_t* local, uint32_t* remote)
+{
+    if (frame < 0)
+        return 0;
+    const uint32_t idx = (uint32_t)frame % RING_SIZE;
+    int valid = 0;
+    if (g_localChecksumFrame[idx] == frame) {
+        *local = g_localChecksum[idx];
+        valid |= 1;
+    }
+    if (g_remoteChecksumFrame[idx] == frame) {
+        *remote = g_remoteChecksum[idx];
+        valid |= 2;
+    }
+    return valid;
+}
+
 extern "C" bool Controller_GetFrameChecksum(int32_t frame, uint32_t* outChecksum)
 {
     if (frame < DESYNC_SKIP_FRAMES || !outChecksum)
@@ -2535,6 +2570,8 @@ static void RecordSpectateFrames()
         if (next > g_delayFrames + g_rollbackFrames && g_netFrameCount - next < RING_SIZE) {
             local = g_recordedLocalInput[idx];
             remote = g_confirmedFrame[idx] == next ? g_receivedInput[idx] : 0;
+        } else if (next > g_delayFrames + g_rollbackFrames) {
+            Replay_RecIncomplete(next); // logged as neutral: not what was played
         }
         Spectate_RecFrame(localIsP1 ? local : remote, localIsP1 ? remote : local);
     }
@@ -2554,6 +2591,7 @@ static void RecordSpectateFrames()
         Spectate_RecChecksum(frame, checksum, g_checksumParts, g_checksumRng);
     }
     g_spectateLoggedLastTick = loggedBefore;
+    Replay_RecPump();
 }
 
 
@@ -2581,6 +2619,22 @@ extern "C" void Controller_SpectatorFrameEnd(int32_t frame, int32_t fastForwarde
         Spectate_OnChecksum(frame, checksum, g_checksumParts, g_checksumRng,
                             fastForwarded != 0);
     }
+}
+
+// A replay jumped: the frame the game is on, whatever the cursor said.
+extern "C" void Controller_SetFrameCounter(int32_t frame)
+{
+    uint64_t sReplay = *(uint64_t*)_addr(G_PSREPLAY_PTR);
+    if (sReplay && frame >= 0)
+        *(int32_t*)(sReplay + 0x54) = frame + g_gameFrameBase;
+}
+
+// The checksum of the state as it is now, and its four parts.
+extern "C" uint32_t Controller_ChecksumNow(uint32_t parts[4])
+{
+    const uint32_t checksum = ComputeChecksum();
+    if (parts) memcpy(parts, g_checksumParts, sizeof(g_checksumParts));
+    return checksum;
 }
 
 // Moves the native frame cursor past frames simulated without it.

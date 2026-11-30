@@ -22,6 +22,9 @@
 #include "netplay.h"
 #include "savedata.h"
 #include "spectate.h"
+#include "replay.h"
+#include "gameui.h"
+#include "escmenu_imgui.h"
 #include "steam_lobby.h"
 #include "steam_transport.h"
 #include "trainingboot.h"
@@ -229,6 +232,9 @@ bool g_reserveSaveRunning = false;
 // Watching someone's match instead of playing one (game thread, except the
 // text the overlay copies).
 bool g_spectating = false;
+// ...and that match is a replay, played from a file (replay.h): it is watched
+// the same way, with no room and nobody feeding it.
+bool g_replaying = false;
 ULONGLONG g_watchIdleTick = 0;   // joining: when the slot stopped being in progress
 ULONGLONG g_watchLiveTick = 0;   // joining: when its match was first seen running
 ULONGLONG g_feedLostTick = 0;    // watching: when the feed went away
@@ -841,6 +847,46 @@ bool LevelSet(lobby::Level setting, int level)
     return setting == lobby::Level::NetStats ? FrameStepper_SetStatusHudMode(level)
                                              : LobbyFlow_SetSpectatorOverlay(level);
 }
+
+// The REPLAYS screen's list, from the replay library (replay.h).
+int ReplayRefresh() { return Replay_LibraryRefresh(); }
+
+bool ReplayItemAt(int index, lobby::ReplayItem* item)
+{
+    const ReplayEntry* entry = Replay_LibraryEntry(index);
+    if (!entry || !item) return false;
+    const ReplayFileHeader& header = entry->header;
+    *item = lobby::ReplayItem{};
+    // The file's name begins "2026-11-30_21-04-17".
+    if (strlen(entry->name) >= 19)
+        snprintf(item->when, sizeof(item->when), "%.10s %.2s:%.2s", entry->name, entry->name + 11,
+                 entry->name + 14);
+    for (int team = 0; team < 2; ++team) {
+        item->names[team] = header.names[team];
+        for (int member = 0; member < 3; ++member) {
+            item->chars[team][member] = header.config.chars[team][member];
+            item->colors[team][member] = header.config.colors[team][member];
+        }
+    }
+    item->stage = header.config.stageId;
+    item->frames = header.frames;
+    item->winner = header.winner == 0 || header.winner == 1 ? header.winner : -1;
+    item->desync = (header.flags & REPLAY_FLAG_DESYNC) != 0;
+    item->crash = (header.flags & REPLAY_FLAG_CRASH) != 0;
+    item->otherVersion = strcmp(header.build, Replay_BuildVersion()) != 0;
+    return true;
+}
+
+bool ReplayPlay(int index, bool rollbackTest)
+{
+    // From the top menu only: a room member has matches to be ready for.
+    if (g_phase != Phase::Lobby || g_spectating || (g_service && g_service->Room().inRoom))
+        return false;
+    return Replay_Open(index, rollbackTest ? ReplayMode::RollbackTest : ReplayMode::Watch);
+}
+bool ReplayRemove(int index) { return Replay_LibraryDelete(index); }
+constexpr lobby::ReplaySource kReplaySource = {ReplayRefresh, ReplayItemAt, ReplayPlay,
+                                               ReplayRemove};
 
 constexpr lobby::SettingsSource kSettingsSource = {SettingGet, SettingSet, ResolutionCount,
                                                    ResolutionAt, ResolutionSet, LevelGet,
@@ -1775,8 +1821,10 @@ void PumpSpectate()
 
 void StopSpectating()
 {
+    if (g_replaying) Replay_Close();
     Spectate_Stop();
-    if (g_service) g_service->StopWatching();
+    if (g_service && !g_replaying) g_service->StopWatching();
+    g_replaying = false;
     TrainingBoot_SetSpectatorBoot(false);
     g_spectating = false;
     g_watchIdleTick = 0;
@@ -1870,6 +1918,31 @@ void BeginSpectateLaunch(const TrainingBootConfig& config, int cpuMode, bool fiv
 
 void BeginWatchSelect();
 void WatchSelectFrame();
+
+// The REPLAYS screen opened a replay: its game is put in the log and booted
+// as a watched match is.
+void UpdateReplayLaunch()
+{
+    uint32_t gameId = 0;
+    if (g_phase != Phase::Lobby || !Replay_TakeLaunch(&gameId)) return;
+    TrainingBootConfig config;
+    int cpuMode = 0;
+    bool fiveBars = false;
+    if (!Spectate_StartLocal(gameId) || !Spectate_TakeLaunch(&config, &cpuMode, &fiveBars)) {
+        HookLog("LobbyFlow: the replay could not be started\n");
+        Replay_Close();
+        Spectate_Stop();
+        g_ui->ShowNotice("This replay could not be played.");
+        return;
+    }
+    g_replaying = true;
+    const char* names[2] = {"", ""};
+    Replay_GetNames(&names[0], &names[1]);
+    for (int side = 0; side < 2; ++side)
+        snprintf(g_watchNames[side], sizeof(g_watchNames[side]), "%s", names[side]);
+    g_watchLine[0] = '\0';
+    BeginSpectateLaunch(config, cpuMode, fiveBars);
+}
 
 // The room publishes who watches what (the screens set it); this follows.
 void UpdateSpectateJoin(bool cancelPressed)
@@ -2062,6 +2135,16 @@ void LeaveCharSelect()
     HookLog("LobbyFlow: left the character select for the room\n");
 }
 
+// Who is playing and the set score so far, for the replays of the games that
+// follow.
+void UpdateReplayInfo()
+{
+    const bool p1 = g_pairing.localSide == 0;
+    const char* local = g_service ? g_service->LocalName() : "";
+    Replay_SetMatchInfo(p1 ? local : g_pairing.opponentName, p1 ? g_pairing.opponentName : local,
+                        g_setFirstTo, g_setWins[p1 ? 0 : 1], g_setWins[p1 ? 1 : 0]);
+}
+
 void BeginLaunch()
 {
     // The select screen stays up, frozen, while the boot runs; the boot gets
@@ -2101,6 +2184,7 @@ void BeginLaunch()
         g_service->SetTeam(playing);
         g_service->SetLocalStatus(MemberStatus::Fighting);
     }
+    UpdateReplayInfo();
     SetPhase(Phase::Launching);
     HookLog("LobbyFlow: launching match vs %s as P%d\n", g_pairing.opponentName,
             g_pairing.localSide + 1);
@@ -2458,6 +2542,7 @@ bool WatchOverlayText(char* line, size_t size, const char** note, bool* desynced
     *note = nullptr;
     *desynced = false;
     if (g_phase != Phase::InMatch || !g_spectating) return false;
+    if (g_replaying) return false; // a replay draws its own bar (Replay_DrawOverlay)
     const int level = g_spectatorOverlay.load(std::memory_order_relaxed);
     const SpectateStatus status = Spectate_GetStatus();
     *desynced = status.desynced;
@@ -2756,7 +2841,8 @@ void EnsureObjects()
         }
     }
     if (!g_ui) {
-        g_ui.reset(new LobbyUi(*g_service, kRosterSource, LoadPrefs(), kSettingsSource));
+        g_ui.reset(new LobbyUi(*g_service, kRosterSource, LoadPrefs(), kSettingsSource,
+                               kReplaySource));
         // CHARACTER SELECT in the start prompt is the game's own screen when
         // its hooks went in, the team screen otherwise.
         g_ui->SetNativeCharSelect(charsel::Install());
@@ -2913,6 +2999,7 @@ void RunLobbyFrame(uint64_t titleArea)
     }
     PumpSpectate();
     UpdateSpectateJoin(input.cancel);
+    UpdateReplayLaunch();
     UpdateMatchStart(input.cancel);
     // The select screen's area was just asked for: nothing more of the lobby
     // is drawn in this one.
@@ -3108,9 +3195,11 @@ bool LobbyFlow_TitleTick(uint64_t titleArea)
         EnsureObjects();
         if ((g_phase == Phase::Returning || g_phase == Phase::InMatch) && g_spectating) {
             // Back from watching: nothing of the match was ours.
+            const bool replay = g_replaying;
             StopSpectating();
             ResetSet(1);
-            g_ui->ReturnToRoom();
+            if (replay) g_ui->ReturnToReplays();
+            else g_ui->ReturnToRoom();
             g_entrancePending = false;
             SetPhase(Phase::Lobby);
         } else if (g_phase == Phase::Returning || g_phase == Phase::InMatch) {
@@ -3267,6 +3356,7 @@ void UpdateSet()
             }
             g_setOver = g_setFirstTo > 0 &&
                         (g_setWins[0] >= g_setFirstTo || g_setWins[1] >= g_setFirstTo);
+            UpdateReplayInfo(); // the next game's replay starts from this score
             HookLog("LobbyFlow: game finished winTeam=%d (local side %d) set %d-%d of FT%d%s\n",
                     winTeam, g_pairing.localSide, g_setWins[0], g_setWins[1], g_setFirstTo,
                     g_setOver ? " (set over)" : "");
@@ -3687,7 +3777,18 @@ void LobbyFlow_GameTick()
     }
 
     if (matchSelect) MatchCharSelFrame();
-    if (g_spectating) {
+    if (g_replaying) {
+        // The pad runs the replay (not while the pause menu has it).
+        Input input = {};
+        if (!EscMenuImGui_IsOpen()) Native_ReadInput(input, false);
+        ReplayControls controls = {};
+        controls.pause = input.confirm;
+        controls.back = input.left;
+        controls.forward = input.right;
+        controls.faster = input.pageRight;
+        controls.normal = input.pageLeft;
+        Replay_PlayControls(controls);
+    } else if (g_spectating) {
         UpdateWatchText();
         const Member* local = LocalRoomMember();
         const ULONGLONG now = GetTickCount64();
@@ -3732,6 +3833,7 @@ void LobbyFlow_GameTick()
     }
 
     HookLog("LobbyFlow: leaving the match (%s)\n", g_returnReason[0] ? g_returnReason : "requested");
+    GameUI_SetBattlePaused(false); // a replay may be standing still
     // From the select screen between two games: its session goes first.
     if (g_charSelArea) EndMatchCharSelect(false);
     FrameStepper_EndNetplaySession();

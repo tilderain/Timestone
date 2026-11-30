@@ -116,10 +116,12 @@ CPP_SRC   := \
 	$(SRCDIR)/code/chr_colors.cpp \
 	$(SRCDIR)/code/lobby_ui.cpp \
 	$(SRCDIR)/code/lobby_ui_settings.cpp \
+	$(SRCDIR)/code/lobby_ui_replays.cpp \
 	$(SRCDIR)/code/lobby_native.cpp \
 	$(SRCDIR)/code/lobby_ime.cpp \
 	$(SRCDIR)/code/lobby_room.cpp \
 	$(SRCDIR)/code/lobby_local.cpp \
+	$(SRCDIR)/code/replay.cpp \
 	$(SRCDIR)/code/spectate.cpp \
 	$(SRCDIR)/code/lobby_flow.cpp \
 	$(SRCDIR)/code/native_charsel.cpp \

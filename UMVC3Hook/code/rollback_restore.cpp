@@ -466,8 +466,7 @@ void Rollback_RestoreSnapshot(int32_t frame)
     Rollback_RequireCurrentSnapshotLayout();
 
     const uint64_t profileStart = Profile_Now();
-    int slotIdx = frame % ROLLBACK_WINDOW;
-    if (slotIdx < 0) slotIdx += ROLLBACK_WINDOW;
+    int slotIdx = Rollback_SlotIndex(frame);
     SnapshotSlot& slot = g_slots[slotIdx];
 
     // Reject an empty or reused ring slot.

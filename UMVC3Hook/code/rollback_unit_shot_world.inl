@@ -503,7 +503,7 @@ void RollbackUnit_RetireFutureShots(int32_t frame)
     UnitGuard fence;
     // While the abandoned shots still name them.
     if constexpr (SAVED_SHOT_RESTORE_ENABLED) MarkAbandonedModels(frame);
-    const unsigned slot = unsigned((frame % ROLLBACK_WINDOW + ROLLBACK_WINDOW) % ROLLBACK_WINDOW);
+    const unsigned slot = unsigned(Rollback_SlotIndex(frame));
     std::vector<Identity> future;
     std::vector<void*> roots;
     AcquireSRWLockExclusive(&g_lock);

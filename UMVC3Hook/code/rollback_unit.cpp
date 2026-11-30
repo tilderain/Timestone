@@ -87,7 +87,7 @@ struct Identity {
     uint64_t dti = 0;
     uint32_t extent = 0;
 };
-static_assert(ROLLBACK_WINDOW > 0 && ROLLBACK_WINDOW <= 32);
+static_assert(ROLLBACK_WINDOW > 0 && ROLLBACK_SLOTS <= 32);
 struct GraphSpan {
     void* address = nullptr;
     uint32_t size = 0, offset = 0;
@@ -311,7 +311,7 @@ void PreSizeEffectStorage(RollbackUnitSnapshot& storage, bool commit)
     }
 }
 // Non-owning lease index only. Captured state belongs to the snapshot storage.
-SnapshotManifest* g_liveSnapshots[ROLLBACK_WINDOW]{};
+SnapshotManifest* g_liveSnapshots[ROLLBACK_SLOTS]{};
 // Slots whose lease bits were cleared by drop/clear and not set since. Starts
 // empty, so a slot's first save always clears conservatively.
 uint32_t g_clearedSlots = 0;
@@ -1329,7 +1329,7 @@ void CaptureEffects(SnapshotManifest& manifest, void* manager)
             LIFE_REQUIRE(saved.graph >= 0);
             auto& graph = g_generations[saved.graph];
             saved.generation = graph.id;
-            graph.snapshots |= uint32_t(1) << unsigned((manifest.frame % ROLLBACK_WINDOW + ROLLBACK_WINDOW) % ROLLBACK_WINDOW);
+            graph.snapshots |= uint32_t(1) << unsigned(Rollback_SlotIndex(manifest.frame));
             saved.spanBegin = uint32_t(manifest.spanCount());
             saved.spanCount = uint32_t(spanCount);
             CopyFixed<sizeof(saved.root)>(saved.root, object);
@@ -1342,7 +1342,7 @@ void CaptureEffects(SnapshotManifest& manifest, void* manager)
             activeSaved += simulation;
         }
     }
-    const uint32_t bit = uint32_t(1) << unsigned((manifest.frame % ROLLBACK_WINDOW + ROLLBACK_WINDOW) % ROLLBACK_WINDOW);
+    const uint32_t bit = uint32_t(1) << unsigned(Rollback_SlotIndex(manifest.frame));
     stage.Next(LagMetric::SaveUnitEffectLeases);
     g_effectPayloadNeed = std::max(g_effectPayloadNeed, manifest.payloadBytes());
     g_effectCountNeed = std::max(g_effectCountNeed, manifest.effectCount());
@@ -1768,7 +1768,7 @@ void PreSizeShotStorage(RollbackUnitSnapshot& storage)
 void RollbackUnit_DropSnapshot(int32_t frame)
 {
     if constexpr (!ROLLBACK_UNIT_ENABLED) return;
-    const unsigned slot = unsigned((frame % ROLLBACK_WINDOW + ROLLBACK_WINDOW) % ROLLBACK_WINDOW);
+    const unsigned slot = unsigned(Rollback_SlotIndex(frame));
     AcquireSRWLockExclusive(&g_lock);
     const auto* manifest = g_liveSnapshots[slot];
     DropShotGenerations(manifest, uint32_t(1) << slot);
@@ -1790,7 +1790,7 @@ void RollbackUnit_SaveSnapshot(int32_t frame, std::shared_ptr<RollbackUnitSnapsh
     RollbackUnitFailureScope failureScope("snapshot.capture", nullptr, 0, frame);
     if constexpr (!ROLLBACK_UNIT_ENABLED) return;
     if (!g_rollbackUnitEnabled.load(std::memory_order_relaxed)) return;
-    const unsigned slot = unsigned((frame % ROLLBACK_WINDOW + ROLLBACK_WINDOW) % ROLLBACK_WINDOW);
+    const unsigned slot = unsigned(Rollback_SlotIndex(frame));
     // Stages nest inside save_lifetime, which reports only its own remainder.
     LagDiagnosticScope stage(LagMetric::SaveUnitMembers);
     UnitGuard unitGuard;
@@ -2044,7 +2044,7 @@ void RollbackUnit_CheckSnapshot(int32_t frame)
 {
     if constexpr (!ROLLBACK_UNIT_ENABLED || !ROLLBACK_UNIT_LOG_ENABLED) return;
     if (!g_recording.load(std::memory_order_relaxed)) return;
-    const unsigned slot = unsigned((frame % ROLLBACK_WINDOW + ROLLBACK_WINDOW) % ROLLBACK_WINDOW);
+    const unsigned slot = unsigned(Rollback_SlotIndex(frame));
     AcquireSRWLockExclusive(&g_lock);
     const auto* snapshot = g_liveSnapshots[slot];
     if (!snapshot || !snapshot->valid || snapshot->frame != frame) {
@@ -2080,7 +2080,7 @@ void RollbackUnit_RestoreEffects(int32_t frame)
     if (!g_rollbackUnitEnabled.load(std::memory_order_relaxed)) return;
     UnitGuard unitGuard;
     AcquireSRWLockExclusive(&g_lock);
-    const unsigned slot = unsigned((frame % ROLLBACK_WINDOW + ROLLBACK_WINDOW) % ROLLBACK_WINDOW);
+    const unsigned slot = unsigned(Rollback_SlotIndex(frame));
     const auto* snapshot = g_liveSnapshots[slot];
     const auto& manifest = *snapshot;
     const size_t count = manifest.effectCount();
@@ -2341,7 +2341,7 @@ void* RollbackUnit_ResolveUnitReference(int32_t frame, void* saved, void* live)
 {
     if constexpr (!ROLLBACK_UNIT_ENABLED) return live;
     if (saved == live || !g_rollbackUnitEnabled.load(std::memory_order_relaxed)) return live;
-    const unsigned slot = unsigned((frame % ROLLBACK_WINDOW + ROLLBACK_WINDOW) % ROLLBACK_WINDOW);
+    const unsigned slot = unsigned(Rollback_SlotIndex(frame));
     void* result = live;
     AcquireSRWLockExclusive(&g_lock);
     const auto* manifest = g_liveSnapshots[slot];
@@ -2372,7 +2372,7 @@ void RollbackUnit_ClearSnapshots()
     std::fill(std::begin(g_liveSnapshots), std::end(g_liveSnapshots), nullptr);
     for (auto& identity : ActiveIdentities()) identity.snapshots = identity.dependencies = 0;
     ClearGraphLeases(UINT32_MAX);
-    g_clearedSlots = UINT32_MAX >> (32 - ROLLBACK_WINDOW);
+    g_clearedSlots = UINT32_MAX >> (32 - ROLLBACK_SLOTS);
     ValidateActiveSlots();
     Push("snapshot_manifests_clear", nullptr, nullptr, 0, 0, 0, 0, false);
     ReleaseSRWLockExclusive(&g_lock);

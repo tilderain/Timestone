@@ -225,6 +225,11 @@ private:
     float dx_;
 };
 
+// The part of a character select face (128x128) that is the face, and its
+// height over its width.
+constexpr Uv kFaceUv{4.0f / 128.0f, 42.0f / 128.0f, 124.0f / 128.0f, 126.0f / 128.0f};
+constexpr float kFaceAspect = 84.0f / 120.0f;
+
 // Distance from a value's centre to each arrow. The option menu uses 130; the
 // lobby's values run longer (character and assist names), so a little more,
 // and the value text is fitted to stay clear of the arrows.

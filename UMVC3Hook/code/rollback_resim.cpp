@@ -15,6 +15,7 @@
 #include "autotest.h"
 #include "mk10utils.h"
 #include "netplay.h"
+#include "replay.h"
 
 extern void HookLog(const char* fmt, ...);
 extern bool g_multiResimEnabled;
@@ -40,8 +41,7 @@ static RollbackMainMoveFn g_originalMainMove = nullptr;
 
 static bool CanReuseRestoredSnapshot(int32_t frame)
 {
-    int slotIndex = frame % ROLLBACK_WINDOW;
-    if (slotIndex < 0) slotIndex += ROLLBACK_WINDOW;
+    int slotIndex = Rollback_SlotIndex(frame);
     const RollbackSnapshotSlot& slot = g_rollbackSnapshotSlots[slotIndex];
     if (slot.frame != frame || !slot.data || slot.size == 0) {
         return false;
@@ -166,6 +166,7 @@ void Rollback_ReSimulate(int32_t startFrame, int32_t endFrame)
     const uint64_t profileStart = Profile_Now();
     Rollback_ClearDeferredModelBounds();
     g_isResimulating = true;
+    Replay_RecRollback(startFrame, endFrame); // no-op unless a player's game is being saved
 
     uint64_t phaseStart = Profile_Now();
     Rollback_PatchSleep(true);
@@ -191,14 +192,15 @@ void Rollback_ReSimulate(int32_t startFrame, int32_t endFrame)
         RollbackProfileTimer timer;
         g_resimulateCurrentFrame = frame;
         RollbackUnit_SetFrame(frame, true);
-        int slotIndex = frame % ROLLBACK_WINDOW;
-        if (slotIndex < 0) slotIndex += ROLLBACK_WINDOW;
+        int slotIndex = Rollback_SlotIndex(frame);
         uint32_t localInput = g_rollbackSnapshotSlots[slotIndex].localInput;
         uint32_t remoteInput = g_rollbackSnapshotSlots[slotIndex].remoteInput;
         if (Netplay_IsActive()) {
+            const uint32_t predicted = Controller_GetUsedRemoteInput(frame);
             Controller_ResolveRemoteInput(frame);
             remoteInput = Controller_GetUsedRemoteInput(frame);
             Controller_MarkFrameInputProcessed(frame);
+            Replay_RecMisprediction(frame, predicted, remoteInput);
         }
         Rollback_UpdateSnapshotInputs(frame, localInput, remoteInput);
         Controller_SilentFrameStart();

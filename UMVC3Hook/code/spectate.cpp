@@ -2,6 +2,7 @@
 #include "spectate.h"
 
 #include "netplay.h"
+#include "replay.h"
 #include "steam_lobby.h"
 #include "trainingboot.h"
 
@@ -76,19 +77,8 @@ constexpr uint8_t kSelectBegun = 2;
 constexpr uint8_t kSelectEnded = 3;
 enum : uint8_t { FINISH_NONE = 0, FINISH_RESTART = 1, FINISH_END = 2 };
 
+using WireConfig = ReplayConfig; // sent as it is kept
 #pragma pack(push, 1)
-struct WireConfig {
-    int32_t chars[2][3];
-    int32_t colors[2][3];
-    int32_t assists[2][3];
-    uint8_t simpleMode[2];
-    uint8_t autoJump[2];
-    uint8_t voice[2][3];
-    int32_t stageId;
-    int32_t timer;
-    uint8_t cpuMode;
-    uint8_t fiveBars;
-};
 struct MsgSub {
     uint8_t type, version;
     uint32_t game;
@@ -140,54 +130,19 @@ struct MsgSelect {
 #pragma pack(pop)
 
 // --- The log ---------------------------------------------------------------------
-struct Check {
-    int32_t frame;
-    uint32_t checksum;
-    uint32_t parts[4]; // positions, life, actions, RNG
-    uint32_t rng[6];   // RNG hash per team member (team * 3 + member)
-};
-struct Game {
-    uint32_t id = 0;
-    WireConfig config = {};
-    bool started = false;
-    uint32_t seed = 0;
-    uint8_t opening[2] = {0, 0};
-    std::vector<uint32_t> inputs; // two per frame: player 1, player 2
-    std::vector<Check> checks;
-    uint8_t finish = FINISH_NONE;
-    uint32_t finishSeed = 0;
-    WireConfig next = {};
+// Kept in replay.cpp, which also writes a player's games to disk from it: the
+// game in progress and the one before it (a spectator may still be playing
+// that one out).
+using Check = ReplayCheck;
+using Game = ReplayGame;
+static_assert(int(FINISH_NONE) == int(REPLAY_FINISH_NONE) &&
+              int(FINISH_RESTART) == int(REPLAY_FINISH_RESTART) &&
+              int(FINISH_END) == int(REPLAY_FINISH_END));
+std::deque<Game>& g_games = Replay_Games();
 
-    int32_t Frames() const { return static_cast<int32_t>(inputs.size() / 2); }
-};
-// The game in progress and the one before it (a spectator may still be
-// playing that one out).
-std::deque<Game> g_games;
-
-Game* FindGame(uint32_t id)
-{
-    if (!id) return nullptr;
-    for (Game& game : g_games)
-        if (game.id == id) return &game;
-    return nullptr;
-}
-
-Game* OldestAfter(uint32_t id)
-{
-    for (Game& game : g_games)
-        if (game.id > id) return &game;
-    return nullptr;
-}
-
-Game& PushGame(uint32_t id, const WireConfig& config)
-{
-    while (g_games.size() >= 2) g_games.pop_front();
-    g_games.emplace_back();
-    Game& game = g_games.back();
-    game.id = id;
-    game.config = config;
-    return game;
-}
+Game* FindGame(uint32_t id) { return Replay_FindGame(id); }
+Game* OldestAfter(uint32_t id) { return Replay_OldestAfter(id); }
+Game& PushGame(uint32_t id, const WireConfig& config) { return Replay_PushGame(id, config); }
 
 WireConfig ConfigFromBoot()
 {
@@ -272,6 +227,9 @@ bool g_recording = false;
 std::atomic<SpectateState> g_state{SpectateState::Off};
 std::atomic<bool> g_viewing{false};
 int g_slot = -1;
+// The game being watched is a replay: whole in the log already, with nobody
+// feeding it and no room around it. What is played next is the replay's say.
+bool g_local = false;
 uint32_t g_playGame = 0; // game being simulated
 uint32_t g_lastDone = 0; // newest game finished with or given up on
 bool g_buffering = true;
@@ -850,6 +808,7 @@ void Spectate_RecEnd()
         HookLog("Spectate: match over after game %u (%d frames)\n", g_games.back().id,
                 g_games.back().Frames());
     }
+    Replay_RecGameEnd();
 }
 
 bool Spectate_IsRecording()
@@ -885,9 +844,13 @@ void Spectate_RecGameStart(uint32_t gameId, uint32_t roundSeed, uint32_t opening
     game->seed = roundSeed;
     game->opening[0] = static_cast<uint8_t>(openingP1 <= 2 ? openingP1 : 0);
     game->opening[1] = static_cast<uint8_t>(openingP2 <= 2 ? openingP2 : 0);
-    game->inputs.reserve(2 * 60 * 120);
+    // Five minutes: the game thread does not reallocate in a match of ordinary
+    // length, and the crash handler reads a vector that stays where it is.
+    game->inputs.reserve(2 * 60 * 60 * 5);
+    game->checks.reserve(5 * 60);
     HookLog("Spectate: game %u started (seed 0x%08X, opening %u/%u)\n", gameId, roundSeed,
             game->opening[0], game->opening[1]);
+    Replay_RecGameStart(gameId); // and onto disk from here
 }
 
 void Spectate_RecFrame(uint32_t p1, uint32_t p2)
@@ -924,6 +887,7 @@ void Spectate_RecRestart(uint32_t restartSeed)
     game.finishSeed = restartSeed;
     game.next = ConfigFromBoot();
     HookLog("Spectate: game %u restarted after %d frames\n", game.id, game.Frames());
+    Replay_RecGameEnd();
 }
 
 void Spectate_RecSelectBegin()
@@ -933,6 +897,7 @@ void Spectate_RecSelectBegin()
     g_select.game = g_games.back().id;
     g_select.begun = ++g_selectVersions;
     HookLog("Spectate: character select after game %u\n", g_select.game);
+    Replay_RecGameEnd(); // the game is played out
 }
 
 void Spectate_RecSelect(int team, const CharSelPacket& packet)
@@ -961,6 +926,7 @@ void Spectate_Start(int slot)
     g_games.clear();
     ResetViewer();
     g_slot = slot;
+    g_local = false;
     g_upstream = 0;
     g_subSent = false;
     g_viewing.store(false);
@@ -968,11 +934,33 @@ void Spectate_Start(int slot)
     HookLog("Spectate: watching setup %d\n", slot + 1);
 }
 
+bool Spectate_StartLocal(uint32_t gameId)
+{
+    if (g_recording || g_state.load() != SpectateState::Off) return false;
+    const Game* game = FindGame(gameId);
+    if (!game || !game->started || &g_games.back() != game) return false;
+    ResetViewer();
+    g_slot = -1;
+    g_local = true;
+    g_upstream = 0;
+    g_subSent = false;
+    g_viewing.store(false);
+    g_state.store(SpectateState::Ready); // Spectate_TakeLaunch boots it
+    HookLog("Spectate: playing game %u from a replay\n", gameId);
+    return true;
+}
+
+bool Spectate_IsLocal()
+{
+    return g_local && g_state.load() != SpectateState::Off;
+}
+
 void Spectate_Stop()
 {
     if (g_state.load() == SpectateState::Off) return;
     g_state.store(SpectateState::Off);
     g_viewing.store(false);
+    g_local = false;
     g_slot = -1;
     g_games.clear();
     ResetViewer();
@@ -1075,6 +1063,20 @@ SpectateStep Spectate_Next(int32_t frame, int32_t actionStep, int32_t* fastForwa
     g_statCatchingUp = false;
     if (!Spectate_IsViewing()) return SpectateStep::Hold;
     if (g_restartPending) return SpectateStep::Restart;
+    if (g_local) {
+        const Game* replayed = FindGame(g_playGame);
+        if (!replayed) return SpectateStep::Leave;
+        switch (Replay_PlayNext(frame, actionStep, fastForward)) {
+        case ReplayStep::Hold: return SpectateStep::Hold;
+        case ReplayStep::Play: return SpectateStep::Play;
+        case ReplayStep::Restart:
+            // From the top: the same game again, as a restart into itself.
+            g_restartPending = true;
+            g_restartConfig = replayed->config;
+            g_restartSeed = replayed->seed;
+            return SpectateStep::Restart;
+        }
+    }
 
     const auto restartInto = [](const WireConfig& config, uint32_t seed) {
         g_restartPending = true;
@@ -1184,6 +1186,14 @@ void Spectate_OnRestartApplied()
 {
     if (!g_restartPending) return;
     g_restartPending = false;
+    if (g_local) {
+        // The replay's own game again: it stays the one being played.
+        g_buffering = true;
+        g_statDesynced = false;
+        g_comparisonsLogged = 0;
+        HookLog("Spectate: replay restarted from the beginning\n");
+        return;
+    }
     if (g_playGame > g_lastDone) g_lastDone = g_playGame;
     g_playGame = 0;
     g_buffering = true;
@@ -1273,8 +1283,11 @@ void Spectate_OnChecksum(int32_t frame, uint32_t checksum, const uint32_t parts[
     memcpy(own.rng, rng, sizeof(own.rng));
     g_ownChecks[g_ownCheckCount++ % 32] = own;
     if (const Game* game = FindGame(g_playGame)) {
-        for (const Check& check : game->checks)
-            if (check.frame == frame) Compare(own, check);
+        for (const Check& check : game->checks) {
+            if (check.frame != frame) continue;
+            Compare(own, check);
+            if (g_local) Replay_PlayOnCheck(frame, own.checksum == check.checksum);
+        }
     }
 }
 
@@ -1358,7 +1371,10 @@ uint64_t Spectate_Pump(const SpectateRoom& room)
             }
         }
     }
-    if (watching) {
+    if (watching && g_local) {
+        g_noFeedSince = 0; // a replay has no feed to lose
+        g_statFeedLost = false;
+    } else if (watching) {
         if (g_upstream) g_noFeedSince = 0;
         else if (!g_noFeedSince) g_noFeedSince = now;
         g_statFeedLost = g_noFeedSince && now - g_noFeedSince > 2000;

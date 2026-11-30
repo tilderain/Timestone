@@ -564,6 +564,33 @@ const int kFakeModes[][2] = {{640, 480}, {800, 600}, {1024, 768}, {1280, 720}, {
 int g_fakeMode = 8;
 bool g_fakeSwitches[static_cast<int>(Setting::Count)] = {false, false, false, true};
 int g_fakeLevels[static_cast<int>(Level::Count)] = {1, 2};
+// A few saved replays: an ordinary one each way round, a desync, a crash, one
+// from another build.
+int FakeReplayCount() { return 9; }
+bool FakeReplayItem(int index, ReplayItem* item)
+{
+    static const int32_t teams[4][3] = {{1, 20, 33}, {7, 12, 45}, {3, 28, 50}, {15, 9, 22}};
+    if (index < 0 || index >= FakeReplayCount()) return false;
+    *item = ReplayItem{};
+    snprintf(item->when, sizeof(item->when), "2026-11-%02d 2%d:%02d", 30 - index, index % 4,
+             (index * 17) % 60);
+    item->names[0] = index % 2 ? "Animelover" : "Gamer";
+    item->names[1] = index % 2 ? "Gamer" : "A_Rather_Long_Player_Name_Here";
+    for (int team = 0; team < 2; ++team)
+        for (int member = 0; member < 3; ++member) {
+            item->chars[team][member] = teams[(index + team) % 4][member];
+            item->colors[team][member] = (index + member) % 6;
+        }
+    item->stage = index % 5;
+    item->frames = 60 * (95 + index * 23);
+    item->winner = index == 3 ? -1 : index % 2;
+    item->desync = index == 2 || index == 5;
+    item->crash = index == 3 || index == 5;
+    item->otherVersion = index == 6;
+    return true;
+}
+const ReplaySource kFakeReplays = {FakeReplayCount, FakeReplayItem, nullptr, nullptr};
+
 const SettingsSource kFakeSettings = {
     [](Setting setting) { return g_fakeSwitches[static_cast<int>(setting)]; },
     [](Setting setting, bool on) { g_fakeSwitches[static_cast<int>(setting)] = on; return true; },
@@ -949,11 +976,25 @@ int main(int argc, char** argv)
             ok &= Capture(ui, directory, "room_busy");
         }
     }
+    {   // Replays.
+        FakeService service;
+        LobbyUi ui(service, kRoster, DefaultPrefs(), kFakeSettings, kFakeReplays);
+        Settle(ui);
+        for (int i = 0; i < 3; ++i) ui.Update(Press(&Input::down));
+        ui.Update(Press(&Input::confirm));
+        Settle(ui);
+        ui.Update(Press(&Input::down));
+        Settle(ui, 2);
+        ok &= Capture(ui, directory, "replays");
+        ui.Update(Press(&Input::actionY));
+        Settle(ui, 2);
+        ok &= Capture(ui, directory, "replays_delete");
+    }
     {   // Settings.
         FakeService service;
         LobbyUi ui(service, kRoster, DefaultPrefs(), kFakeSettings);
         Settle(ui);
-        for (int i = 0; i < 3; ++i) ui.Update(Press(&Input::down));
+        for (int i = 0; i < 4; ++i) ui.Update(Press(&Input::down));
         Settle(ui, 2);
         ok &= Capture(ui, directory, "top_settings");
         ui.Update(Press(&Input::confirm));

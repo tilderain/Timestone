@@ -73,7 +73,7 @@ void RollbackUnit_RestoreShots(int32_t frame)
     LagDiagnosticScope stage(LagMetric::RestoreShotPrepare);
     UnitGuard unitFence;
     ShotWorldGuard shotFence;
-    const unsigned slot = unsigned((frame % ROLLBACK_WINDOW + ROLLBACK_WINDOW) % ROLLBACK_WINDOW);
+    const unsigned slot = unsigned(Rollback_SlotIndex(frame));
     const uint32_t bit = uint32_t(1) << slot;
     struct Work { Identity* owner; const ShotState* shot; const uint8_t* image; };
     // Restore-fence scratch, reused across restores.

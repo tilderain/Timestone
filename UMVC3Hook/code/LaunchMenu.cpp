@@ -13,6 +13,7 @@
 #include "launchmenu_utils.h"
 #include "trainingboot.h"
 #include "netplay.h"
+#include "replay.h"
 #include "savedata.h"
 #include "steam_lobby.h"
 #include "steam_transport.h"
@@ -713,6 +714,9 @@ void DisableReturnToLaunchMenuOnExit()
 
 void PrepareForGameExit()
 {
+    // First: the writer thread may never run again, and the session's own
+    // end below would only queue the close.
+    Replay_Shutdown();
     CleanupNetworkOnExit();
     if (InterlockedCompareExchange(&g_returnToLaunchMenuArmed, 0, 1) != 1 ||
         InterlockedExchange(&g_returnToLaunchMenuStarted, 1) != 0) {

@@ -175,7 +175,7 @@ void __fastcall DestroyModel(void* model)
 // transaction, which removes the marked models from the scheduler.
 void MarkAbandonedModels(int32_t frame)
 {
-    const unsigned slot = unsigned((frame % ROLLBACK_WINDOW + ROLLBACK_WINDOW) % ROLLBACK_WINDOW);
+    const unsigned slot = unsigned(Rollback_SlotIndex(frame));
     std::vector<void*> candidates;
     AcquireSRWLockExclusive(&g_lock);
     const auto* saved = g_liveSnapshots[slot];

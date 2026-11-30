@@ -46,13 +46,16 @@ struct Prompt {
     const char* label;
 };
 
-enum TopItem { TOP_SEARCH, TOP_CREATE, TOP_TEAM, TOP_SETTINGS, TOP_MAIN_MENU, kTopCount };
-const char* const kTopItems[kTopCount] = {"SEARCH LOBBY", "CREATE LOBBY", "TEAM SETUP", "SETTINGS",
-                                          "MAIN MENU"};
+enum TopItem {
+    TOP_SEARCH, TOP_CREATE, TOP_TEAM, TOP_REPLAYS, TOP_SETTINGS, TOP_MAIN_MENU, kTopCount
+};
+const char* const kTopItems[kTopCount] = {"SEARCH LOBBY", "CREATE LOBBY", "TEAM SETUP", "REPLAYS",
+                                          "SETTINGS", "MAIN MENU"};
 const char* const kTopHelp[] = {
     "Search for a lobby and join the players inside.",
     "Set your conditions and create a lobby.",
     "Choose the team you bring to a match and how you enter battle.",
+    "Watch the matches you have played again.",
     "Change the display, connection and music settings.",
     "Leave the lobby and return to the game's main menu.",
 };
@@ -72,8 +75,6 @@ constexpr int kColorGridColumns = 8; // faces across in the team screen's color 
 constexpr int kStageGridColumns = 5; // icons across in the team screen's stage grid
 // The art in every select-screen face texture (128x128) is the same 120x84
 // window; the rest is transparent.
-constexpr Uv kFaceUv{4.0f / 128.0f, 42.0f / 128.0f, 124.0f / 128.0f, 126.0f / 128.0f};
-constexpr float kFaceAspect = 84.0f / 120.0f;
 
 const char* const kQuickChat[] = {
     "Type a message...", "Great fight!", "One more?", "Nice!", "Hello.",
@@ -279,8 +280,8 @@ void PopUtf8(char* text)
 // Construction and service synchronisation
 // ---------------------------------------------------------------------------
 LobbyUi::LobbyUi(RoomService& service, const RosterSource& roster, const UiPrefs& prefs,
-                 const SettingsSource& settings)
-    : service_(service), roster_(roster), prefs_(prefs), settings_(settings)
+                 const SettingsSource& settings, const ReplaySource& replays)
+    : service_(service), roster_(roster), prefs_(prefs), settings_(settings), replays_(replays)
 {
     if (prefs_.create.maxMembers < 2 || prefs_.create.maxMembers > kMaxMembers)
         prefs_.create.maxMembers = kDefaultMembers;
@@ -630,6 +631,8 @@ void LobbyUi::Update(const Input& input)
                 updateAccepted_ = true;
             } else if (action == Confirm::DeletePreset) {
                 DeletePreset(presetListCursor_);
+            } else if (action == Confirm::DeleteReplay) {
+                DeleteReplay();
             }
         }
         return;
@@ -642,6 +645,7 @@ void LobbyUi::Update(const Input& input)
     case Screen::Room: UpdateRoom(input); break;
     case Screen::Team: UpdateTeam(input); break;
     case Screen::Settings: UpdateSettings(input); break;
+    case Screen::Replays: UpdateReplays(input); break;
     }
 }
 
@@ -674,6 +678,12 @@ void LobbyUi::UpdateTop(const Input& input)
         teamReturn_ = Screen::Top;
         teamCursor_ = 0;
         GoTo(Screen::Team);
+        break;
+    case TOP_REPLAYS:
+        replayFilter_ = 0;
+        replayCursor_ = replayScroll_ = 0;
+        RefreshReplays();
+        GoTo(Screen::Replays);
         break;
     case TOP_SETTINGS:
         settingsCursor_ = 0;
@@ -2222,6 +2232,7 @@ void LobbyUi::Draw(Canvas& canvas)
     case Screen::Room: help = DrawRoom(canvas); break;
     case Screen::Team: help = DrawTeam(canvas); break;
     case Screen::Settings: help = DrawSettings(canvas); break;
+    case Screen::Replays: help = DrawReplays(canvas); break;
     }
 #ifdef LOBBY_LAYOUT_EDIT
     LayoutDrawAdded(canvas, static_cast<int>(screen_)); // elements made in the layout editor
@@ -2307,6 +2318,13 @@ void LobbyUi::DrawFooter(Canvas& canvas, const char* help) const
     } else if (screen_ == Screen::Settings) {
         if (SettingsRowOpensList()) add(BTN_CONFIRM, "Resolutions");
         else add(BTN_DPAD, "Change");
+        add(BTN_CANCEL, "Back");
+    } else if (screen_ == Screen::Replays) {
+        if (!replayList_.empty()) {
+            add(BTN_CONFIRM, "Watch");
+            add(BTN_X, "Rollback test");
+            add(BTN_Y, "Delete");
+        }
         add(BTN_CANCEL, "Back");
     } else if (screen_ == Screen::Browse) {
         add(BTN_CONFIRM, "Join");
@@ -3844,6 +3862,7 @@ bool LobbyUi::DrawModal(Canvas& canvas) const
                      ? prefs_.presets[presetListCursor_].name : "");
         message = kick;
     }
+    if (!message && confirm_ == Confirm::DeleteReplay) message = "Delete this replay?";
     if (!message && confirm_ == Confirm::KickMember) {
         snprintf(kick, sizeof(kick), "Kick %.40s?\nThey will not be able to rejoin.",
                  memberMenuName_);

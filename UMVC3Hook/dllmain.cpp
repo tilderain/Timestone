@@ -28,6 +28,7 @@
 #include "code/lobby_local.h"
 #include "code/launchmenu_utils.h"
 #include "code/netplay.h"
+#include "code/replay.h"
 #include "code/controller.h"
 #include "code/autotest.h"
 #include "code/diag.h"
@@ -1307,6 +1308,7 @@ long __stdcall hkEndScene(LPDIRECT3DDEVICE9 pDevice)
 		LagDiagnosticScope diagnostic(LagMetric::EscapeHud);
 		EscMenuImGui_Draw();
 	}
+	Replay_DrawOverlay();
 	LobbyFlow_DrawOverlay();
 	LiveBenchmark_Draw();
 
@@ -2604,6 +2606,7 @@ extern "C" __declspec(dllexport) void InitializeASI()
 	if (enet_initialize() != 0) {
 		HookLog("UMVC3Hook: Failed to initialize enet!\n");
 	}
+	Replay_Init();
 
 	CreateThread(nullptr, 0, MainThread, nullptr, 0, nullptr);
 	BootTimer_Stamp("Before OnInitializeHook");

@@ -60,6 +60,11 @@ enum class SpectateState : uint8_t {
 };
 
 void Spectate_Start(int slot);
+// Watching a replay: the game is whole in the log already (replay.cpp put it
+// there) and is played with no room and no feed. Ready at once; from there
+// as any watched game, except that each step is the replay's to decide.
+bool Spectate_StartLocal(uint32_t gameId);
+bool Spectate_IsLocal();
 void Spectate_Stop();
 SpectateState Spectate_GetState();
 int Spectate_Slot();

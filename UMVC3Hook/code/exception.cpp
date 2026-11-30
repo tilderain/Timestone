@@ -5,6 +5,7 @@
 #include "framestepper.h"
 #include "LaunchMenu.h"
 #include "netplay.h"
+#include "replay.h"
 #include "rollback.h"
 #include "rollback_diagnostics.h"
 #include "rollback_unit.h"
@@ -1175,6 +1176,18 @@ LONG HandleException(PEXCEPTION_POINTERS info, bool catastrophicOnly, const char
 
     HookLogAppendFile(crashLogPath, crashLogStart);
     HookLogTryFlush();
+
+    // The replay of the game being played is closed as a crash's, after the
+    // report so a fault in here cannot cost it.
+    {
+        struct Crash { uint32_t code; uint64_t address; } crash = {
+            static_cast<uint32_t>(code),
+            static_cast<uint64_t>(reinterpret_cast<uintptr_t>(exception->ExceptionAddress))};
+        Exception_RunGuarded([](void* argument) {
+            const Crash* what = static_cast<const Crash*>(argument);
+            Replay_OnCrash(what->code, what->address);
+        }, &crash);
+    }
 
     if (!IsAutoTestProcess()) {
         char message[MAX_PATH + 96] = {};

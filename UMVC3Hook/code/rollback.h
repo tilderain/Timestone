@@ -5,6 +5,32 @@
 // Snapshot ring capacity, not the configured rollback depth.
 // Keep aligned with NET_HISTORY_SIZE and large enough for retained corrections.
 static constexpr int ROLLBACK_WINDOW = 16;
+// Slots past the ring for snapshots that are kept until they are let go: a
+// replay's rewind points (replay.cpp). A pinned frame's snapshot is saved to
+// and restored from its own slot instead of the ring's; nothing is pinned in
+// a match being played, and every frame then maps to the ring exactly as
+// before. With the ring they must fit the 32 lease bits of rollback_unit.cpp.
+static constexpr int ROLLBACK_PINNED = 16;
+static constexpr int ROLLBACK_SLOTS = ROLLBACK_WINDOW + ROLLBACK_PINNED;
+inline int32_t g_rollbackPinnedFrames[ROLLBACK_PINNED] = {
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
+inline int g_rollbackPinnedCount = 0;
+// The slot a frame's snapshot lives in.
+inline int Rollback_SlotIndex(int32_t frame)
+{
+    if (g_rollbackPinnedCount) {
+        for (int i = 0; i < ROLLBACK_PINNED; ++i)
+            if (g_rollbackPinnedFrames[i] == frame) return ROLLBACK_WINDOW + i;
+    }
+    int slot = frame % ROLLBACK_WINDOW;
+    return slot < 0 ? slot + ROLLBACK_WINDOW : slot;
+}
+// Game thread. Pin before saving the frame; false when every slot is taken.
+// Letting go drops the snapshot and what it holds on to.
+bool Rollback_PinFrame(int32_t frame);
+void Rollback_UnpinFrame(int32_t frame);
+// A snapshot of exactly this frame can be restored.
+bool Rollback_HasSnapshot(int32_t frame);
 
 // Resimulation state used by input overrides, hooks, and diagnostics.
 extern bool    g_isResimulating;

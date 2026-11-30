@@ -81,6 +81,7 @@ HOST_SOURCES = [
     'tools/lobby_preview/preview.cpp',
     'UMVC3Hook/code/lobby_ui.cpp',
     'UMVC3Hook/code/lobby_ui_settings.cpp',
+    'UMVC3Hook/code/lobby_ui_replays.cpp',
     'UMVC3Hook/code/lobby_canvas.cpp',
     'UMVC3Hook/code/space_bg.cpp',
 ]

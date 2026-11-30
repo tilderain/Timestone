@@ -2,6 +2,7 @@
 #include "../imgui/imgui.h"
 #include "../imgui/imgui_internal.h"
 #include "escmenu_imgui.h"
+#include "replay.h"
 #include "framestepper.h"
 #include "LaunchMenu.h"
 #include "LaunchMenu_settings.h"
@@ -401,8 +402,28 @@ void EscMenuImGui_Draw()
             SteamLobby_OpenPeerProfile();
         if (!steamProfileAvailable) ImGui::EndDisabled();
     }
+    // A replay: take a player over from the frame it is on, go back to where
+    // that began, hand the player back, or start the replay again. Done by
+    // the game thread at its next frame.
+    const bool replay = Replay_IsPlaying();
+    if (replay) {
+        const auto ask = [&](const char* label, ReplayMenuAction action) {
+            if (!ImGui::Button(label, buttonSize)) return;
+            Replay_RequestMenuAction(action);
+            g_open = false;
+        };
+        if (Replay_ShownTakeoverTeam() >= 0) {
+            ask("Retry From Takeover", ReplayMenuAction::Retry);
+            ask("Back To The Replay", ReplayMenuAction::Return);
+        } else if (!Replay_ShownRollbackTest()) {
+            ask("Take Over Player 1", ReplayMenuAction::TakeP1);
+            ask("Take Over Player 2", ReplayMenuAction::TakeP2);
+        }
+        ask("Restart Replay", ReplayMenuAction::Restart);
+    }
     if (LobbyFlow_InRoomMatch() &&
-        ImGui::Button(spectating ? "Stop Watching" : "Return to Lobby", buttonSize)) {
+        ImGui::Button(replay ? "Exit Replay" : spectating ? "Stop Watching" : "Return to Lobby",
+                      buttonSize)) {
         LobbyFlow_RequestLeaveMatch();
         g_open = false;
     }

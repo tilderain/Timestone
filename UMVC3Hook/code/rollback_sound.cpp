@@ -177,7 +177,7 @@ struct GSoundStateSlot {
     uint8_t narration[2][NARRATION_SLOTS][NARRATION_STRIDE];
     NarrationTag tags[2][NARRATION_SLOTS];
 };
-GSoundStateSlot g_gsoundState[ROLLBACK_WINDOW];
+GSoundStateSlot g_gsoundState[ROLLBACK_SLOTS];
 
 struct Lock {
     Lock() { AcquireSRWLockExclusive(&g_lock); }
@@ -726,7 +726,7 @@ void Rollback_SaveSoundState(int32_t frame)
 {
     const uint64_t gsound = ManagerSubsystem(FN_GET_GSOUND);
     if (!gsound) return;
-    GSoundStateSlot& slot = g_gsoundState[(uint32_t)frame % ROLLBACK_WINDOW];
+    GSoundStateSlot& slot = g_gsoundState[Rollback_SlotIndex(frame)];
     uint8_t* out = slot.data;
     for (const Range& range : GSOUND_STATE) {
         std::memcpy(out, (const void*)(gsound + range.offset), range.size);
@@ -741,7 +741,7 @@ void Rollback_SaveSoundState(int32_t frame)
 void Rollback_RestoreSoundState(int32_t frame)
 {
     const uint64_t gsound = ManagerSubsystem(FN_GET_GSOUND);
-    const GSoundStateSlot& slot = g_gsoundState[(uint32_t)frame % ROLLBACK_WINDOW];
+    const GSoundStateSlot& slot = g_gsoundState[Rollback_SlotIndex(frame)];
     if (!gsound || slot.frame != frame) return;
     const uint8_t* in = slot.data;
     for (const Range& range : GSOUND_STATE) {

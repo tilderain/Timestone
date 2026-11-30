@@ -144,6 +144,25 @@ void GameUI_SetWaitingForOpponent(bool active)
     HookLog("Netplay: native waiting popup closed\n");
 }
 
+// The battle paused the game's own way with nothing put up over it: a replay
+// standing still. The game goes on drawing, so the picture and whatever is
+// drawn over it stay live.
+void GameUI_SetBattlePaused(bool paused)
+{
+    static bool active = false;
+    if (paused == active)
+        return;
+    using GetGameUi_t = uint64_t(__fastcall*)();
+    using RequestPause_t = void(__fastcall*)(uint64_t, char, uint8_t);
+    using ConsumePauseRequest_t = void(__fastcall*)(uint64_t);
+    const uint64_t gameUi = reinterpret_cast<GetGameUi_t>(_addr(SGAMEUI_GET_INSTANCE))();
+    if (!gameUi)
+        return;
+    reinterpret_cast<RequestPause_t>(_addr(SGAMEUI_REQUEST_PAUSE))(gameUi, paused ? 1 : 0, 1);
+    reinterpret_cast<ConsumePauseRequest_t>(_addr(SGAMEUI_CONSUME_PAUSE_REQUEST))(gameUi);
+    active = paused;
+}
+
 void GameUI_TryShowOpponentDisconnected()
 {
     if (g_opponentDisconnectedPopupCreated ||

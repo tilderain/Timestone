@@ -18,6 +18,7 @@ int32_t g_pendingDesyncCaptureFrame = -1;
 
 #include "mk10utils.h"
 #include "netplay.h"
+#include "replay.h"
 #include "rollback_diagnostics.h"
 #include "rollback_snapshot.h"
 #include "rollback_unit.h"
@@ -516,6 +517,7 @@ void SnapDump_Reset()
 extern "C" void Rollback_NotifyDesyncTriggered(int32_t frame)
 {
     if (g_pendingDesyncTriggerFrame >= 0) return;
+    Replay_RecDesync(frame);
     g_pendingDesyncTriggerFrame = frame;
     g_pendingDesyncCaptureFrame = frame + 15;
     HookLog("Desync: delaying pause and snapdump through frame %d\n",

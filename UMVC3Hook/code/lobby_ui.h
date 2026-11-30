@@ -6,6 +6,8 @@
 #include "lobby_canvas.h"
 #include "lobby_model.h"
 
+#include <vector>
+
 namespace lobby {
 
 enum Sfx : uint32_t {
@@ -68,10 +70,32 @@ struct SettingsSource {
     bool (*setLevel)(Level setting, int level); // false when it could not be applied
 };
 
+// One saved replay, as the REPLAYS screen lists it.
+struct ReplayItem {
+    char when[20];         // "2026-11-30 21:04"
+    const char* names[2];
+    int32_t chars[2][3];
+    int32_t colors[2][3];
+    int32_t stage;
+    int32_t frames;
+    int winner;            // team, or -1
+    bool desync, crash;
+    bool otherVersion;     // recorded by another build: may not play back the same
+};
+// Provided by the plugin (replay.cpp); the preview tool has none.
+struct ReplaySource {
+    int (*refresh)();                        // reads the folder; how many there are
+    bool (*item)(int index, ReplayItem* item); // newest first
+    // Starts one. `rollbackTest`: with the recording player's rollbacks run
+    // again and checked, for debugging.
+    bool (*play)(int index, bool rollbackTest);
+    bool (*remove)(int index);
+};
+
 class LobbyUi {
 public:
     LobbyUi(RoomService& service, const RosterSource& roster, const UiPrefs& prefs,
-            const SettingsSource& settings = {});
+            const SettingsSource& settings = {}, const ReplaySource& replays = {});
 
     void Update(const Input& input);
     void Draw(Canvas& canvas);
@@ -106,6 +130,8 @@ public:
     bool TakeUpdateCancelled();
     // Re-enter the room screen after a match without replaying transitions.
     void ReturnToRoom();
+    // Back on the replay list after one was watched.
+    void ReturnToReplays();
     // Replays the current screen's slide-in, holding it back for `delayFrames`
     // first. The lobby calls this when it actually becomes visible: frames
     // tick before the native backend can draw, and under the fade from black.
@@ -132,9 +158,11 @@ public:
     void DrawPresetPicker(Canvas& canvas) const;
 
 private:
-    enum class Screen : uint8_t { Top, Browse, Create, Room, Team, Settings };
+    enum class Screen : uint8_t { Top, Browse, Create, Room, Team, Settings, Replays };
     enum class TextTarget : uint8_t { None, RoomName, Chat, PresetName };
-    enum class Confirm : uint8_t { None, LeaveRoom, LeaveSeat, KickMember, Update, DeletePreset };
+    enum class Confirm : uint8_t {
+        None, LeaveRoom, LeaveSeat, KickMember, Update, DeletePreset, DeleteReplay
+    };
     // Pre-match steps shown as a modal once both seats of the local player's
     // match slot are taken. Each is answered by both players in turn.
     enum class Handshake : uint8_t {
@@ -166,6 +194,10 @@ private:
     void UpdateChatFocus(const Input& input);
     void UpdateTeam(const Input& input);
     void UpdateSettings(const Input& input);
+    void UpdateReplays(const Input& input);
+    void RefreshReplays(); // reads the folder again and applies the filter
+    const char* DrawReplays(Canvas& canvas) const; // returns footer help
+    void DeleteReplay();
     void UpdateResolutionList(const Input& input);
     void DrawResolutionList(Canvas& canvas) const;
     bool SettingOn(Setting setting) const;
@@ -234,6 +266,11 @@ private:
     RosterSource roster_;
     UiPrefs prefs_;
     SettingsSource settings_;
+    ReplaySource replays_;
+    std::vector<int> replayList_; // the source's indices that pass the filter
+    int replayFilter_ = 0;        // all, desyncs, crashes
+    int replayCursor_ = 0;
+    int replayScroll_ = 0;
 
     Screen screen_ = Screen::Top;
     Screen teamReturn_ = Screen::Top;

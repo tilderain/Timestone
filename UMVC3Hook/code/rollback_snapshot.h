@@ -159,6 +159,6 @@ inline void Rollback_RequireCurrentSnapshotLayout()
     CurrentRollbackSnapshotLayoutGuard::Require();
 }
 
-extern RollbackSnapshotSlot g_rollbackSnapshotSlots[ROLLBACK_WINDOW];
+extern RollbackSnapshotSlot g_rollbackSnapshotSlots[ROLLBACK_SLOTS];
 
 int Rollback_BuildRegions(RollbackRegion* regions, int maxRegions);

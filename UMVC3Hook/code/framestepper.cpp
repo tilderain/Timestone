@@ -31,6 +31,8 @@
 #include "lobby_flow.h"
 #include "lobby_local.h"
 #include "spectate.h"
+#include "steam_transport.h"
+#include "replay.h"
 
 extern void D3D9ResetDiagnostics_NoteGameThread();
 
@@ -620,10 +622,15 @@ static constexpr ULONGLONG SPECTATOR_CATCH_UP_BUDGET_MS = 24;
 // Snapshots taken for a spectator's catch-up are still held.
 static bool g_spectatorResimSnapshots = false;
 
+// A replay is standing still (paused, or played to its end): the battle is
+// paused natively and goes on being drawn, with no waiting notice.
+static bool g_replayStandsStill = false;
+
 static bool SpectatorFrameStart(void* sMvc3Main)
 {
     g_spectatorFrame = -1;
     g_spectatorShowWait = false;
+    g_replayStandsStill = false;
     int32_t frame = Controller_SpectatorFrameStart();
     if (frame < 0)
         return true; // the battle is not far enough along to have a frame yet
@@ -634,6 +641,11 @@ static bool SpectatorFrameStart(void* sMvc3Main)
     int32_t fastForward = 0;
     switch (Spectate_Next(frame, step, &fastForward)) {
     case SpectateStep::Hold: {
+        if (Replay_IsPlaying()) {
+            g_spectatorHoldSince = 0;
+            g_replayStandsStill = true;
+            return false;
+        }
         const ULONGLONG now = GetTickCount64();
         if (!g_spectatorHoldSince)
             g_spectatorHoldSince = now;
@@ -684,6 +696,20 @@ static bool SpectatorFrameStart(void* sMvc3Main)
         Rollback_DelayNextFrame(1);
         fastForward = 0;
     }
+    if (Replay_IsPlaying()) {
+        // The replay's own work at this frame: going back to a kept snapshot,
+        // keeping a new one, running a recorded rollback again. The first of
+        // these leaves the game on another frame.
+        Replay_PlayBeforeFrame(frame, step == 5 && Rollback_CanReSimulate() &&
+                                          !FrameStepper_IsMatchRestartPending());
+        const int32_t now = Controller_SpectatorFrameStart();
+        if (now < 0)
+            return true;
+        // Gone back: the snapshot's own frame was this tick's. The game goes
+        // on from the frame after it at the next one.
+        if (now != frame)
+            return false;
+    }
         // Whole native ticks, just not paced and not drawn; as many as fit
         // in the time one drawn frame can spare.
     // Catching up. In the fight, the rollback path itself: snapshot the frame
@@ -715,8 +741,9 @@ static bool SpectatorFrameStart(void* sMvc3Main)
         if (frame < 0)
             return true;
     }
-    if (fastForward == 0 && g_spectatorResimSnapshots) {
+    if (fastForward == 0 && g_spectatorResimSnapshots && !Replay_IsPlaying()) {
         // Caught up: nothing will be rolled back to, so nothing is retained.
+        // (A replay keeps snapshots to go back to.)
         g_spectatorResimSnapshots = false;
         Rollback_FreeSnapshots();
     }
@@ -1217,6 +1244,14 @@ static void __fastcall HookedMove(void* sMvc3Main)
         if (g_battleSynchronized && viewing)
         {
             if (!SpectatorFrameStart(sMvc3Main)) {
+                if (g_replayStandsStill) {
+                    GameUI_SetWaitingForOpponent(false);
+                    GameUI_SetBattlePaused(true);
+                    oMove(sMvc3Main);
+                    return;
+                }
+                // Not standing still: on its way into a restart, or out.
+                GameUI_SetBattlePaused(false);
                 // The waiting notice pauses the battle natively, so the game
                 // can keep drawing (and the pause menu stays reachable).
                 GameUI_SetWaitingForOpponent(g_spectatorShowWait);
@@ -1225,6 +1260,7 @@ static void __fastcall HookedMove(void* sMvc3Main)
                 return;
             }
             GameUI_SetWaitingForOpponent(false);
+            GameUI_SetBattlePaused(false);
         }
         else if (g_battleSynchronized)
         {
@@ -1534,6 +1570,12 @@ void FrameStepper_InitNetplay()
         HookLog("FrameStepper: Netplay initialized from launch config (role=%s)\n",
                 Netplay_IsHost() ? "host" : "client");
         g_autoTestLaunchPending = IsAutoTestLaunchEnabled() && Netplay_IsHost();
+        // A match started outside a room is logged too: nobody watches it,
+        // but its games are saved as replays from that log.
+        if (!Netplay_IsSpectator() && !Spectate_IsRecording()) {
+            Replay_SetMatchInfo("", "", 1, 0, 0);
+            Spectate_RecBegin();
+        }
         Rollback_PatchNativeNetplayDeterminism();
         if (Profile_Enabled()) {
             char outputDirectory[MAX_PATH] = {};
@@ -2257,7 +2299,9 @@ void FrameStepper_Draw()
                 const ImVec2 pos = ImGui::GetWindowPos();
                 warningPos = ImVec2(pos.x, pos.y + ImGui::GetWindowSize().y + 4.0f);
             } else {
-                const char* role = Netplay_IsHost() ? "HOST" : "CLIENT";
+                // How the match reaches the other player, which is what the
+                // figures below depend on (Steam can change it mid-match).
+                const char* role = SteamTransport_IsRelayed() ? "RELAY" : "DIRECT";
                 char roleLabel[32];
                 snprintf(roleLabel, sizeof(roleLabel), "--%s--", role);
                 static float roleLabelCenterX = -1.0f;

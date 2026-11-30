@@ -111,7 +111,7 @@ static constexpr uintptr_t DTI_UCHRWEAPON = 0x140D44968;
 
 using Region = RollbackRegion;
 using SnapshotSlot = RollbackSnapshotSlot;
-RollbackSnapshotSlot g_rollbackSnapshotSlots[ROLLBACK_WINDOW];
+RollbackSnapshotSlot g_rollbackSnapshotSlots[ROLLBACK_SLOTS];
 #define g_slots g_rollbackSnapshotSlots
 
 template <size_t SlotSize, size_t LocalInputOffset, size_t RemoteInputOffset>
@@ -1127,8 +1127,7 @@ void Rollback_SaveSnapshot(int32_t frame)
 #if ROLLBACK_SNAPDUMP_ENABLED
     const bool captureSnapDump = SnapDump_CaptureEnabled();
 #endif
-    int slotIdx = frame % ROLLBACK_WINDOW;
-    if (slotIdx < 0) slotIdx += ROLLBACK_WINDOW;
+    int slotIdx = Rollback_SlotIndex(frame);
     SnapshotSlot& slot = g_slots[slotIdx];
 
     int count = Rollback_BuildRegions(slot.regions, MAX_REGIONS);
@@ -1334,8 +1333,7 @@ void Rollback_SaveSnapshot(int32_t frame)
 
 void Rollback_UpdateRemoteInput(int32_t frame, uint32_t input)
 {
-    int slotIdx = frame % ROLLBACK_WINDOW;
-    if (slotIdx < 0) slotIdx += ROLLBACK_WINDOW;
+    int slotIdx = Rollback_SlotIndex(frame);
     SnapshotSlot& slot = g_slots[slotIdx];
     if (slot.data && slot.size > 0 && slot.regionCount > 0 && slot.frame == frame)
     {
@@ -1356,8 +1354,7 @@ void Rollback_UpdateRemoteInput(int32_t frame, uint32_t input)
 
 extern "C" void Rollback_UpdateSnapshotInputs(int32_t frame, uint32_t localInput, uint32_t remoteInput)
 {
-    int slotIdx = frame % ROLLBACK_WINDOW;
-    if (slotIdx < 0) slotIdx += ROLLBACK_WINDOW;
+    int slotIdx = Rollback_SlotIndex(frame);
     SnapshotSlot& slot = g_slots[slotIdx];
 
     if (slot.frame == frame && slot.data && slot.size > 0)
@@ -1384,8 +1381,7 @@ extern "C" void Rollback_UpdateSnapshotInputs(int32_t frame, uint32_t localInput
 
 extern "C" bool Rollback_GetSnapshotInputs(int32_t frame, uint32_t* outLocal, uint32_t* outRemote)
 {
-    int slotIdx = frame % ROLLBACK_WINDOW;
-    if (slotIdx < 0) slotIdx += ROLLBACK_WINDOW;
+    int slotIdx = Rollback_SlotIndex(frame);
     const SnapshotSlot& slot = g_slots[slotIdx];
     
     if (slot.frame == frame && slot.data && slot.size > 0)
@@ -1397,9 +1393,56 @@ extern "C" bool Rollback_GetSnapshotInputs(int32_t frame, uint32_t* outLocal, ui
     return false;
 }
 
+bool Rollback_HasSnapshot(int32_t frame)
+{
+    const SnapshotSlot& slot = g_slots[Rollback_SlotIndex(frame)];
+    return slot.frame == frame && slot.data && slot.size > 0 && slot.regionCount > 0;
+}
+
+bool Rollback_PinFrame(int32_t frame)
+{
+    if (frame < 0) return false;
+    int free = -1;
+    for (int i = 0; i < ROLLBACK_PINNED; ++i) {
+        if (g_rollbackPinnedFrames[i] == frame) return true;
+        if (g_rollbackPinnedFrames[i] < 0 && free < 0) free = i;
+    }
+    if (free < 0) return false;
+    g_rollbackPinnedFrames[free] = frame;
+    ++g_rollbackPinnedCount;
+    return true;
+}
+
+void Rollback_UnpinFrame(int32_t frame)
+{
+    for (int i = 0; i < ROLLBACK_PINNED; ++i) {
+        if (g_rollbackPinnedFrames[i] != frame) continue;
+        // As a ring slot is left when its frame is overwritten, except that
+        // nothing follows: the units the snapshot kept alive are let go, and
+        // the buffer stays for the next frame pinned here.
+        SnapshotSlot& slot = g_slots[ROLLBACK_WINDOW + i];
+        if (slot.frame == frame) RollbackUnit_DropSnapshot(frame);
+        Rollback_DestroyCollisionNodeClones(slot);
+        ReleaseActionSideCameraState(slot);
+        ReleaseCharacterMotionResources(slot);
+        slot.lifetime.reset();
+        slot.frame = -1;
+        slot.size = 0;
+        slot.regionCount = 0;
+        slot.characterCollisionParentReferences.clear();
+        slot.modelRenderStates.clear();
+        slot.cutins.clear();
+        g_rollbackPinnedFrames[i] = -1;
+        --g_rollbackPinnedCount;
+        return;
+    }
+}
+
 void Rollback_FreeSnapshots()
 {
     RollbackUnit_ClearSnapshots();
+    for (int32_t& pinned : g_rollbackPinnedFrames) pinned = -1;
+    g_rollbackPinnedCount = 0;
     // Restore native calls before releasing snapshot storage.
     Rollback_PatchSleep(false);
     Rollback_PatchPresent(false);
@@ -1407,7 +1450,7 @@ void Rollback_FreeSnapshots()
     Rollback_PatchDrawCalls(false);
     Rollback_PatchDrawCalls(false); // Redundant restoration; no-op if already unpatched.
 
-    for (int i = 0; i < ROLLBACK_WINDOW; ++i) {
+    for (int i = 0; i < ROLLBACK_SLOTS; ++i) {
         Rollback_DestroyCollisionNodeClones(g_slots[i]);
         ReleaseActionSideCameraState(g_slots[i]);
         ReleaseCharacterMotionResources(g_slots[i]);
