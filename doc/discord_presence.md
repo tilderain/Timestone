@@ -41,12 +41,16 @@ again starts it.
 |---|---|---|
 | Online lobby, no room | In Menus | — |
 | In a room | Lobby: `<name>` | Connected / Seated P`<n>` / Queued (#`<n>`) / Starting a match |
-| Playing a room match | Playing: versus - `<wins>`-`<losses>` (FT`<n>`) | vs `<opponent>` - `<your team>` vs `<their team>`, with a match timer |
+| Playing a room match | `<wins>`-`<losses>` (FT`<n>`) · `<your team>` | vs `<opponent>`: `<their team>`, with a match timer |
 | Watching a room match | Watching a game | `<player 1>` vs `<player 2>` |
 | In the game's main menu | In Menus | — |
 | Launcher training | Training | — |
 | Launcher two-window training | Training | — |
 | Launcher direct IP match | Playing: versus | with a match timer |
+
+A match is laid out to fit Discord's card (about 50 characters a line)
+without "...": the teams use short names (Doom, Cap, Wright, Joe, Shuma,
+Rocket, Strange, Ammy) and the opponent's name is cut at 16 characters.
 
 Teams are the ones actually being played, so a member left to chance shows
 the character the launch drew for it.

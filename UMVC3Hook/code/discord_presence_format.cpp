@@ -59,15 +59,43 @@ void AppendField(std::string& out, const char* key, const std::string& value)
     out += Quoted(value);
 }
 
+// Discord's card cuts a line at about 50 characters with "...", so a match's
+// teams use the short names players know; every other name already fits.
+const char* ShortName(const char* name)
+{
+    static const char* const kShort[][2] = {
+        {"Dr. Doom", "Doom"},          {"Captain America", "Cap"},
+        {"Phoenix Wright", "Wright"},  {"Viewtiful Joe", "Joe"},
+        {"Shuma-Gorath", "Shuma"},     {"Rocket Raccoon", "Rocket"},
+        {"Dr. Strange", "Strange"},    {"Amaterasu", "Ammy"},
+    };
+    for (const auto& entry : kShort)
+        if (std::strcmp(name, entry[0]) == 0) return entry[1];
+    return name;
+}
+
 std::string JoinNames(const char names[3][kPresenceCharBytes])
 {
     std::string out;
     for (int i = 0; i < 3; ++i) {
         if (!names[i][0]) continue;
         if (!out.empty()) out += '/';
-        out += names[i];
+        out += ShortName(names[i]);
     }
     return out;
+}
+
+// The first `count` characters of `text`, cut cleanly (no "...") and never
+// inside a UTF-8 sequence. Steam names run to 32 characters; 16 keeps the
+// opponent's line inside the card.
+constexpr std::size_t kOpponentChars = 16;
+std::string FirstChars(const char* text, std::size_t count)
+{
+    std::size_t i = 0;
+    for (std::size_t seen = 0; text[i]; ++i) {
+        if ((static_cast<unsigned char>(text[i]) & 0xC0) != 0x80 && seen++ == count) break;
+    }
+    return std::string(text, i);
 }
 
 uint64_t Fnv1a64(const char* text)
@@ -118,17 +146,28 @@ std::string DiscordPresence_ActivityJson(const PresenceSnapshot& s)
             state = "Connected";
         break;
     case PresenceActivity::InMatch: {
-        details = "Playing: versus";
-        if (s.firstTo > 0) {
-            details += " - " + Decimal(s.winsLocal) + "-" + Decimal(s.winsOpponent) + " (FT" +
-                       Decimal(s.firstTo) + ")";
-        } else if (s.winsLocal + s.winsOpponent > 0) {
-            details += " - " + Decimal(s.winsLocal) + "-" + Decimal(s.winsOpponent);
-        }
-        state = s.opponent[0] ? std::string("vs ") + s.opponent : std::string("In a match");
+        // Two lines, one per player:
+        //   2-0 (FT3) · Morrigan/Doom/Vergil
+        //   vs Eternal Yoshi: Magneto/Doom/Sentinel
+        // Discord's own heading already says Playing and Timestone.
+        std::string score;
+        if (s.firstTo > 0)
+            score = Decimal(s.winsLocal) + "-" + Decimal(s.winsOpponent) + " (FT" +
+                    Decimal(s.firstTo) + ")";
+        else if (s.winsLocal + s.winsOpponent > 0)
+            score = Decimal(s.winsLocal) + "-" + Decimal(s.winsOpponent);
         const std::string local = JoinNames(s.localTeam);
+        details = score;
+        if (!local.empty()) details += (details.empty() ? "" : " \xC2\xB7 ") + local;
+        if (details.empty()) details = "In a match";
+
         const std::string opponent = JoinNames(s.opponentTeam);
-        if (!local.empty() && !opponent.empty()) state += " - " + local + " vs " + opponent;
+        if (s.opponent[0]) {
+            state = "vs " + FirstChars(s.opponent, kOpponentChars);
+            if (!opponent.empty()) state += ": " + opponent;
+        } else if (!opponent.empty()) {
+            state = "vs " + opponent;
+        }
         timer = s.startUnix > 0;
         break;
     }

@@ -240,8 +240,28 @@ int main()
         Copy(s.version, 16, "0.6.5");
 
         const std::string json = DiscordPresence_ActivityJson(s);
-        CHECK(Value(json, "details") == "Playing: versus - 1-0 (FT2)");
-        CHECK(Value(json, "state") == "vs Bob - Ryu/Dante/Zero vs Hulk/Thor/Storm");
+        CHECK(Value(json, "details") == "1-0 (FT2) \xC2\xB7 Ryu/Dante/Zero");
+        CHECK(Value(json, "state") == "vs Bob: Hulk/Thor/Storm");
+
+        // Long names: the short ones on the teams, the opponent cut at 16
+        // characters with no "...".
+        PresenceSnapshot longNames = s;
+        Copy(longNames.opponent, kPresenceNameBytes, "A_Rather_Long_Player_Name_Here");
+        Copy(longNames.localTeam[0], kPresenceCharBytes, "Dr. Doom");
+        Copy(longNames.localTeam[1], kPresenceCharBytes, "Captain America");
+        Copy(longNames.localTeam[2], kPresenceCharBytes, "Amaterasu");
+        Copy(longNames.opponentTeam[0], kPresenceCharBytes, "Phoenix Wright");
+        Copy(longNames.opponentTeam[1], kPresenceCharBytes, "Viewtiful Joe");
+        Copy(longNames.opponentTeam[2], kPresenceCharBytes, "Rocket Raccoon");
+        const std::string longJson = DiscordPresence_ActivityJson(longNames);
+        CHECK(Value(longJson, "details") == "1-0 (FT2) \xC2\xB7 Doom/Cap/Ammy");
+        CHECK(Value(longJson, "state") == "vs A_Rather_Long_Pl: Wright/Joe/Rocket");
+
+        // An endless set before its first game: the team alone.
+        PresenceSnapshot endless = s;
+        endless.firstTo = 0;
+        endless.winsLocal = 0;
+        CHECK(Value(DiscordPresence_ActivityJson(endless), "details") == "Ryu/Dante/Zero");
         CHECK(Contains(json, "\"timestamps\":{\"start\":1700000000}"));
         CHECK(Contains(json, "\"assets\":{\"large_image\":\"timestone\",\"large_text\":\"Timestone 0.6.5\"}"));
         CHECK(Contains(json, "\"instance\":false"));
@@ -280,10 +300,10 @@ int main()
             Copy(match.localTeam[i], kPresenceCharBytes, slot.c_str());
             Copy(match.opponentTeam[i], kPresenceCharBytes, slot.c_str());
         }
+        // The opponent is cut at 16 characters, whole two-byte ones.
         const std::string cut = Value(DiscordPresence_ActivityJson(match), "state");
         CHECK(cut.size() <= 128);
-        CHECK(cut.size() > 100);
-        CHECK(cut.compare(0, 3, "vs ") == 0);
+        CHECK(cut.compare(0, 3 + 32 + 2, "vs " + name.substr(0, 32) + ": ") == 0);
         for (std::size_t i = 0; i < cut.size(); ++i) {
             const unsigned char c = static_cast<unsigned char>(cut[i]);
             if (c == 0xC3) CHECK(i + 1 < cut.size() && static_cast<unsigned char>(cut[i + 1]) == 0xA9);
