@@ -24,7 +24,6 @@ constexpr int kPresenceCharBytes = 24;
 struct PresenceSnapshot {
     PresenceActivity activity = PresenceActivity::None;
     uint64_t lobbyId = 0;
-    uint64_t ownerId = 0; // host's SteamID64, for the web join link
     char roomName[kPresenceNameBytes] = {};
     int memberCount = 0;
     int memberLimit = 0;
@@ -53,7 +52,3 @@ std::string DiscordPresence_JoinReplyJson(const std::string& userId, bool accept
 std::string DiscordPresence_Frame(uint32_t opcode, const std::string& body);
 bool DiscordPresence_JsonString(const std::string& json, const char* key, std::string& out, size_t from = 0);
 bool DiscordPresence_JsonInt(const std::string& json, const char* key, long long& out);
-
-// The first-run question is due while the player has neither answered it
-// (RichPresenceSetup=1) nor turned the status on by hand (ShowDiscordStatus=1).
-bool DiscordPresence_ShouldAsk(int richPresenceSetup, int showDiscordStatus);

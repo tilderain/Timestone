@@ -31,14 +31,13 @@ const wchar_t* const kProtocolCommandKey =
 const wchar_t* const kProtocolDescription = L"URL:Run game " TIMESTONE_DISCORD_APP_ID L" protocol";
 const char* const kSection = "Discord";
 const char* const kShowKey = "ShowDiscordStatus";
-const char* const kSetupKey = "RichPresenceSetup";
 const DWORD kPublishIntervalMs = 5000; // Discord takes 5 updates per 20 s
 const DWORD kReadyTimeoutMs = 10000;
 const DWORD kRetryMs = 15000;
 const DWORD kMaxFrame = 64 * 1024;
 const int kTickDivider = 30; // snapshot every 30 game ticks
 
-std::atomic<int> g_settings{-1}; // -1 = not read yet; bit 0 ShowDiscordStatus=1, bit 1 RichPresenceSetup=1
+std::atomic<int> g_settings{-1}; // -1 = not read yet, else ShowDiscordStatus (0 or 1)
 std::atomic<int> g_status{static_cast<int>(DiscordPresenceStatus::Connecting)};
 std::atomic<HANDLE> g_wake{nullptr};
 std::atomic<bool> g_workerRunning{false};
@@ -81,8 +80,7 @@ int LoadSettings()
 
     char path[MAX_PATH] = {};
     SettingsPath(path, sizeof(path));
-    const int value = (GetPrivateProfileIntA(kSection, kShowKey, 0, path) == 1 ? 1 : 0) |
-                      (GetPrivateProfileIntA(kSection, kSetupKey, 0, path) == 1 ? 2 : 0);
+    const int value = GetPrivateProfileIntA(kSection, kShowKey, 0, path) == 1 ? 1 : 0;
     int expected = -1;
     g_settings.compare_exchange_strong(expected, value);
     return g_settings.load(std::memory_order_acquire);
@@ -457,25 +455,18 @@ bool DiscordPresence_IsEnabled()
     return DiscordPresence_Available() && (LoadSettings() & 1) != 0;
 }
 
-bool DiscordPresence_NeedsSetup()
-{
-    if (!DiscordPresence_Available()) return false;
-    const int s = LoadSettings();
-    return DiscordPresence_ShouldAsk((s & 2) ? 1 : 0, (s & 1) ? 1 : 0);
-}
-
 bool DiscordPresence_SetEnabled(bool enabled)
 {
     if (!DiscordPresence_Available()) return false;
     const int current = LoadSettings();
     const bool wasEnabled = (current & 1) != 0;
-    if (wasEnabled == enabled && (current & 2)) return true;
+    if (wasEnabled == enabled) return true;
 
     char path[MAX_PATH] = {};
     SettingsPath(path, sizeof(path));
     if (!IniSafe_WriteString(kSection, kShowKey, enabled ? "1" : "0", path)) return false;
 
-    g_settings.store((enabled ? 1 : 0) | (current & 2), std::memory_order_release);
+    g_settings.store(enabled ? 1 : 0, std::memory_order_release);
     if (enabled && !wasEnabled) {
         // Turning it back on is the retry after a refusal.
         g_refused.store(false);
@@ -484,13 +475,6 @@ bool DiscordPresence_SetEnabled(bool enabled)
         RemoveLaunchProtocol();
     }
     if (HANDLE wake = g_wake.load()) SetEvent(wake);
-
-    if (!(current & 2)) {
-        // The switch has applied; a failure here only means the question may
-        // come back next session.
-        if (!IniSafe_WriteString(kSection, kSetupKey, "1", path)) return false;
-        g_settings.fetch_or(2, std::memory_order_acq_rel);
-    }
     return true;
 }
 

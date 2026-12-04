@@ -35,7 +35,6 @@ PresenceSnapshot Room(bool pub, int members, int limit)
     PresenceSnapshot s;
     s.activity = PresenceActivity::InRoom;
     s.lobbyId = 109775244080946091ull;
-    s.ownerId = 76561198027378405ull;
     Copy(s.roomName, kPresenceNameBytes, "Probe");
     s.memberCount = members;
     s.memberLimit = limit;
@@ -170,8 +169,7 @@ int main()
         const std::string json = DiscordPresence_ActivityJson(Room(true, 3, 8));
         CHECK(Contains(json,
                        "\"buttons\":[{\"label\":\"Join lobby\",\"url\":"
-                       "\"https://mm.b.hero.rehab/joinlobby/357190/109775244080946091/"
-                       "76561198027378405\"}]"));
+                       "\"https://hero.rehab/join#109775244080946091\"}]"));
         CHECK(!Contains(json, "\"secrets\""));
         CHECK(Contains(json, "\"party\":{\"id\":\"timestone-"));
         CHECK(Contains(json, "\"size\":[3,8]"));
@@ -224,7 +222,6 @@ int main()
         PresenceSnapshot s;
         s.activity = PresenceActivity::InMatch;
         s.lobbyId = 109775244080946091ull;
-        s.ownerId = 76561198027378405ull;
         s.roomPublic = true;
         s.memberCount = 2;
         s.memberLimit = 8;
@@ -250,13 +247,6 @@ int main()
         CHECK(Contains(json, "\"instance\":false"));
         // A match card keeps the Join lobby button: the room still has seats.
         CHECK(Contains(json, "\"label\":\"Join lobby\""));
-
-        // Without the host's SteamID there is no link to build: no button,
-        // but the party line stays.
-        PresenceSnapshot unknown = s;
-        unknown.ownerId = 0;
-        CHECK(!Contains(DiscordPresence_ActivityJson(unknown), "\"buttons\""));
-        CHECK(Contains(DiscordPresence_ActivityJson(unknown), "\"party\""));
     }
 
     // 5. Escaping of quotes, backslashes and control bytes.
@@ -356,13 +346,6 @@ int main()
         CHECK(static_cast<unsigned char>(frame[4]) == 2);
         CHECK(frame.substr(8) == "ab");
     }
-
-    // 10. First-run question: due only until answered or turned on by hand.
-    CHECK(DiscordPresence_ShouldAsk(0, 0));
-    CHECK(DiscordPresence_ShouldAsk(2, 0));
-    CHECK(!DiscordPresence_ShouldAsk(1, 0));
-    CHECK(!DiscordPresence_ShouldAsk(0, 1));
-    CHECK(!DiscordPresence_ShouldAsk(1, 1));
 
     // 11. Every payload is whole, valid JSON: the client closes the pipe on
     //     the first one that is not (seen 2026-11-22: "{," at position 53).

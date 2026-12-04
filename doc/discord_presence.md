@@ -12,36 +12,24 @@ no registry, no process list.
 
 ## Turning it on and off
 
-The first time the online lobby's top screen is idle, Timestone asks once
-whether to show your activity on your Discord status. **NO** is highlighted,
-and backing out of the question counts as no. Either answer is saved and the
-question is not asked again; you can change it later in Settings. Turning the
-status on in a settings menu, or `ShowDiscordStatus=1` by hand, also counts as
-an answer.
+It is off until you turn it on, and it is only offered on Windows (see Linux
+and Proton below).
+
+- Online lobby → SETTINGS → **DISCORD RICH PRESENCE**, ON or OFF.
+- Launcher (`-launcher`) → Settings → **Show on Discord status (lobby,
+  opponent, match time)**, below the Steam routing option. Pressing Save
+  without changing the box saves nothing.
 
 `Timestone.ini`, beside `umvc3.exe`:
 
 ```ini
 [Discord]
-RichPresenceSetup=1
 ShowDiscordStatus=1
 ```
 
-- `ShowDiscordStatus`: `1` is **On**; anything else, or a missing key, is
-  **Off**: no pipe is opened and nothing is sent.
-- `RichPresenceSetup`: `1` once you have answered the question or changed the
-  setting.
-
-In game:
-
-- Esc or F3 → Settings → the **Show on Discord status** checkbox. Available in
-  a match and offline; the lobby has its own screens and no Esc menu. Below it,
-  a line shows the connection: connecting, desktop app not running, connected,
-  or refused. There is no Discord sign-in; after a refusal, untick and tick the
-  box to retry.
-- Launcher (`-launcher`) → Settings → **Show on Discord status (lobby,
-  opponent, match time)**, below the Steam routing option. Pressing Save
-  without changing the box saves nothing.
+`ShowDiscordStatus`: `1` is **On**; anything else, or a missing key, is
+**Off**: no pipe is opened and nothing is sent. If Discord refuses the status,
+turning it off and on again retries.
 
 The choice is saved immediately. Turning it off clears the activity within a
 second, stops the worker and removes the Join protocol (below); turning it on
@@ -65,9 +53,9 @@ the character the launch drew for it.
 
 A **Join lobby** button appears only for a room that is public (neither
 invitation-only nor friends-only) and has a free seat. It is a link, not
-Discord's built-in Join: it opens
-`https://mm.b.hero.rehab/joinlobby/357190/<lobby>/<steamid>`, whose page hands
-off to `steam://joinlobby/...`, so Steam starts the game if it is not running.
+Discord's built-in Join: it opens `https://hero.rehab/join#<lobby>`, the same
+link as Copy Lobby Link, whose page hands off to Steam, so Steam starts the
+game if it is not running.
 Private and friends-only rooms publish neither the button nor the room id.
 
 Not published, by design: Discord's built-in Join with a join secret (the two
@@ -94,7 +82,7 @@ was already running.
 
 ## Linux and Proton
 
-The pipe lives on the same machine as the Discord client. Under Proton the game
-sees a Windows prefix with no Discord, so the plugin logs `Discord: desktop app
-not found` and publishes nothing until a pipe bridge forwards
-`discord-ipc-0` from the host into the prefix.
+The pipe lives on the same machine as the Discord client, and under Wine or
+Proton the game sees a Windows prefix with no Discord. The plugin detects Wine
+and hides the setting there; presence never starts, even with
+`ShowDiscordStatus=1` in the ini.
