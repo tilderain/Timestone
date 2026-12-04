@@ -2345,19 +2345,25 @@ void* RollbackUnit_ResolveUnitReference(int32_t frame, void* saved, void* live)
     void* result = live;
     AcquireSRWLockExclusive(&g_lock);
     const auto* manifest = g_liveSnapshots[slot];
-    bool restored = false;
-    if (saved && manifest && manifest->valid && manifest->frame == frame) {
-        const Identity* current = Find(saved, false);
-        restored = current && current->occupancy == Occupancy::Live &&
+    // A unit of that snapshot that is live again, rewound in place.
+    const auto rewound = [&](void* unit) {
+        if (!unit || !manifest || !manifest->valid || manifest->frame != frame) return false;
+        const Identity* current = Find(unit, false);
+        return current && current->occupancy == Occupancy::Live &&
             std::any_of(manifest->members.begin(), manifest->members.end(), [&](const Identity& member) {
-                return member.object == saved && member.id == current->id;
+                return member.object == unit && member.id == current->id;
             });
-    }
-    if (restored) result = saved;
+    };
+    if (rewound(saved)) result = saved;
     else if (live) {
         // The abandoned branch's unit: withdrawn or held, no longer simulating.
         const Identity* current = Find(live, false);
         if (current && current->occupancy != Occupancy::Live) result = nullptr;
+        // The slot was empty in the snapshot and the abandoned branch filled it
+        // with a unit that is rewound too. The replay fills it again; left set,
+        // a shot whose setup retires the slot's occupant before taking it
+        // (Rocket's ground oil, +6920) retires itself (desync of 2026-12-04).
+        else if (!saved && rewound(live)) result = nullptr;
     }
     ReleaseSRWLockExclusive(&g_lock);
     return result;

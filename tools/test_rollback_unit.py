@@ -3350,7 +3350,11 @@ int main() {
     assert(RollbackUnit_ResolveUnitReference(0, b, a) == b);
     // Not a unit of that snapshot (unknown address, later birth, other frame): keep the live value.
     assert(RollbackUnit_ResolveUnitReference(0, (void*)0x1234, a) == a);
-    assert(RollbackUnit_ResolveUnitReference(0, nullptr, a) == a);
+    alignas(16) static uint8_t untracked[0x40]{};
+    assert(RollbackUnit_ResolveUnitReference(0, nullptr, untracked) == untracked);
+    // Empty in the snapshot, filled since with a unit rewound with it: empty again.
+    assert(RollbackUnit_ResolveUnitReference(0, nullptr, a) == nullptr);
+    assert(RollbackUnit_ResolveUnitReference(1, nullptr, a) == a);
     assert(RollbackUnit_ResolveUnitReference(1, b, nullptr) == nullptr);
     alignas(16) static uint8_t newer[0x40]{}; Birth(newer, Kind::Unit);
     assert(RollbackUnit_ResolveUnitReference(0, newer, a) == a);
