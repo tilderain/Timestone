@@ -69,7 +69,7 @@ struct SettingsSource {
     bool (*setResolution)(int index); // false when it could not be applied
     int (*level)(Level setting);
     bool (*setLevel)(Level setting, int level); // false when it could not be applied
-    bool (*shown)(Setting setting); // null or true: the row is listed
+    bool (*available)(Setting setting); // null or true: can be changed; false grays the row out
 };
 
 // One saved replay, as the REPLAYS screen lists it.
@@ -205,7 +205,7 @@ private:
     void DrawResolutionList(Canvas& canvas) const;
     bool SettingOn(Setting setting) const;
     int SettingLevel(Level setting) const; // 0..2
-    int SettingsRowCount() const;
+    bool SettingAvailable(Setting setting) const;
     bool SettingsRowOpensList() const;
     void UpdateCharPicker(const Input& input);
     void UpdateColorPicker(const Input& input);

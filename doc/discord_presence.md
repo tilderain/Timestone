@@ -12,8 +12,8 @@ list.
 
 ## Turning it on and off
 
-It is on by default, and it is only offered on Windows (see Linux and Proton
-below).
+It is on by default on Windows. Under Wine or Proton both switches are shown
+grayed out with a "disabled on Wine" note (see Linux and Proton below).
 
 - Online lobby → SETTINGS → **DISCORD RICH PRESENCE**, ON or OFF.
 - Launcher (`-launcher`) → Settings → **Show on Discord status (lobby,
@@ -84,5 +84,5 @@ was already running.
 
 The pipe lives on the same machine as the Discord client, and under Wine or
 Proton the game sees a Windows prefix with no Discord. The plugin detects Wine
-and hides the setting there; presence never starts, even with
-`ShowDiscordStatus=1` in the ini.
+and grays the setting out there (DISABLED ON WINE in the lobby, a disabled
+checkbox in the launcher); presence never starts, whatever the ini says.

@@ -791,7 +791,7 @@ bool SettingSet(lobby::Setting setting, bool on)
     }
 }
 
-bool SettingShown(lobby::Setting setting)
+bool SettingAvailable(lobby::Setting setting)
 {
     return setting != lobby::Setting::DiscordPresence || DiscordPresence_Available();
 }
@@ -899,7 +899,7 @@ constexpr lobby::ReplaySource kReplaySource = {ReplayRefresh, ReplayItemAt, Repl
 
 constexpr lobby::SettingsSource kSettingsSource = {SettingGet, SettingSet, ResolutionCount,
                                                    ResolutionAt, ResolutionSet, LevelGet,
-                                                   LevelSet, SettingShown};
+                                                   LevelSet, SettingAvailable};
 
 // ---------------------------------------------------------------------------
 // Native helpers

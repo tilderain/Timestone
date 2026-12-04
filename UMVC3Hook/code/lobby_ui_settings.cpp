@@ -11,7 +11,7 @@ namespace {
 // Settings-screen rows, all the plugin's own settings (SettingsSource).
 enum SettingsRow {
     SETTINGS_RESOLUTION, SETTINGS_FULLSCREEN, SETTINGS_VSYNC, SETTINGS_ROUTING, SETTINGS_NET_STATS,
-    SETTINGS_SPECTATOR, SETTINGS_SCORE, SETTINGS_DISCORD, // DISCORD stays last: it can be hidden
+    SETTINGS_SPECTATOR, SETTINGS_SCORE, SETTINGS_DISCORD,
     SETTINGS_ROWS
 };
 constexpr Setting kSettingsRowSource[SETTINGS_ROWS] = {
@@ -107,11 +107,11 @@ void DrawScorePreview(const Painter& p, bool shown)
 
 } // namespace
 
-// DISCORD RICH PRESENCE is only listed where it can work (not under Wine).
-int LobbyUi::SettingsRowCount() const
+// A setting that cannot work here (DISCORD RICH PRESENCE under Wine) is still
+// listed, grayed out, and cannot be changed.
+bool LobbyUi::SettingAvailable(Setting setting) const
 {
-    return settings_.shown && !settings_.shown(Setting::DiscordPresence) ? SETTINGS_DISCORD
-                                                                         : SETTINGS_ROWS;
+    return setting == Setting::Count || !settings_.available || settings_.available(setting);
 }
 
 int LobbyUi::SettingLevel(Level setting) const
@@ -158,9 +158,7 @@ void LobbyUi::UpdateSettings(const Input& input)
         UpdateResolutionList(input);
         return;
     }
-    const int rows = SettingsRowCount();
-    if (settingsCursor_ >= rows) settingsCursor_ = rows - 1;
-    MoveCursor(settingsCursor_, rows, input);
+    MoveCursor(settingsCursor_, SETTINGS_ROWS, input);
     if (input.cancel) {
         Play(SFX_CANCEL);
         GoTo(Screen::Top);
@@ -200,6 +198,10 @@ void LobbyUi::UpdateSettings(const Input& input)
         return;
     }
     const Setting setting = kSettingsRowSource[settingsCursor_];
+    if (!SettingAvailable(setting)) {
+        Play(SFX_CANCEL);
+        return;
+    }
     const bool on = !SettingOn(setting);
     if (!settings_.set || !settings_.set(setting, on)) {
         Play(SFX_CANCEL);
@@ -226,8 +228,7 @@ const char* LobbyUi::DrawSettings(Canvas& canvas) const
     else DrawSpectatorPreview(p, SettingLevel(previewed));
 
     const float panelX = 170.0f, panelY = 180.0f, panelW = 940.0f;
-    const int rows = SettingsRowCount();
-    const float panelH = 104.0f + rows * 46.0f;
+    const float panelH = 104.0f + SETTINGS_ROWS * 46.0f;
     p.Box(TEX_PANEL_DARK, panelX, panelY, panelW, panelH);
 
     const char* const labels[SETTINGS_ROWS] = {"RESOLUTION", "FULLSCREEN", "VSYNC",
@@ -238,24 +239,28 @@ const char* LobbyUi::DrawSettings(Canvas& canvas) const
     int width = 0, height = 0;
     if (settings_.resolution && settings_.resolution(-1, &width, &height))
         snprintf(resolution, sizeof(resolution), "%dx%d", width, height);
-    for (int row = 0; row < rows; ++row) {
+    for (int row = 0; row < SETTINGS_ROWS; ++row) {
         const float y = panelY + 75.0f + row * 46.0f;
         const bool selected = row == settingsCursor_;
+        const bool available = SettingAvailable(kSettingsRowSource[row]);
         if (selected)
             p.Box(TEX_ROW_SEL, panelX + 26.0f, y - 23.0f, panelW - 52.0f, 46.0f,
                   WithAlpha(kWhite, SelectionPulse(frame_)));
-        p.Text(labels[row], panelX + 64.0f, y, 0.86f, A_ML, selected ? kText : kDim);
+        p.Text(labels[row], panelX + 64.0f, y, 0.86f, A_ML,
+               !available ? kFaint : selected ? kText : kDim);
         const char* value;
-        if (row == SETTINGS_RESOLUTION) value = resolution;
+        if (!available) value = "DISABLED ON WINE";
+        else if (row == SETTINGS_RESOLUTION) value = resolution;
         else if (row == SETTINGS_ROUTING)
             value = SettingOn(Setting::RelayOnly) ? "RELAY ONLY" : "AUTOMATIC";
         else if (const Level level = kSettingsRowLevel[row]; level != Level::Count)
             value = kLevelNames[static_cast<int>(level)][SettingLevel(level)];
         else value = SettingOn(kSettingsRowSource[row]) ? "ON" : "OFF";
         const float valueX = panelX + 660.0f;
-        p.TextFit(value, valueX, y, 0.86f, kValueTextWidth, A_MC, kText);
-        // The resolution has too many values for arrows: confirm lists them.
-        if (selected && row != SETTINGS_RESOLUTION)
+        p.TextFit(value, valueX, y, 0.86f, kValueTextWidth, A_MC, available ? kText : kFaint);
+        // The resolution has too many values for arrows: confirm lists them,
+        // and a grayed-out row has nothing to change to.
+        if (selected && available && row != SETTINGS_RESOLUTION)
             DrawValueArrows(p, frame_, valueX, y, kValueArrowSpan);
     }
 
@@ -273,6 +278,8 @@ const char* LobbyUi::DrawSettings(Canvas& canvas) const
         "The set score shown at the top while you play. F4 changes it in a match too.",
         "Your lobby, opponent and match on your Discord status, with a Join button.",
     };
+    if (!SettingAvailable(kSettingsRowSource[settingsCursor_]))
+        return "Disabled on Wine: the Discord app cannot be reached from Wine or Proton.";
     return help[settingsCursor_];
 }
 
@@ -295,7 +302,7 @@ void LobbyUi::DrawResolutionList(Canvas& canvas) const
     if (first < 0) first = 0;
     int currentW = 0, currentH = 0;
     settings_.resolution(-1, &currentW, &currentH);
-    for (int row = 0; row < rows; ++row) {
+    for (int row = 0; row < SETTINGS_ROWS; ++row) {
         const int index = first + row;
         int width = 0, height = 0;
         if (!settings_.resolution(index, &width, &height)) continue;
