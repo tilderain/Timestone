@@ -3,6 +3,7 @@
 // predict missing remote input and replay frames when confirmation differs.
 #include "../pch.h"
 #include "controller.h"
+#include "input_latch.h"
 #include "escmenu_imgui.h"
 #include "lobby_flow.h"
 #include "lag_diagnostics.h"
@@ -2969,7 +2970,10 @@ static void __fastcall hkxinputToGameMask(uint64_t sPad, uint64_t slotBase, cons
         return;
     }
 
-    oxinputToGameMask(sPad, slotBase, pState);
+    // Presses and releases that came and went since the last read are kept.
+    XInputState latched = *pState;
+    InputLatch_XInput(slotBase, &latched);
+    oxinputToGameMask(sPad, slotBase, &latched);
 }
 
 // sMain focus test (0x140259470): true when the window is foreground and not

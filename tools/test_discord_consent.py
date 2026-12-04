@@ -1,4 +1,4 @@
-"""Verify nothing looks for Discord before the player has said yes."""
+"""Verify nothing looks for Discord while the switch is off."""
 
 from pathlib import Path
 import re

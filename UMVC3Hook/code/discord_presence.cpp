@@ -80,7 +80,8 @@ int LoadSettings()
 
     char path[MAX_PATH] = {};
     SettingsPath(path, sizeof(path));
-    const int value = GetPrivateProfileIntA(kSection, kShowKey, 0, path) == 1 ? 1 : 0;
+    // On by default: only ShowDiscordStatus=0 turns it off.
+    const int value = GetPrivateProfileIntA(kSection, kShowKey, 1, path) != 0 ? 1 : 0;
     int expected = -1;
     g_settings.compare_exchange_strong(expected, value);
     return g_settings.load(std::memory_order_acquire);

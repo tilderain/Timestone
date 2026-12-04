@@ -86,6 +86,13 @@ Native redetection at `0x140514950` commonly assigns active XInput slots a kind
 greater than 3. Documentation should not claim that the poller checks exactly
 kind 4; its native branch is `kind != 0 && kind != 2`.
 
+## Sub-Frame Latching
+
+Presses and releases between two `readPad` calls are kept by
+[input latching](input_latch.md): XInput state is adjusted in the
+`cnvX360Pad` hook from a 1 kHz poller, and DirectInput buttons in a
+`cnvWinPad` hook from the device's event buffer, before the native decode.
+
 ## One Controller In Two Slots
 
 `sPad__initJoyPad` (`0x140513F10`) enumerates DirectInput game controllers

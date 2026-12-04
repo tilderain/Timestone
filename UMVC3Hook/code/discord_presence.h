@@ -8,9 +8,9 @@
 // the opponent, both teams, the set score and the match timer, and offers a
 // Join button for public rooms with a free seat.
 
-// Nothing here looks for Discord (its pipe, the registry, processes) until the
-// player has said yes: ShowDiscordStatus=1, from the lobby's question or a
-// settings menu.
+// On by default (Windows only); ShowDiscordStatus=0, from the lobby's settings
+// or the launcher, turns it off. While off nothing here looks for Discord (its
+// pipe, the registry, processes).
 enum class DiscordPresenceStatus : int { Off, Connecting, AppNotRunning, Connected, Refused };
 
 bool DiscordPresence_Available();               // Windows only: false under Wine/Proton

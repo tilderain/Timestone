@@ -8,6 +8,7 @@
 #include "rollback_unit.h"
 #include "rollback_sound.h"
 #include "xinput_discovery.h"
+#include "input_latch.h"
 
 #include <atomic>
 #include <cstring>
@@ -95,6 +96,7 @@ bool GameplayHooks_Disable()
 {
     RollbackUnit_ClearSnapshots(); // Drain the bounded experiment while native trampolines are enabled.
     XInputDiscovery_Stop();
+    InputLatch_Stop();
     g_gameplayActive.store(false, std::memory_order_release);
     if (g_gameplayDisabled)
         return true;

@@ -41,6 +41,8 @@ const XInputState* received;
 unsigned calls;
 LaunchOption GetLaunchOption() { return option; }
 bool IsGameProcessForeground() { return foreground; }
+bool GameplayHooks_IsActive() { return true; }
+void InputLatch_XInput(uint64_t slot, XInputState*) { assert(slot == 2); }
 void oxinputToGameMask(uint64_t pad, uint64_t slot, const XInputState* state) {
     assert(pad == 1 && slot == 2);
     received = state;
@@ -59,7 +61,7 @@ int main() {
             if (option == LAUNCH_DUAL_TRAINING && !foreground)
                 assert(received != &input && received->buttons == 0);
             else
-                assert(received == &input);
+                assert(received->buttons == input.buttons);
         }
     }
 }

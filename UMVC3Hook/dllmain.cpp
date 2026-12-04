@@ -34,6 +34,7 @@
 #include "code/diag.h"
 #include "code/gameplay_hooks.h"
 #include "code/xinput_discovery.h"
+#include "code/input_latch.h"
 #include "code/d3d9reset.h"
 #include "code/shader_constants.h"
 #include "code/d3d9ex.h"
@@ -2673,6 +2674,7 @@ BOOL WINAPI DllMain(HMODULE hMod, DWORD dwReason, LPVOID lpReserved)
 		}
 		LagDiagnostics_StopWriter();
 		XInputDiscovery_Stop();
+		InputLatch_Stop();
 		Exception_RemoveHandler();
 		CleanupNetworkOnExit();
 		enet_deinitialize();

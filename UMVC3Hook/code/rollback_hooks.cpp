@@ -24,6 +24,7 @@ extern "C" void Controller_NoteTickStart(int32_t frame);
 #include "gameplay_hooks.h"
 #include "../utils/Trampoline.h"
 #include "xinput_discovery.h"
+#include "input_latch.h"
 #include "mouse_disable.h"
 
 #include <cmath>
@@ -511,7 +512,6 @@ static void __fastcall hkRenderSetSli(uint64_t render, uint8_t enabled)
 }
 using RetireTiming = TimedNativeCall<LagMetric::RenderRetire, uint64_t>;
 using CaptureTiming = TimedNativeCall<LagMetric::RenderCapture, uint64_t>;
-using KeyboardStateTiming = TimedNativeCall<LagMetric::KeyboardState, uint64_t, uint32_t*>;
 static void(__fastcall* oDisabledMouseMove)(uint64_t) = nullptr;
 using MouseStateTiming = TimedNativeCall<LagMetric::MouseState, uint64_t, int32_t*>;
 using NetComponentTiming = TimedNativeCall<LagMetric::NetComponent, uint64_t>;
@@ -1272,6 +1272,7 @@ void Rollback_InitMainHooks(RollbackMainMoveFn* originalMove)
 {
     RollbackUnit_Install();
     XInputDiscovery_Init();
+    InputLatch_Init(); // Also owns sKeyboard::updateState and its timing.
     if (!DisableNativeNetworkFrameUpdates())
         HookLog("Native network: component/agent/ranking/room frame updates patch FAILED\n");
     g_originalMvc3MainMove = originalMove;
@@ -1330,8 +1331,6 @@ void Rollback_InitMainHooks(RollbackMainMoveFn* originalMove)
                "Mouse: native movement/polling disabled", "Mouse: disable hook failed (%d)\n");
     if constexpr (LAG_BACKEND_TIMING_ENABLED) {
         InstallInputCallTiming();
-        EnableHook(0x1406aa1b0, (void*)&KeyboardStateTiming::Invoke, (void**)&KeyboardStateTiming::original,
-                   "Timing: keyboard state", "Timing: keyboard state failed (%d)\n");
         EnableHook(0x1406aad00, (void*)&MouseStateTiming::Invoke, (void**)&MouseStateTiming::original,
                    "Timing: mouse state", "Timing: mouse state failed (%d)\n");
         EnableHook(0x140458320, (void*)&NetComponentTiming::Invoke, (void**)&NetComponentTiming::original,

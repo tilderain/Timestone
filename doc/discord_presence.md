@@ -6,14 +6,14 @@ score and how long the match has run. Public rooms with a free seat also get a
 **Join** button.
 
 It talks to the Discord **desktop** app over its local pipe. There is no SDK
-DLL, no sign-in and no server involved, and nothing is published unless you
-turn it on. Until you do, Timestone does not look for Discord at all: no pipe,
-no registry, no process list.
+DLL, no sign-in and no server involved. It is on by default; turned off,
+Timestone does not look for Discord at all: no pipe, no registry, no process
+list.
 
 ## Turning it on and off
 
-It is off until you turn it on, and it is only offered on Windows (see Linux
-and Proton below).
+It is on by default, and it is only offered on Windows (see Linux and Proton
+below).
 
 - Online lobby → SETTINGS → **DISCORD RICH PRESENCE**, ON or OFF.
 - Launcher (`-launcher`) → Settings → **Show on Discord status (lobby,
@@ -27,8 +27,8 @@ and Proton below).
 ShowDiscordStatus=1
 ```
 
-`ShowDiscordStatus`: `1` is **On**; anything else, or a missing key, is
-**Off**: no pipe is opened and nothing is sent. If Discord refuses the status,
+`ShowDiscordStatus`: `0` is **Off**: no pipe is opened and nothing is sent.
+Anything else, or a missing key, is **On**. If Discord refuses the status,
 turning it off and on again retries.
 
 The choice is saved immediately. Turning it off clears the activity within a
