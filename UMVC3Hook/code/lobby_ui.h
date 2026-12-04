@@ -50,6 +50,7 @@ enum class Setting : uint8_t {
     Vsync,
     RelayOnly, // Steam connections go through Valve's relays only
     ScoreDisplay, // the set score ("FT3  0 - 0") over a match being played
+    DiscordPresence, // activity on the player's Discord status (Windows only)
     Count
 };
 // Settings with three values: 0 off (none), 1 compact, 2 full.
@@ -68,6 +69,7 @@ struct SettingsSource {
     bool (*setResolution)(int index); // false when it could not be applied
     int (*level)(Level setting);
     bool (*setLevel)(Level setting, int level); // false when it could not be applied
+    bool (*shown)(Setting setting); // null or true: the row is listed
 };
 
 // One saved replay, as the REPLAYS screen lists it.
@@ -209,6 +211,7 @@ private:
     void DrawResolutionList(Canvas& canvas) const;
     bool SettingOn(Setting setting) const;
     int SettingLevel(Level setting) const; // 0..2
+    int SettingsRowCount() const;
     bool SettingsRowOpensList() const;
     void UpdateCharPicker(const Input& input);
     void UpdateColorPicker(const Input& input);

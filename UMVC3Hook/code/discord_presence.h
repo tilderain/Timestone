@@ -13,6 +13,7 @@
 // settings menu.
 enum class DiscordPresenceStatus : int { Off, Connecting, AppNotRunning, Connected, Refused };
 
+bool DiscordPresence_Available();               // Windows only: false under Wine/Proton
 bool DiscordPresence_IsEnabled();                // ShowDiscordStatus=1
 bool DiscordPresence_NeedsSetup();               // the lobby's question is due
 bool DiscordPresence_SetEnabled(bool enabled);   // false when Timestone.ini could not be written

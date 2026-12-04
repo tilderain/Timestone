@@ -12,7 +12,6 @@
 #include <atomic>
 #include <ctime>
 #include <cstring>
-#include <mutex>
 #include <string>
 
 extern void HookLog(const char* fmt, ...);
@@ -45,9 +44,29 @@ std::atomic<HANDLE> g_wake{nullptr};
 std::atomic<bool> g_workerRunning{false};
 std::atomic<bool> g_shutdown{false};
 std::atomic<bool> g_refused{false}; // the client refused presence this session
-std::mutex g_startMutex;
-std::mutex g_snapMutex;
+// SRW, not std::mutex: this toolchain has no std::mutex. The worker holds it
+// only to copy the snapshot; the game thread never waits on it (GameTick).
+SRWLOCK g_snapLock = SRWLOCK_INIT;
 PresenceSnapshot g_snapshot;
+
+// The Discord desktop client's pipe is a Windows one; under Wine/Proton there
+// is none to find, so presence is not offered there at all.
+bool UnderWine()
+{
+    static const bool wine = [] {
+        HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+        return ntdll && GetProcAddress(ntdll, "wine_get_version") != nullptr;
+    }();
+    return wine;
+}
+
+PresenceSnapshot ReadSnapshot()
+{
+    AcquireSRWLockShared(&g_snapLock);
+    PresenceSnapshot snapshot = g_snapshot;
+    ReleaseSRWLockShared(&g_snapLock);
+    return snapshot;
+}
 
 void SettingsPath(char* path, size_t size)
 {
@@ -288,11 +307,7 @@ struct PresenceWorker {
 
     void Publish(ULONGLONG now)
     {
-        PresenceSnapshot snapshot;
-        {
-            std::lock_guard<std::mutex> lock(g_snapMutex);
-            snapshot = g_snapshot;
-        }
+        const PresenceSnapshot snapshot = ReadSnapshot();
         const std::string json = DiscordPresence_ActivityJson(snapshot);
         if (sentOnce && json == lastSent) return;
         if (!sentOnce && json.empty()) return;
@@ -389,11 +404,7 @@ void PresenceWorker::HandleDispatch(const std::string& body)
         for (char c : id)
             if (c < '0' || c > '9') return;
 
-        PresenceSnapshot snapshot;
-        {
-            std::lock_guard<std::mutex> lock(g_snapMutex);
-            snapshot = g_snapshot;
-        }
+        const PresenceSnapshot snapshot = ReadSnapshot();
         const bool accept = DiscordPresence_IsJoinable(snapshot);
         Send(DiscordPresence_Frame(1, DiscordPresence_JoinReplyJson(id, accept, ++nonce)));
         HookLog("Discord: join request %s\n", accept ? "accepted" : "refused (the room is not joinable)");
@@ -407,12 +418,11 @@ DWORD WINAPI WorkerThread(LPVOID)
     return 0;
 }
 
+// Game thread only (GameTick), so the running flag needs no lock.
 void EnsureWorker()
 {
     if (g_shutdown.load() || g_refused.load()) return;
     if (!DiscordPresence_IsEnabled()) return;
-
-    std::lock_guard<std::mutex> lock(g_startMutex);
     if (g_workerRunning.load()) return;
 
     if (!g_wake.load()) {
@@ -437,19 +447,26 @@ void EnsureWorker()
 
 } // namespace
 
+bool DiscordPresence_Available()
+{
+    return !UnderWine();
+}
+
 bool DiscordPresence_IsEnabled()
 {
-    return (LoadSettings() & 1) != 0;
+    return DiscordPresence_Available() && (LoadSettings() & 1) != 0;
 }
 
 bool DiscordPresence_NeedsSetup()
 {
+    if (!DiscordPresence_Available()) return false;
     const int s = LoadSettings();
     return DiscordPresence_ShouldAsk((s & 2) ? 1 : 0, (s & 1) ? 1 : 0);
 }
 
 bool DiscordPresence_SetEnabled(bool enabled)
 {
+    if (!DiscordPresence_Available()) return false;
     const int current = LoadSettings();
     const bool wasEnabled = (current & 1) != 0;
     if (wasEnabled == enabled && (current & 2)) return true;
@@ -524,9 +541,11 @@ void DiscordPresence_GameTick()
 
     snprintf(snapshot.version, sizeof(snapshot.version), "%s", UMVC3HOOK_VERSION);
 
-    {
-        std::lock_guard<std::mutex> lock(g_snapMutex);
+    // Never wait on the worker: if it is copying the snapshot right now, this
+    // one is dropped and the next, 30 ticks on, goes through instead.
+    if (TryAcquireSRWLockExclusive(&g_snapLock)) {
         g_snapshot = snapshot;
+        ReleaseSRWLockExclusive(&g_snapLock);
     }
     EnsureWorker();
 }

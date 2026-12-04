@@ -770,6 +770,7 @@ bool SettingGet(lobby::Setting setting)
     case lobby::Setting::Vsync: return IsLaunchVsyncEnabled();
     case lobby::Setting::RelayOnly: return SteamLobby_IsRelayOnly();
     case lobby::Setting::ScoreDisplay: return LobbyFlow_GetScoreDisplay();
+    case lobby::Setting::DiscordPresence: return DiscordPresence_IsEnabled();
     default: return false;
     }
 }
@@ -785,8 +786,14 @@ bool SettingSet(lobby::Setting setting, bool on)
         return IniSafe_WriteString("Network", "SteamRelayOnly", on ? "1" : "0", path);
     }
     case lobby::Setting::ScoreDisplay: return LobbyFlow_SetScoreDisplay(on);
+    case lobby::Setting::DiscordPresence: return DiscordPresence_SetEnabled(on);
     default: return false;
     }
+}
+
+bool SettingShown(lobby::Setting setting)
+{
+    return setting != lobby::Setting::DiscordPresence || DiscordPresence_Available();
 }
 // The display's modes, as the Esc menu lists them (escmenu_imgui.cpp): what
 // sRender__enumerateAdapterModes accepts, one entry per size.
@@ -892,7 +899,7 @@ constexpr lobby::ReplaySource kReplaySource = {ReplayRefresh, ReplayItemAt, Repl
 
 constexpr lobby::SettingsSource kSettingsSource = {SettingGet, SettingSet, ResolutionCount,
                                                    ResolutionAt, ResolutionSet, LevelGet,
-                                                   LevelSet};
+                                                   LevelSet, SettingShown};
 
 // ---------------------------------------------------------------------------
 // Native helpers

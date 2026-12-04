@@ -11,16 +11,16 @@ namespace {
 // Settings-screen rows, all the plugin's own settings (SettingsSource).
 enum SettingsRow {
     SETTINGS_RESOLUTION, SETTINGS_FULLSCREEN, SETTINGS_VSYNC, SETTINGS_ROUTING, SETTINGS_NET_STATS,
-    SETTINGS_SPECTATOR, SETTINGS_SCORE,
+    SETTINGS_SPECTATOR, SETTINGS_SCORE, SETTINGS_DISCORD, // DISCORD stays last: it can be hidden
     SETTINGS_ROWS
 };
 constexpr Setting kSettingsRowSource[SETTINGS_ROWS] = {
     Setting::Count, Setting::Fullscreen, Setting::Vsync, Setting::RelayOnly, Setting::Count,
-    Setting::Count, Setting::ScoreDisplay};
+    Setting::Count, Setting::ScoreDisplay, Setting::DiscordPresence};
 // The rows that are a Level, and what each calls its values (0, 1, 2).
 constexpr Level kSettingsRowLevel[SETTINGS_ROWS] = {
     Level::Count, Level::Count, Level::Count, Level::Count, Level::NetStats,
-    Level::SpectatorOverlay, Level::Count};
+    Level::SpectatorOverlay, Level::Count, Level::Count};
 constexpr const char* kLevelNames[static_cast<int>(Level::Count)][3] = {
     {"OFF", "COMPACT", "FULL"}, {"NONE", "COMPACT", "FULL"}};
 constexpr int kResolutionRows = 9; // modes visible at once in the resolution list
@@ -107,6 +107,13 @@ void DrawScorePreview(const Painter& p, bool shown)
 
 } // namespace
 
+// DISCORD RICH PRESENCE is only listed where it can work (not under Wine).
+int LobbyUi::SettingsRowCount() const
+{
+    return settings_.shown && !settings_.shown(Setting::DiscordPresence) ? SETTINGS_DISCORD
+                                                                         : SETTINGS_ROWS;
+}
+
 int LobbyUi::SettingLevel(Level setting) const
 {
     const int level = settings_.level ? settings_.level(setting) : 1;
@@ -151,7 +158,9 @@ void LobbyUi::UpdateSettings(const Input& input)
         UpdateResolutionList(input);
         return;
     }
-    MoveCursor(settingsCursor_, SETTINGS_ROWS, input);
+    const int rows = SettingsRowCount();
+    if (settingsCursor_ >= rows) settingsCursor_ = rows - 1;
+    MoveCursor(settingsCursor_, rows, input);
     if (input.cancel) {
         Play(SFX_CANCEL);
         GoTo(Screen::Top);
@@ -217,17 +226,19 @@ const char* LobbyUi::DrawSettings(Canvas& canvas) const
     else DrawSpectatorPreview(p, SettingLevel(previewed));
 
     const float panelX = 170.0f, panelY = 180.0f, panelW = 940.0f;
-    const float panelH = 104.0f + SETTINGS_ROWS * 46.0f;
+    const int rows = SettingsRowCount();
+    const float panelH = 104.0f + rows * 46.0f;
     p.Box(TEX_PANEL_DARK, panelX, panelY, panelW, panelH);
 
     const char* const labels[SETTINGS_ROWS] = {"RESOLUTION", "FULLSCREEN", "VSYNC",
                                                "STEAM ROUTING", "NETWORK STATS",
-                                               "SPECTATOR OVERLAY", "SCORE DISPLAY"};
+                                               "SPECTATOR OVERLAY", "SCORE DISPLAY",
+                                               "DISCORD RICH PRESENCE"};
     char resolution[32] = "-";
     int width = 0, height = 0;
     if (settings_.resolution && settings_.resolution(-1, &width, &height))
         snprintf(resolution, sizeof(resolution), "%dx%d", width, height);
-    for (int row = 0; row < SETTINGS_ROWS; ++row) {
+    for (int row = 0; row < rows; ++row) {
         const float y = panelY + 75.0f + row * 46.0f;
         const bool selected = row == settingsCursor_;
         if (selected)
@@ -260,6 +271,7 @@ const char* LobbyUi::DrawSettings(Canvas& canvas) const
         "Ping, delay and rollback shown during a match. F3 changes it in a match too.",
         "What is drawn over a match you are watching. F3 changes it while watching too.",
         "The set score shown at the top while you play. F4 changes it in a match too.",
+        "Your lobby, opponent and match on your Discord status, with a Join button.",
     };
     return help[settingsCursor_];
 }

@@ -250,18 +250,20 @@ void EscMenuImGui_Draw()
     // if (saveFailed)
     //     ImGui::TextUnformatted("Could not save; previous setting retained.");
     EscMenuImGui_DrawDisplaySettings();
-    bool showDiscordStatus = DiscordPresence_IsEnabled();
-    static bool discordSaveFailed = false;
-    if (ImGui::Checkbox("Show on Discord status", &showDiscordStatus))
-        discordSaveFailed = !DiscordPresence_SetEnabled(showDiscordStatus);
-    if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("Shows your lobby, opponent, characters and match time on your Discord\n"
-                          "status, with a Join button for public lobbies. Timestone only looks for\n"
-                          "the Discord desktop app while this is on.");
-    if (const char* status = DiscordStatusText(DiscordPresence_GetStatus()))
-        ImGui::TextDisabled("%s", status);
-    if (discordSaveFailed)
-        ImGui::TextUnformatted("Could not save the Discord setting.");
+    if (DiscordPresence_Available()) {
+        bool showDiscordStatus = DiscordPresence_IsEnabled();
+        static bool discordSaveFailed = false;
+        if (ImGui::Checkbox("Show on Discord status", &showDiscordStatus))
+            discordSaveFailed = !DiscordPresence_SetEnabled(showDiscordStatus);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Shows your lobby, opponent, characters and match time on your Discord\n"
+                              "status, with a Join button for public lobbies. Timestone only looks for\n"
+                              "the Discord desktop app while this is on.");
+        if (const char* status = DiscordStatusText(DiscordPresence_GetStatus()))
+            ImGui::TextDisabled("%s", status);
+        if (discordSaveFailed)
+            ImGui::TextUnformatted("Could not save the Discord setting.");
+    }
     ImGui::Separator();
     const auto capture = LagDiagnostics_GetCaptureStatus();
     const bool capturing = capture == LagCaptureStatus::Starting ||
