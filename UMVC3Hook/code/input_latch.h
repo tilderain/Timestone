@@ -13,3 +13,5 @@ void InputLatch_Init();
 void InputLatch_Stop();
 // sPad::cnvX360Pad input, for the slot about to be decoded. Game thread only.
 void InputLatch_XInput(uint64_t slotBase, XInputState* state);
+// Starts the poller again if it is waiting for a device to be used. Any thread.
+void InputLatch_WakePoller();

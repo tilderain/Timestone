@@ -4,6 +4,7 @@
 #include "../pch.h"
 #include "controller.h"
 #include "input_latch.h"
+#include "input_suggest.h"
 #include "escmenu_imgui.h"
 #include "lobby_flow.h"
 #include "lag_diagnostics.h"
@@ -212,21 +213,9 @@ static uint32_t keyboardToGameMask(uint64_t sPad)
 
 } // namespace ControllerDecomp
 
-// ---------------------------------------------------------------------------
-// Resolve simultaneous opposing direction bits.
-// ---------------------------------------------------------------------------
-static uint32_t ApplySOCD(uint32_t input)
-{
-    if ((input & 0x80020) == 0x80020) input &= 0xFFFFFFDF;
-    if ((input & 0x20080) == 0x20080)   input &= 0xFFFDFFFF;
-    if (((uint8_t)input & 0xA0) == 0xA0) input &= 0xFFFFFFDF;
-    if ((input & 0xA0000) == 0xA0000)   input &= 0xFFFDFFFF;
-    if ((input & 0x40010) == 0x40010)   input &= 0xFFFBFFFF;
-    if ((input & 0x10040) == 0x10040)   input &= 0xFFFFFFBF;
-    if (((uint8_t)input & 0x50) == 0x50) input &= 0xFFFFFFBF;
-    if ((input & 0x50000) == 0x50000)   input &= 0xFFFBFFFF;
-    return input;
-}
+// Resolves simultaneous opposing direction bits (input_suggest_logic.h, where
+// the input suggestion's prediction shares it).
+using InputSuggestLogic::ApplySOCD;
 
 static bool IsGameProcessForeground()
 {
@@ -274,6 +263,20 @@ static int32_t   g_pendingDelayEffectiveFrame = -1;
 static int32_t   g_rollbackFrames  = kNetplayRollbackFrames;
 static int32_t   g_pendingRollbackFrames = -1;
 static int32_t   g_pendingRollbackEffectiveFrame = -1;
+
+// The opponent's newest input suggestion (input_suggest.h): what their input
+// will probably be from `target` on. It stands in for "the same as before"
+// when a frame at or past its target is predicted, until the real input for
+// its target arrives. It never confirms anything.
+static struct RemoteSuggestion {
+    bool valid;
+    int32_t target;
+    uint32_t input;
+} g_remoteSuggestion;
+// The last few, for the game summary's count of how many were right: the
+// real input for one often arrives in the same batch as the next suggestion.
+static struct { int32_t target; uint32_t input; } g_suggestionsToCheck[8];
+static uint32_t g_suggestionsToCheckNext = 0;
 
 static bool IsFrameConfirmed(int32_t frame)
 {
@@ -582,6 +585,8 @@ extern "C" void Controller_ResetBuffers()
     g_lastRemoteFrame = -1;
     g_lastRemoteInput = 0;
     g_lastNonMultiCheckedFrame = -1;
+    g_remoteSuggestion = {};
+    for (auto& suggestion : g_suggestionsToCheck) suggestion.target = -1;
     ResetDesyncDetection();
     ResetTimeSync();
 }
@@ -659,6 +664,9 @@ static struct GameNetStats {
     // Controller reads on consecutive frames (NotePadRead).
     uint32_t padReads, padReadsUnder14, padReadsUnder10;
     int64_t shortestPadGapQpc;
+    // The opponent's input suggestions: received, compared with the input
+    // that followed, and found the same.
+    uint32_t suggestions, suggestionsChecked, suggestionsRight;
 } g_gameNetStats;
 
 // A delay the running game was played at: both sides of a change made
@@ -700,6 +708,8 @@ static void LogGameNetSummary()
     NoteGameDelay(g_delayFrames);
     const GameNetStats s = g_gameNetStats;
     g_gameNetStats = GameNetStats{};
+    uint32_t suggestionsSent = 0, suggestionModelMisses = 0;
+    InputSuggest_TakeStats(&suggestionsSent, &suggestionModelMisses);
     if (s.frames < 60 || !g_qpcFrequency || Netplay_IsSpectator()) return;
     const double toMs = 1000.0 / static_cast<double>(g_qpcFrequency);
     char delay[24];
@@ -709,14 +719,17 @@ static void LogGameNetSummary()
             "%u at the %d-frame limit, %.1f%% of frames resimulated) | input waits %u "
             "(%u over a frame, %.0f ms in all, longest %.0f ms) | controller read %u times "
             "under 14 ms after the frame before (%u under 10 ms, shortest %.1f ms) of %u | "
-            "input decided %.1f ms before the frame\n",
+            "input decided %.1f ms before the frame | input suggestions: sent %u (none on %u "
+            "frames the prediction did not match the game), received %u, %u of %u checked "
+            "were right\n",
             s.frames, delay, s.rollbacks,
             s.rollbacks ? static_cast<double>(s.resimulatedFrames) / s.rollbacks : 0.0,
             s.deepest, s.atLimit, g_rollbackFrames,
             100.0 * s.resimulatedFrames / s.frames, s.waits, s.longWaits,
             s.waitQpc * toMs, s.longestWaitQpc * toMs,
             s.padReadsUnder14, s.padReadsUnder10, s.shortestPadGapQpc * toMs, s.padReads,
-            FrameSchedule_DecisionMarginMs());
+            FrameSchedule_DecisionMarginMs(), suggestionsSent, suggestionModelMisses,
+            s.suggestions, s.suggestionsRight, s.suggestionsChecked);
 }
 
 // The game reads the controller once a frame, as its frame begins, and takes
@@ -912,6 +925,33 @@ static void QueueInboundChecksum(const InputPacket& packet)
     g_remoteChecksumFrame[idx] = frame;
 }
 
+// The opponent's input for a frame that has not arrived: what they last sent,
+// or their suggestion where it is newer than that. `sourceFrame` is the frame
+// the last input came from, -1 if there was none to go by.
+static uint32_t PredictRemoteInput(int32_t frame, int32_t* sourceFrame,
+                                   bool* suggested = nullptr)
+{
+    uint32_t prediction = g_lastRemoteInput;
+    int32_t source = -1;
+    for (int32_t f = frame - 1; f >= 0 && f >= frame - 250; f--)
+    {
+        if (IsFrameConfirmed(f))
+        {
+            prediction = g_receivedInput[f % RING_SIZE];
+            source = f;
+            break;
+        }
+    }
+    const RemoteSuggestion& suggestion = g_remoteSuggestion;
+    const bool useSuggestion = suggestion.valid && g_multiResimEnabled &&
+        suggestion.target <= frame && suggestion.target > source;
+    if (useSuggestion)
+        prediction = suggestion.input;
+    if (suggested) *suggested = useSuggestion;
+    if (sourceFrame) *sourceFrame = source;
+    return prediction;
+}
+
 // Select confirmed or predicted remote input for a live or resimulated frame.
 extern "C" void Controller_ResolveRemoteInput(int32_t frame)
 {
@@ -1006,23 +1046,8 @@ extern "C" void Controller_ResolveRemoteInput(int32_t frame)
                     frame);
         }
 
-        uint32_t prediction = 0;
-        bool found = false;
         int32_t predictionSourceFrame = -1;
-        for (int32_t f = frame - 1; f >= 0 && f >= frame - 250; f--)
-        {
-            if (IsFrameConfirmed(f))
-            {
-                prediction = g_receivedInput[f % RING_SIZE];
-                found = true;
-                predictionSourceFrame = f;
-                break;
-            }
-        }
-        if (!found)
-        {
-            prediction = g_lastRemoteInput;
-        }
+        const uint32_t prediction = PredictRemoteInput(frame, &predictionSourceFrame);
         bool alreadyPredicted = (g_predictedFrame[idx] == frame);
         g_predictedInput[idx] = true;
         g_predictedFrame[idx] = frame;
@@ -1235,6 +1260,9 @@ struct FrameInputRemapContext {
 static thread_local FrameInputRemapContext* g_frameInputRemapContext = nullptr;
 
 static void PublishInputAtCapture(int32_t frame);
+static void PublishSuggestionFrame(int32_t frame, uint32_t team, uint32_t padInput,
+                                   uint8_t alternateMap, uint32_t padLogical,
+                                   uint32_t keyboardInput);
 
 static uint32_t ResolveTimelineInput(FrameInputRemapContext* context,
                                      uint32_t inputTeam, uint32_t currentInput,
@@ -1407,7 +1435,7 @@ static uint32_t ReadAllPadSlots(uint64_t pad)
 // byte is held on "pad" for it; a remap of nothing as player 1 is then the
 // keyboard's part (nothing while the pad is the source). The client's team
 // carries a copy of the player's own bindings (TrainingBoot).
-static uint32_t RemapLocalInput(uint32_t team, uint32_t rawInput, uint8_t alternateMap)
+static uint32_t RemapLocalPad(uint32_t team, uint32_t rawInput, uint8_t alternateMap)
 {
     uint32_t logical;
     using GetInstanceFn = uint64_t(__fastcall*)();
@@ -1421,10 +1449,18 @@ static uint32_t RemapLocalInput(uint32_t team, uint32_t rawInput, uint8_t altern
     } else {
         logical = obuttonRemap(team, rawInput, alternateMap);
     }
-    // Keys typed into another window are not the player's.
-    if (IsGameProcessForeground())
-        logical |= obuttonRemap(0, 0, alternateMap);
     return logical;
+}
+
+static uint32_t LocalKeyboardInput(uint8_t alternateMap)
+{
+    // Keys typed into another window are not the player's.
+    return IsGameProcessForeground() ? obuttonRemap(0, 0, alternateMap) : 0;
+}
+
+static uint32_t RemapLocalInput(uint32_t team, uint32_t rawInput, uint8_t alternateMap)
+{
+    return RemapLocalPad(team, rawInput, alternateMap) | LocalKeyboardInput(alternateMap);
 }
 
 static uint32_t __fastcall hkbuttonRemap(uint64_t playerIndex, uint32_t rawInput,
@@ -1461,6 +1497,7 @@ static uint32_t __fastcall hkbuttonRemap(uint64_t playerIndex, uint32_t rawInput
     uint32_t currentInput = 0;
     uint32_t rawTestInput = 0;
     bool localPadRead = false;
+    uint32_t localPadInput = 0, localKeyboardInput = 0;
     if (g_isResimulating) {
         // A resimulated frame takes its input from the snapshot or the
         // recorded history (ResolveTimelineInput); what is pressed now is
@@ -1471,7 +1508,10 @@ static uint32_t __fastcall hkbuttonRemap(uint64_t playerIndex, uint32_t rawInput
     } else {
         const uint32_t localTeam = Netplay_IsHost() ? 0u : 1u;
         if (context->ownerTeam == localTeam && playerIndex == localTeam) {
-            currentInput = RemapLocalInput(localTeam, rawInput, alternateMap);
+            // RemapLocalInput, its two parts kept for the input suggestion.
+            localPadInput = RemapLocalPad(localTeam, rawInput, alternateMap);
+            localKeyboardInput = LocalKeyboardInput(alternateMap);
+            currentInput = localPadInput | localKeyboardInput;
             localPadRead = true;
         } else {
             currentInput = obuttonRemap(playerIndex, rawInput, alternateMap);
@@ -1482,8 +1522,11 @@ static uint32_t __fastcall hkbuttonRemap(uint64_t playerIndex, uint32_t rawInput
         context, inputTeam, currentInput, true);
     context->injectedAtButtonRemap = true;
     // The local player's input for this frame is now known: it leaves here.
-    if (localPadRead)
+    if (localPadRead) {
         PublishInputAtCapture(context->frame);
+        PublishSuggestionFrame(context->frame, inputTeam, rawInput, alternateMap,
+                               localPadInput, localKeyboardInput);
+    }
     return resolved;
 }
 
@@ -1928,8 +1971,21 @@ static uint32_t g_inputPacketsSeen = 0;
 static uint32_t g_inputRequestsSeen = 0;
 static uint32_t g_inputRequestsAnswered = 0;
 
+static void TakeRemoteSuggestion()
+{
+    InputSuggestionPacket packet;
+    if (!Netplay_TakeInputSuggestion(&packet) ||
+        packet.battle_generation != FrameStepper_GetBattleGeneration() ||
+        packet.target_frame < 0 || packet.target_frame > g_netFrameCount + 2 * MAX_HISTORY)
+        return;
+    g_remoteSuggestion = {true, packet.target_frame, packet.input};
+    g_suggestionsToCheck[g_suggestionsToCheckNext++ % 8] = {packet.target_frame, packet.input};
+    ++g_gameNetStats.suggestions;
+}
+
 static void DrainAndProcessPackets()
 {
+    TakeRemoteSuggestion();
     InputPacket inPkt;
     int64_t arrivalQpc = 0;
     while (Netplay_GetInboundPacket(inPkt, &arrivalQpc))
@@ -1964,6 +2020,17 @@ static void DrainAndProcessPackets()
                     g_receivedInput[idx] = inPkt.inputs[i];
                     g_confirmedFrame[idx] = targetFrame;
                     Rollback_UpdateRemoteInput(targetFrame, inPkt.inputs[i]);
+                    // The newest suggestion for this frame, against what came.
+                    for (uint32_t back = 1; back <= 8; ++back) {
+                        auto& suggestion = g_suggestionsToCheck[(g_suggestionsToCheckNext - back) % 8];
+                        if (suggestion.target != targetFrame) continue;
+                        ++g_gameNetStats.suggestionsChecked;
+                        if (suggestion.input == inPkt.inputs[i])
+                            ++g_gameNetStats.suggestionsRight;
+                        for (auto& other : g_suggestionsToCheck)
+                            if (other.target == targetFrame) other.target = -1;
+                        break;
+                    }
                 }
 
                 // Track the newest remote frame for prediction.
@@ -2282,6 +2349,22 @@ extern "C" void Controller_OnFrameStart()
                         //HookLog("RollbackNet: conflict at frame %d  used=0x%08X recv=0x%08X diff=0x%08X re-sim [%d, %d)\n",
                         //        f, used, recv, used ^ recv,
                         //        f, g_netFrameCount);
+                        break;
+                    }
+                }
+                else if (g_remoteSuggestion.valid && f >= g_remoteSuggestion.target &&
+                         f >= Controller_FirstRollbackFrame())
+                {
+                    // A suggestion came for a frame already played on the old
+                    // guess: it is played again on the new one now, a frame
+                    // or so before the real input would have forced it. Only
+                    // ever towards a suggestion: a frame played on one that
+                    // has since been replaced waits for its real input.
+                    bool suggested = false;
+                    const uint32_t predicted = PredictRemoteInput(f, nullptr, &suggested);
+                    if (suggested && predicted != g_usedRemoteInput[(uint32_t)f % RING_SIZE])
+                    {
+                        earliestConflict = f;
                         break;
                     }
                 }
@@ -2825,6 +2908,68 @@ static void CheckCapturePublication()
     }
 }
 
+// Input suggestions (input_suggest.h): what the controller poller needs to
+// tell the opponent of a change before the next pad read. Once a frame, from
+// the same pad read the frame's input is sent at, and under the same
+// conditions; with no XInput pad in use it comes to nothing.
+static void PublishSuggestionFrame(int32_t frame, uint32_t team, uint32_t padInput,
+                                   uint8_t alternateMap, uint32_t padLogical,
+                                   uint32_t keyboardInput)
+{
+    static int32_t publishedFrame = -1;
+    static uint32_t publishedGeneration = 0;
+    const uint32_t generation = FrameStepper_GetBattleGeneration();
+    if (g_capturePublishedFrame != frame || g_rollbackFrames <= 0 ||
+        (publishedFrame == frame && publishedGeneration == generation))
+        return;
+
+    // What each pad bit maps to alone. The bindings do not change during a
+    // game, so the table is asked of the game once per game and again only
+    // if it stops giving what the game gave for this frame's pad state.
+    static uint32_t remap[InputSuggestLogic::RemapBits];
+    static uint32_t remapGeneration = 0, remapTeam = ~0u;
+    static uint8_t remapAlternate = 0;
+    if (remapGeneration != generation || remapTeam != team || remapAlternate != alternateMap ||
+        InputSuggestLogic::Remap(padInput, remap) != padLogical) {
+        for (int bit = 0; bit < InputSuggestLogic::RemapBits; ++bit)
+            remap[bit] = RemapLocalPad(team, 1u << bit, alternateMap);
+        remapGeneration = generation;
+        remapTeam = team;
+        remapAlternate = alternateMap;
+    }
+    publishedFrame = frame;
+    publishedGeneration = generation;
+
+    InputSuggestFrame suggest{};
+    using GetInstanceFn = uint64_t(__fastcall*)();
+    suggest.pad = ((GetInstanceFn)_addr(ADDR_PAD_GET_INSTANCE))();
+    suggest.generation = generation;
+    // The next read is frame + 1's, and plays after the input delay.
+    suggest.targetFrame = frame + 1 + g_delayFrames;
+    suggest.padInput = padInput;
+    suggest.logicalInput = padLogical | keyboardInput;
+    suggest.keyboardInput = keyboardInput;
+    memcpy(suggest.remap, remap, sizeof(remap));
+    // The keyboard's bindings, as sGameConfig (0x140251F10) reads them: a
+    // code per action from the table in use, its key from the code, and the
+    // action's bits from one of two fixed tables.
+    const uint64_t config = ((GetInstanceFn)_addr(0x140001AB0))(); // sGameConfig::getInstance
+    if (config) {
+        const uint32_t* custom = *(const uint32_t* const*)(config + 0x330);
+        const uint32_t* codes = custom ? custom
+            : (const uint32_t*)(config + (alternateMap ? 0x20C : 0x1BC));
+        const uint32_t* keyOfCode = (const uint32_t*)_addr(0x140CA6AC0);
+        const uint32_t* inputs = (const uint32_t*)_addr(alternateMap ? 0x140C9E490 : 0x140C9E440);
+        for (int action = 0; action < InputSuggestLogic::KeyActionCount; ++action) {
+            const uint32_t code = codes[action];
+            // Codes from 0x60 on are mouse buttons: not followed.
+            const uint32_t key = code > 0 && code < 0x60 ? keyOfCode[code] : 0;
+            suggest.keys[action] = {static_cast<uint8_t>(key < 256 ? key : 0), inputs[action]};
+        }
+    }
+    InputSuggest_PublishFrame(suggest);
+}
+
 extern "C" void Controller_PublishInputBeforeRender()
 {
     if (!g_preRenderInputReady || g_isResimulating || !Netplay_IsActive() ||
@@ -3008,6 +3153,7 @@ static void __fastcall hkpadPollAllSlots(uint64_t sPad)
 {
     LagDiagnosticScope diagnostic(LagMetric::PadPoll);
     RollbackHookProfileScope profile(RollbackHookProfileId::PadPollAll);
+    InputSuggest_BeginPadRead();
     opadPollAllSlots(sPad);
     NotePadRead();
     // The netplay Esc menu reads this frame's decoded pad (Start toggles it)
@@ -3041,6 +3187,7 @@ static void __fastcall hkxinputToGameMask(uint64_t sPad, uint64_t slotBase, cons
     // Presses and releases that came and went since the last read are kept.
     XInputState latched = *pState;
     InputLatch_XInput(slotBase, &latched);
+    InputSuggest_NoteXInputRead(slotBase, &latched);
     oxinputToGameMask(sPad, slotBase, &latched);
 }
 

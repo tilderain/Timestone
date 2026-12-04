@@ -31,6 +31,7 @@ enum PacketType : uint32_t {
     PACKET_INPUT_REQUEST = 20, // InputRequestPacket
     PACKET_SET_FORMAT = 21, // SetFormatPacket
     PACKET_CHARSEL = 22, // CharSelPacket
+    PACKET_INPUT_SUGGESTION = 23, // InputSuggestionPacket
 };
 
 #pragma pack(push, 1)
@@ -66,6 +67,17 @@ struct InputRequestPacket {
     uint32_t type;               // PACKET_INPUT_REQUEST
     uint32_t battle_generation;
     int32_t  first_frame;
+};
+
+// "My input for target_frame will probably be this" (input_suggest.h): sent
+// when the controller changes, ahead of the input packet that settles it. A
+// prediction for the receiver, never an input.
+struct InputSuggestionPacket {
+    uint32_t type;               // PACKET_INPUT_SUGGESTION
+    uint32_t battle_generation;
+    int32_t  target_frame;
+    uint32_t input;              // the whole logical input, as in InputPacket::inputs
+    uint32_t sequence;           // rises with every suggestion sent
 };
 
 struct DelayPacket {
@@ -352,6 +364,10 @@ bool Netplay_GetInboundPacket(InputPacket& outPkt, int64_t* arrivalQpc = nullptr
 void Netplay_SendInputRequest(uint32_t generation, int32_t firstFrame);
 bool Netplay_TakeInputRequest(uint32_t* generation, int32_t* firstFrame);
 void Netplay_SendRepairPacket(const InputPacket& pkt);
+// Input suggestions. Send replaces the one waiting to leave, if any, and may
+// be called from any thread. Take returns the newest one received, once.
+void Netplay_SendInputSuggestion(uint32_t generation, int32_t targetFrame, uint32_t input);
+bool Netplay_TakeInputSuggestion(InputSuggestionPacket* packet);
 // The game thread's frame clock: `frame` began at `startQpc`. Outgoing input
 // packets are stamped from it. A negative frame stops the stamping.
 void Netplay_SetFrameClock(int32_t frame, int64_t startQpc);

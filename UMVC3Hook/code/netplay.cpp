@@ -42,6 +42,13 @@ static InputRequestPacket       g_outboundInputRequest = {};
 static bool                     g_outboundInputRequestNew = false;
 static InputRequestPacket       g_inboundInputRequest = {};
 static bool                     g_inboundInputRequestNew = false;
+// Input suggestions, under g_outboundCS like the two above.
+static InputSuggestionPacket    g_outboundSuggestion = {};
+static bool                     g_outboundSuggestionNew = false;
+static uint32_t                 g_suggestionSequence = 0;
+static InputSuggestionPacket    g_inboundSuggestion = {};
+static bool                     g_inboundSuggestionNew = false;
+static bool                     g_inboundSuggestionSeen = false;
 // Frame clock for stamping outgoing input packets (under g_outboundCS).
 static int32_t                  g_frameClockFrame = -1;
 static int64_t                  g_frameClockStart = 0;
@@ -269,11 +276,17 @@ static DWORD WINAPI Netplay_ServiceThread(LPVOID)
         // Resend the exact latest history independently of simulation progress.
         bool hasNewOutbound = false;
         InputPacket outPkt = {};
-        bool hasRepair = false, hasInputRequest = false;
+        bool hasRepair = false, hasInputRequest = false, hasSuggestion = false;
         InputPacket repairPkt = {};
         InputRequestPacket inputRequestPkt = {};
+        InputSuggestionPacket suggestionPkt = {};
         {
             ScopedCS lock(g_outboundCS);
+            if (g_outboundSuggestionNew) {
+                suggestionPkt = g_outboundSuggestion;
+                hasSuggestion = true;
+                g_outboundSuggestionNew = false;
+            }
             if (g_repairNew) {
                 repairPkt = g_repairPacket;
                 hasRepair = true;
@@ -311,6 +324,14 @@ static DWORD WINAPI Netplay_ServiceThread(LPVOID)
 
         // Update RTT history for average calculation
         Netplay_UpdateRTTHistory(now);
+
+        // A suggestion is only worth anything early: it goes first.
+        if (hasSuggestion && g_peer) {
+            ENetPacket* packet = enet_packet_create(
+                &suggestionPkt, sizeof(InputSuggestionPacket), ENET_PACKET_FLAG_UNSEQUENCED);
+            if (enet_peer_send(g_peer, 0, packet) != 0) enet_packet_destroy(packet);
+            enet_host_flush(g_host);
+        }
 
         // Input repair: older input first, so the newest packet lands on it.
         if (hasRepair && g_peer) {
@@ -775,6 +796,23 @@ static DWORD WINAPI Netplay_ServiceThread(LPVOID)
                                 }
                                 break;
 
+                            case PACKET_INPUT_SUGGESTION:
+                                if (event.packet->dataLength >= sizeof(InputSuggestionPacket))
+                                {
+                                    const InputSuggestionPacket* suggestion =
+                                        (const InputSuggestionPacket*)event.packet->data;
+                                    ScopedCS lock(g_outboundCS);
+                                    // Unsequenced packets can overtake one another.
+                                    if (!g_inboundSuggestionSeen ||
+                                        (int32_t)(suggestion->sequence -
+                                                  g_inboundSuggestion.sequence) > 0) {
+                                        g_inboundSuggestion = *suggestion;
+                                        g_inboundSuggestionNew = true;
+                                        g_inboundSuggestionSeen = true;
+                                    }
+                                }
+                                break;
+
                             case PACKET_INPUT_REQUEST:
                                 if (event.packet->dataLength >= sizeof(InputRequestPacket))
                                 {
@@ -1026,6 +1064,9 @@ void Netplay_Init(ENetHost* host, ENetPeer* peer)
         g_repairNew = false;
         g_outboundInputRequestNew = false;
         g_inboundInputRequestNew = false;
+        g_outboundSuggestionNew = false;
+        g_inboundSuggestionNew = false;
+        g_inboundSuggestionSeen = false;
     }
 
     g_recvCount = 0;
@@ -1111,6 +1152,9 @@ void Netplay_InitSpectator()
         g_repairNew = false;
         g_outboundInputRequestNew = false;
         g_inboundInputRequestNew = false;
+        g_outboundSuggestionNew = false;
+        g_inboundSuggestionNew = false;
+        g_inboundSuggestionSeen = false;
     }
     g_peerDisconnected = false;
     g_playerDisconnectRequested = false;
@@ -1175,6 +1219,32 @@ bool Netplay_TakeInputRequest(uint32_t* generation, int32_t* firstFrame)
     g_inboundInputRequestNew = false;
     *generation = g_inboundInputRequest.battle_generation;
     *firstFrame = g_inboundInputRequest.first_frame;
+    return true;
+}
+
+void Netplay_SendInputSuggestion(uint32_t generation, int32_t targetFrame, uint32_t input)
+{
+    // Called from the controller poller, which runs whether or not a session does.
+    if (!g_csInitialized || !g_running.load(std::memory_order_relaxed) || g_spectatorSession)
+        return;
+    {
+        ScopedCS lock(g_outboundCS);
+        g_outboundSuggestion.type = PACKET_INPUT_SUGGESTION;
+        g_outboundSuggestion.battle_generation = generation;
+        g_outboundSuggestion.target_frame = targetFrame;
+        g_outboundSuggestion.input = input;
+        g_outboundSuggestion.sequence = ++g_suggestionSequence;
+        g_outboundSuggestionNew = true;
+    }
+    if (g_outboundWake) SetEvent(g_outboundWake);
+}
+
+bool Netplay_TakeInputSuggestion(InputSuggestionPacket* packet)
+{
+    ScopedCS lock(g_outboundCS);
+    if (!g_inboundSuggestionNew) return false;
+    g_inboundSuggestionNew = false;
+    *packet = g_inboundSuggestion;
     return true;
 }
 
@@ -1596,6 +1666,9 @@ void Netplay_ClearInputQueues()
         g_repairNew = false;
         g_outboundInputRequestNew = false;
         g_inboundInputRequestNew = false;
+        g_outboundSuggestionNew = false;
+        g_inboundSuggestionNew = false;
+        g_inboundSuggestionSeen = false;
         std::memset(&g_outboundPacket, 0, sizeof(g_outboundPacket));
     }
     {

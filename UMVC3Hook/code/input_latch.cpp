@@ -1,6 +1,7 @@
 #include "../pch.h"
 #include "input_latch.h"
 #include "input_latch_logic.h"
+#include "input_suggest.h"
 #include "controller.h"
 #include "gameplay_hooks.h"
 #include "lag_diagnostics.h"
@@ -49,8 +50,11 @@ std::atomic<uint64_t> windows[XUSER_MAX_COUNT];
 std::atomic<ULONGLONG> lastUse[XUSER_MAX_COUNT];
 std::atomic<uint32_t> recovered{0};
 
-// Driver calls and window merges only: never game memory or hook trampolines,
-// so it can outlive a Normal Launch disable or process detach safely.
+// Driver calls, window merges and the input suggestion built from them
+// (input_suggest.cpp, which keeps to its own state, the netplay mailbox and
+// DirectInput devices it holds a reference to): never game memory or hook
+// trampolines, so it can outlive a Normal Launch disable or process detach
+// safely.
 DWORD WINAPI Poller(void*)
 {
     HMODULE xinput = LoadLibraryW(L"XINPUT1_3.dll");
@@ -75,6 +79,11 @@ DWORD WINAPI Poller(void*)
     while (status.load(std::memory_order_relaxed) == Status::Ready) {
         const ULONGLONG now = GetTickCount64();
         bool active = false;
+        // What this pass saw, for the input suggestion.
+        const uint32_t suggestEpoch = InputSuggest_Epoch();
+        InputSuggestLogic::Pad sampledPads[XUSER_MAX_COUNT] = {};
+        bool sampled[XUSER_MAX_COUNT] = {};
+        uint64_t sampledWindows[XUSER_MAX_COUNT] = {};
         for (DWORD user = 0; user < XUSER_MAX_COUNT; ++user) {
             if (now - lastUse[user].load(std::memory_order_relaxed) >= IdleMs)
                 continue;
@@ -84,11 +93,22 @@ DWORD WINAPI Poller(void*)
                 continue;
             const auto& pad = state.Gamepad;
             uint64_t window = windows[user].load(std::memory_order_relaxed);
-            while (!windows[user].compare_exchange_weak(window,
-                       Merge(window, pad.wButtons, pad.bLeftTrigger, pad.bRightTrigger),
-                       std::memory_order_relaxed)) {
-            }
+            uint64_t merged;
+            do {
+                merged = Merge(window, pad.wButtons, pad.bLeftTrigger, pad.bRightTrigger);
+            } while (!windows[user].compare_exchange_weak(window, merged,
+                                                          std::memory_order_relaxed));
+            sampledPads[user] = {pad.wButtons, pad.bLeftTrigger, pad.bRightTrigger,
+                                 pad.sThumbLX, pad.sThumbLY, pad.sThumbRX, pad.sThumbRY};
+            sampled[user] = true;
+            sampledWindows[user] = merged;
         }
+        // DirectInput pads and the keyboard are looked at by the suggestion
+        // itself; they keep the poller going with no XInput pad in use.
+        if (InputSuggest_WantsPoller())
+            active = true;
+        if (active)
+            InputSuggest_Poll(suggestEpoch, sampledPads, sampled, sampledWindows);
         if (!active) {
             // Woken by the game thread when it reads a pad again.
             WaitForSingleObject(wakeEvent, INFINITE);
@@ -179,17 +199,83 @@ bool Drain(IDirectInputDevice8A* device, IDirectInputDevice8A*& refused, const c
     return false; // Still more: something is flooding the buffer.
 }
 
+// What decides how a slot's buttons and hat become its mask: the device type,
+// the thresholds and the per-device map sPad::cnvWinPad reads (slot offsets).
+constexpr uintptr_t SlotSetup = 0x14, SlotSetupSize = 0x10, SlotMap = 0x2B0, SlotMapSize = 0x30;
+constexpr uintptr_t SlotSize = 0x2E0, SlotMask = 0x164, SlotDiHat = 0x1C0;
+
 struct DSlot {
     IDirectInputDevice8A* device;
     IDirectInputDevice8A* refused;
     bool valid;
     uint32_t shown, end;
     ULONGLONG tick;
+    // For input suggestions: what each button and hat position gives alone.
+    bool decodeValid;
+    uint8_t decodeKey[SlotSetupSize + SlotMapSize];
+    InputSuggestLogic::DiDecode decode;
 };
 DSlot dslots[4];
 
 using CnvWinPadFn = void(__fastcall*)(uintptr_t, uintptr_t);
 CnvWinPadFn originalCnvWinPad = nullptr;
+
+// The mask the game's own decode gives a copy of `slot` holding only `button`
+// (none if negative) and the hat at `hat`; the axes are the slot's.
+uint32_t DecodeAlone(uintptr_t pad, uintptr_t slot, int button, uint32_t hat)
+{
+    alignas(16) uint8_t copy[SlotSize];
+    std::memcpy(copy, reinterpret_cast<const void*>(slot), SlotSize);
+    std::memset(copy + SlotDiButtons, 0, DiButtons);
+    if (button >= 0) copy[SlotDiButtons + button] = 0x80;
+    std::memcpy(copy + SlotDiHat, &hat, sizeof(hat));
+    originalCnvWinPad(pad, reinterpret_cast<uintptr_t>(copy));
+    uint32_t mask;
+    std::memcpy(&mask, copy + SlotMask, sizeof(mask));
+    return mask;
+}
+
+// For the input suggestion (input_suggest.h): this read, and how the poller
+// can turn buttons and a hat position into the slot's mask without the game.
+// The tables are collected again when the slot's setup changes, or when a
+// prediction made with them did not match the game (the axes they were
+// collected under are part of them).
+void NoteDirectInputRead(uintptr_t pad, uintptr_t slot, DSlot& state)
+{
+    using namespace InputSuggestLogic;
+    // At most once a second: a device the tables cannot describe would
+    // otherwise have them collected every frame.
+    static bool missed = false;
+    static ULONGLONG lastMissRebuild = 0;
+    if (InputSuggest_TakeModelMiss() && GetTickCount64() - lastMissRebuild >= 1000) {
+        missed = true;
+        lastMissRebuild = GetTickCount64();
+    }
+    uint8_t key[sizeof(state.decodeKey)];
+    std::memcpy(key, reinterpret_cast<const void*>(slot + SlotSetup), SlotSetupSize);
+    std::memcpy(key + SlotSetupSize, reinterpret_cast<const void*>(slot + SlotMap), SlotMapSize);
+    if (missed || !state.decodeValid || std::memcmp(key, state.decodeKey, sizeof(key))) {
+        if (missed) {
+            for (DSlot& other : dslots) other.decodeValid = false;
+            missed = false;
+        }
+        for (int i = 0; i < DiButtonCount; ++i)
+            state.decode.button[i] = DecodeAlone(pad, slot, i, HatValue(0));
+        for (int i = 0; i < DiHatStates; ++i)
+            state.decode.hat[i] = DecodeAlone(pad, slot, -1, HatValue(i));
+        std::memcpy(state.decodeKey, key, sizeof(key));
+        state.decodeValid = true;
+    }
+    state.decode.base = DecodeAlone(pad, slot, -1, HatValue(0));
+    InputSuggestDiRead read{};
+    read.slotBase = slot;
+    read.device = state.device;
+    read.shown = state.shown;
+    read.end = state.end;
+    std::memcpy(&read.hat, reinterpret_cast<const void*>(slot + SlotDiHat), sizeof(read.hat));
+    read.decode = state.decode;
+    InputSuggest_NoteDirectInputRead(read);
+}
 
 void __fastcall CnvWinPad(uintptr_t pad, uintptr_t slot)
 {
@@ -231,6 +317,8 @@ void __fastcall CnvWinPad(uintptr_t pad, uintptr_t slot)
         state.tick = now;
     }
     originalCnvWinPad(pad, slot);
+    if (index < 4 && device && InputSuggest_Collecting())
+        NoteDirectInputRead(pad, slot, dslots[index]);
 }
 
 struct KState {
@@ -285,6 +373,15 @@ void LatchKeyboard(uintptr_t self, uint32_t* held)
     keyboard.valid = true;
     keyboard.end = end;
     keyboard.tick = now;
+    if (InputSuggest_Collecting()) {
+        // For the input suggestion: the keys as the game is shown them.
+        static InputSuggestKeyboardRead read;
+        read.device = device;
+        std::memcpy(read.shown.w, held, sizeof(read.shown.w));
+        read.end = end;
+        std::memcpy(read.keyOfOffset, vkTable, sizeof(read.keyOfOffset));
+        InputSuggest_NoteKeyboardRead(read);
+    }
 }
 
 void __fastcall KeyboardUpdateState(uintptr_t self, uint32_t* held)
@@ -363,6 +460,12 @@ void InputLatch_Init()
         return;
     }
     CloseHandle(thread);
+}
+
+void InputLatch_WakePoller()
+{
+    if (wakeEvent)
+        SetEvent(wakeEvent);
 }
 
 void InputLatch_Stop()

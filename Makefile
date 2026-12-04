@@ -84,6 +84,7 @@ CPP_SRC   := \
 	$(SRCDIR)/code/keyboard_input.cpp \
 	$(SRCDIR)/code/xinput_discovery.cpp \
 	$(SRCDIR)/code/input_latch.cpp \
+	$(SRCDIR)/code/input_suggest.cpp \
 	$(SRCDIR)/code/mouse_disable.cpp \
 	$(SRCDIR)/code/lag_diagnostics.cpp \
 	$(SRCDIR)/code/rollback_unit.cpp \
