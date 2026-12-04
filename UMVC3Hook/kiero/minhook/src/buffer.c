@@ -29,8 +29,11 @@
 #include <windows.h>
 #include "buffer.h"
 
-// Size of each memory block. (= page size of VirtualAlloc)
-#define MEMORY_BLOCK_SIZE 0x1000
+// Size of each memory block. Timestone: a whole 64 KB allocation unit instead
+// of one page, about a thousand hooks' worth. The first block near the exe is
+// made at startup, and has to cover every later hook there: a wrapper d3d9.dll
+// can take all the remaining address space near the exe once it starts up.
+#define MEMORY_BLOCK_SIZE 0x10000
 
 // Max range for seeking a memory block. (= 1024MB)
 #define MAX_MEMORY_RANGE 0x40000000

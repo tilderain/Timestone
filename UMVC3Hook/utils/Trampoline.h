@@ -66,6 +66,8 @@ private:
 		GetSystemInfo( &systemInfo );
 
 		void* space = FindAndAllocateMem(addr, systemInfo.dwAllocationGranularity);
+		// Nothing within reach of 'addr' on either side: the caller reports it.
+		if ( space == nullptr ) return nullptr;
 		void* usableSpace = reinterpret_cast<char*>(space) + sizeof(Trampoline);
 		return new( space ) Trampoline( usableSpace, systemInfo.dwAllocationGranularity - sizeof(Trampoline) );
 	}
@@ -117,8 +119,17 @@ private:
 
 	static LPVOID FindAndAllocateMem( const uintptr_t addr, DWORD size )
 	{
+		// Above 'addr' first, the usual place. Another module can hold a large
+		// reservation directly after the exe, leaving nothing within reach
+		// there, so the space below 'addr' is searched as well.
+		LPVOID mem = FindAndAllocateMemAbove( addr, size );
+		if ( mem == nullptr ) mem = FindAndAllocateMemBelow( addr, size );
+		return mem;
+	}
+
+	static LPVOID FindAndAllocateMemAbove( const uintptr_t addr, DWORD size )
+	{
 		uintptr_t curAddr = addr;
-		// Find the first unallocated page after 'addr' and try to allocate a page for trampolines there
 		while ( true )
 		{
 			MEMORY_BASIC_INFORMATION MemoryInf;
@@ -138,6 +149,35 @@ private:
 				}
 			}
 			curAddr += MemoryInf.RegionSize;
+		}
+		return nullptr;
+	}
+
+	static LPVOID FindAndAllocateMemBelow( const uintptr_t addr, DWORD size )
+	{
+		uintptr_t curAddr = addr;
+		while ( curAddr > size )
+		{
+			MEMORY_BASIC_INFORMATION MemoryInf;
+			if ( VirtualQuery( (LPCVOID)(curAddr - 1), &MemoryInf, sizeof(MemoryInf) ) == 0 ) break;
+			const uintptr_t regionBase = uintptr_t(MemoryInf.BaseAddress);
+			if ( MemoryInf.State == MEM_FREE )
+			{
+				// The highest granularity-aligned block that ends inside this free region
+				const uintptr_t alignedAddr = (curAddr - size) & ~uintptr_t(size - 1);
+				if ( alignedAddr >= regionBase && alignedAddr + size <= curAddr )
+				{
+					if ( !IsAddressFeasible( alignedAddr, addr ) ) break;
+
+					LPVOID mem = VirtualAlloc( (LPVOID)alignedAddr, size, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE );
+					if ( mem != nullptr )
+					{
+						return mem;
+					}
+				}
+			}
+			if ( regionBase >= curAddr ) break;
+			curAddr = regionBase;
 		}
 		return nullptr;
 	}

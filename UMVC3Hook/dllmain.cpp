@@ -48,6 +48,7 @@
 #include <vector>
 #include "kiero/minhook/include/MinHook.h"
 #include <enet/enet.h>
+#include <psapi.h>
 //#include "code/generated.h"
 
 // Hook logging stays in memory during gameplay and is persisted only at
@@ -474,6 +475,32 @@ static void WarnAboutOtherInstalledAsiModules()
 	}
 	MessageBoxA(nullptr, message.c_str(), "why",
 		MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
+}
+
+// A d3d9.dll beside the game (BK4RB, DXVK, dgVoodoo, ReShade) is loaded in place of
+// the system one. One has been seen to take the address space the hooks need.
+static void WarnAboutLocalD3D9()
+{
+	HMODULE d3d9 = GetModuleHandleA("d3d9.dll");
+	char d3d9Path[MAX_PATH] = {}, gamePath[MAX_PATH] = {};
+	const DWORD d3d9Length = d3d9 ? GetModuleFileNameA(d3d9, d3d9Path, sizeof(d3d9Path)) : 0;
+	const DWORD gameLength = GetModuleFileNameA(nullptr, gamePath, sizeof(gamePath));
+	if (!d3d9Length || d3d9Length >= sizeof(d3d9Path) || !gameLength || gameLength >= sizeof(gamePath))
+		return;
+	char* d3d9Name = strrchr(d3d9Path, '\\');
+	char* gameName = strrchr(gamePath, '\\');
+	if (!d3d9Name || !gameName)
+		return;
+	*d3d9Name = *gameName = '\0';
+	if (_stricmp(d3d9Path, gamePath) != 0)
+		return;
+	HookLog("UMVC3Hook: d3d9.dll is loaded from the game folder, not from Windows\n");
+	MessageBoxA(nullptr,
+		"There is a d3d9.dll in the game folder (BK4RB, DXVK, dgVoodoo, ReShade or similar),\r\n"
+		"and the game is using it instead of the Windows one.\r\n\r\n"
+		"Your game might crash with this on.\r\n"
+		"If it does, remove or rename d3d9.dll in the game folder.",
+		"Timestone", MB_OK | MB_ICONWARNING | MB_SETFOREGROUND);
 }
 
 void HookLogWriteRecent(FILE* file)
@@ -1886,10 +1913,92 @@ void LaunchMenu_NotifyWindowShown()
 		SetEvent(g_launchWindowShownEvent);
 }
 
+// What holds the address space around the exe, written when the trampoline
+// page could not go where it normally does. One line per allocation of 16 MB
+// or more and per free gap, so a log names whatever took the space.
+static void LogAddressSpaceAroundExe()
+{
+	const uintptr_t exe = (uintptr_t)GetModuleHandle(nullptr);
+	const uintptr_t stop = exe + 0x4200000000ull;
+	uintptr_t cursor = 0x10000;
+	unsigned lines = 0, smallCount = 0;
+	unsigned long long smallBytes = 0;
+	MEMORY_BASIC_INFORMATION info;
+	while (cursor < stop && VirtualQuery((void*)cursor, &info, sizeof(info))) {
+		const uintptr_t base = (uintptr_t)info.BaseAddress;
+		uintptr_t end = base + info.RegionSize;
+		unsigned long long committed = info.State == MEM_COMMIT ? info.RegionSize : 0;
+		if (info.State != MEM_FREE) {
+			// One allocation can be several regions; add them up.
+			MEMORY_BASIC_INFORMATION next;
+			while (VirtualQuery((void*)end, &next, sizeof(next)) && next.State != MEM_FREE
+				&& next.AllocationBase == info.AllocationBase) {
+				if (next.State == MEM_COMMIT)
+					committed += next.RegionSize;
+				end = (uintptr_t)next.BaseAddress + next.RegionSize;
+			}
+		}
+		const unsigned long long size = end - base;
+		if (info.State == MEM_FREE) {
+			if (size >= 0x10000 && lines < 80) {
+				HookLog("AddressSpace: free  0x%012llX  %llu KB\n", (unsigned long long)base, size >> 10);
+				++lines;
+			}
+		} else if (size >= (16ull << 20) && lines < 80) {
+			char file[MAX_PATH] = "";
+			GetMappedFileNameA(GetCurrentProcess(), info.AllocationBase, file, sizeof(file));
+			HookLog("AddressSpace: used  0x%012llX  %llu MB (committed %llu KB) type=0x%lX protect=0x%lX %s\n",
+				(unsigned long long)base, size >> 20, committed >> 10, info.Type, info.AllocationProtect, file);
+			++lines;
+		} else {
+			++smallCount;
+			smallBytes += size;
+		}
+		if (end <= cursor)
+			break;
+		cursor = end;
+	}
+	HookLog("AddressSpace: plus %u allocations under 16 MB, %llu MB together; exe at 0x%llX\n",
+		smallCount, smallBytes >> 20, (unsigned long long)exe);
+
+	// Whether this process may create executable memory at all.
+	using GetPolicy = BOOL(WINAPI*)(HANDLE, int, PVOID, SIZE_T);
+	if (auto getPolicy = (GetPolicy)(void*)GetProcAddress(GetModuleHandleA("kernel32.dll"), "GetProcessMitigationPolicy")) {
+		DWORD dynamicCode = 0;
+		if (getPolicy(GetCurrentProcess(), 2 /* ProcessDynamicCodePolicy */, &dynamicCode, sizeof(dynamicCode)))
+			HookLog("AddressSpace: dynamic code policy flags=0x%lX\n", dynamicCode);
+	}
+	SetLastError(0);
+	void* anywhere = VirtualAlloc(nullptr, 0x10000, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+	HookLog("AddressSpace: an executable page at any address: %p (error %lu)\n", anywhere, GetLastError());
+	if (anywhere)
+		VirtualFree(anywhere, 0, MEM_RELEASE);
+}
+
+// The trampoline page has to be within 2 GB of the exe, and normally sits just
+// above it.
+static void CheckTrampolinePlacement(uintptr_t page)
+{
+	const uintptr_t exe = (uintptr_t)GetModuleHandle(nullptr);
+	if (page >= exe)
+		return;
+	if (page)
+		HookLog("Trampoline: no free space above the exe, page placed below at 0x%llX\n", (unsigned long long)page);
+	else
+		HookLog("Trampoline: no free space within 2 GB of the exe, above or below\n");
+	LogAddressSpaceAroundExe();
+	if (!page) {
+		// The start stops here, before the usual place for this warning.
+		WarnAboutLocalD3D9();
+		D3D9Reset_AbortStartup("No free memory within 2 GB of the game for the hooks; see Timestone.log");
+	}
+}
+
 static void InitializeGameplayHooks()
 {
 	BootTimer_Stamp("Gameplay/rollback hook setup start");
 	TheMenu->Initialize();
+	// The page made at the top of OnInitializeHook.
 	TheMenu->tramp = Trampoline::MakeTrampoline(GetModuleHandle(nullptr));
 	TheMenu->PostInit();
 	FrameStepper_Init();
@@ -2019,7 +2128,12 @@ void OnInitializeHook()
 			GetLastError());
 
 	HookLog("UMVC3Hook::OnInitializeHook() | Begin!\n");
+	// Taken before anything else runs. The page has to be within 2 GB of the
+	// exe, and a wrapper d3d9.dll has been seen to take all the address space
+	// there by the time the gameplay hooks are installed.
+	CheckTrampolinePlacement((uintptr_t)Trampoline::MakeTrampoline(GetModuleHandle(nullptr)));
 	WarnAboutOtherInstalledAsiModules();
+	WarnAboutLocalD3D9();
 
 	// Patch single-instance mutex check: JNZ -> JMP to allow multiple instances
 	Memory::VP::Patch<uint8_t>(_addr(0x14051E1CB), 0xEB);

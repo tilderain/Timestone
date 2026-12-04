@@ -22,6 +22,7 @@ extern "C" void Controller_NoteTickStart(int32_t frame);
 #include "rollback_sound.h"
 #include "steam_lobby.h"
 #include "gameplay_hooks.h"
+#include "../utils/Trampoline.h"
 #include "xinput_discovery.h"
 #include "mouse_disable.h"
 
@@ -575,15 +576,10 @@ static void InstallInputCallTiming()
     }
     // RIP-relative indirect calls need nearby pointer storage, not executable stubs.
     // Keep this page for the process lifetime so in-flight calls remain valid.
-    SYSTEM_INFO info;
-    GetSystemInfo(&info);
+    // They come from the trampoline page, which startup places within reach of the exe.
     const uintptr_t origin = _addr(sites[0].address);
-    const uintptr_t aligned = origin - origin % info.dwAllocationGranularity;
-    void** targets = nullptr;
-    for (uintptr_t distance = info.dwAllocationGranularity; distance < 0x70000000; distance += info.dwAllocationGranularity) {
-        targets = (void**)VirtualAlloc((void*)(aligned + distance), 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-        if (targets) break;
-    }
+    Trampoline* page = Trampoline::MakeTrampoline(GetModuleHandleW(nullptr));
+    void** targets = page ? page->Pointer<void*[std::size(sites)]>()[0] : nullptr;
     if (!targets) {
         HookLog("Input timing: could not allocate nearby call targets\n");
         return;
