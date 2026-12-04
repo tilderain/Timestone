@@ -66,31 +66,78 @@ struct Http {
     }
 };
 
+// Why a request got no usable answer.
+struct HttpFailure {
+    DWORD status = 0; // what the server answered, when it answered
+    DWORD error = 0;  // the Windows error, when it did not
+};
+
+// One line saying why, after `what` ("X could not be read from GitHub").
+// `api` is for GitHub's API, which answers 403 or 429 to a network that has
+// asked too often.
+std::string DescribeHttpFailure(const HttpFailure& failure, const char* what, bool api)
+{
+    char text[256];
+    if (failure.status && api && (failure.status == 403 || failure.status == 429))
+        snprintf(text, sizeof(text),
+                 "%s: GitHub is limiting requests from your network, try again within the hour "
+                 "(HTTP %lu).", what, failure.status);
+    else if (failure.status >= 500)
+        snprintf(text, sizeof(text), "%s: GitHub is having trouble, try again later (HTTP %lu).",
+                 what, failure.status);
+    else if (failure.status)
+        snprintf(text, sizeof(text),
+                 "%s: GitHub or a network filter refused the request (HTTP %lu).", what,
+                 failure.status);
+    else if (failure.error == ERROR_WINHTTP_SECURE_FAILURE ||
+             failure.error == ERROR_WINHTTP_SECURE_CHANNEL_ERROR ||
+             failure.error == ERROR_WINHTTP_CLIENT_AUTH_CERT_NEEDED)
+        snprintf(text, sizeof(text),
+                 "%s: no secure connection. Antivirus HTTPS scanning, a proxy or a wrong PC "
+                 "clock can cause that (Windows error %lu).", what, failure.error);
+    else if (failure.error == ERROR_WINHTTP_TIMEOUT)
+        snprintf(text, sizeof(text), "%s: GitHub did not answer in time (Windows error %lu).",
+                 what, failure.error);
+    else
+        snprintf(text, sizeof(text),
+                 "%s: GitHub could not be reached, check your connection and firewall "
+                 "(Windows error %lu).", what, failure.error);
+    return text;
+}
+
 // Opens a GET and waits for a 200 response. `total` receives Content-Length
 // (0 if absent).
 bool OpenGet(Http& http, const wchar_t* host, INTERNET_PORT port, const wchar_t* path, bool secure,
-             int receiveTimeoutMs, unsigned long long* total)
+             int receiveTimeoutMs, unsigned long long* total, HttpFailure& failure)
 {
     http.session = WinHttpOpen(kUserAgent, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
                                WINHTTP_NO_PROXY_BYPASS, 0);
-    if (!http.session) return false;
-    DWORD protocols = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2;
-    WinHttpSetOption(http.session, WINHTTP_OPTION_SECURE_PROTOCOLS, &protocols, sizeof(protocols));
-    WinHttpSetTimeouts(http.session, 8000, 8000, 8000, receiveTimeoutMs);
-    http.connection = WinHttpConnect(http.session, host, port, 0);
-    if (!http.connection) return false;
-    http.request = WinHttpOpenRequest(http.connection, L"GET", path, nullptr, WINHTTP_NO_REFERER,
-                                      WINHTTP_DEFAULT_ACCEPT_TYPES, secure ? WINHTTP_FLAG_SECURE : 0);
+    if (http.session) {
+        DWORD protocols = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2;
+        WinHttpSetOption(http.session, WINHTTP_OPTION_SECURE_PROTOCOLS, &protocols,
+                         sizeof(protocols));
+        WinHttpSetTimeouts(http.session, 8000, 8000, 8000, receiveTimeoutMs);
+        http.connection = WinHttpConnect(http.session, host, port, 0);
+    }
+    if (http.connection)
+        http.request = WinHttpOpenRequest(http.connection, L"GET", path, nullptr,
+                                          WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
+                                          secure ? WINHTTP_FLAG_SECURE : 0);
+    DWORD status = 0, size = sizeof(status);
     if (!http.request ||
         !WinHttpSendRequest(http.request, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA,
                             0, 0, 0) ||
-        !WinHttpReceiveResponse(http.request, nullptr))
+        !WinHttpReceiveResponse(http.request, nullptr) ||
+        !WinHttpQueryHeaders(http.request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                             WINHTTP_HEADER_NAME_BY_INDEX, &status, &size,
+                             WINHTTP_NO_HEADER_INDEX)) {
+        failure.error = GetLastError();
         return false;
-    DWORD status = 0, size = sizeof(status);
-    if (!WinHttpQueryHeaders(http.request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                             WINHTTP_HEADER_NAME_BY_INDEX, &status, &size, WINHTTP_NO_HEADER_INDEX) ||
-        status != 200)
+    }
+    if (status != 200) {
+        failure.status = status;
         return false;
+    }
     if (total) {
         wchar_t length[64] = {};
         DWORD lengthSize = sizeof(length);
@@ -103,22 +150,28 @@ bool OpenGet(Http& http, const wchar_t* host, INTERNET_PORT port, const wchar_t*
     return true;
 }
 
-bool FetchLatestRelease(std::string& json)
+bool FetchLatestRelease(std::string& json, HttpFailure& failure)
 {
     Http http;
-    if (!OpenGet(http, kReleaseHost, INTERNET_DEFAULT_HTTPS_PORT, kReleasePath, true, 8000, nullptr))
+    if (!OpenGet(http, kReleaseHost, INTERNET_DEFAULT_HTTPS_PORT, kReleasePath, true, 8000, nullptr,
+                 failure))
         return false;
     for (;;) {
         DWORD available = 0;
-        if (!WinHttpQueryDataAvailable(http.request, &available)) return false;
+        DWORD read = 0;
+        if (!WinHttpQueryDataAvailable(http.request, &available)) break;
         if (!available) return true;
         const size_t oldSize = json.size();
         json.resize(oldSize + available);
-        DWORD read = 0;
-        if (!WinHttpReadData(http.request, json.data() + oldSize, available, &read)) return false;
+        if (!WinHttpReadData(http.request, json.data() + oldSize, available, &read)) break;
         json.resize(oldSize + read);
-        if (json.size() > 4 * 1024 * 1024) return false; // not a release description
+        if (json.size() > 4 * 1024 * 1024) { // not a release description
+            failure.status = 200;
+            return false;
+        }
     }
+    failure.error = GetLastError();
+    return false;
 }
 
 // ---------------------------------------------------------------------------
@@ -193,24 +246,6 @@ bool IsNewerVersion(const char* latest, const char* current)
 // ---------------------------------------------------------------------------
 // Files
 // ---------------------------------------------------------------------------
-bool ReadWholeFile(const std::string& path, std::vector<unsigned char>& data)
-{
-    HANDLE file = CreateFileA(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
-                              FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (file == INVALID_HANDLE_VALUE) return false;
-    LARGE_INTEGER size = {};
-    bool ok = GetFileSizeEx(file, &size) && size.QuadPart <= 256 * 1024 * 1024;
-    if (ok) {
-        data.resize(static_cast<size_t>(size.QuadPart));
-        DWORD read = 0;
-        ok = data.empty() ||
-             (ReadFile(file, data.data(), static_cast<DWORD>(data.size()), &read, nullptr) &&
-              read == data.size());
-    }
-    CloseHandle(file);
-    return ok;
-}
-
 bool WriteWholeFile(const std::string& path, const unsigned char* data, size_t size)
 {
     HANDLE file = CreateFileA(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
@@ -229,27 +264,29 @@ bool IsPlausibleAsi(const std::vector<unsigned char>& data)
     return data.size() >= 64 * 1024 && data[0] == 'M' && data[1] == 'Z';
 }
 
-bool Sha256Matches(const std::vector<unsigned char>& data, const std::string& expected)
+// SHA-256 of `data` as 64 lowercase hex digits, or false with the status
+// Windows gave for the step that failed.
+bool Sha256Hex(const std::vector<unsigned char>& data, std::string& hex, NTSTATUS& status)
 {
-    if (expected.size() != 64) return false;
     BCRYPT_ALG_HANDLE algorithm = nullptr;
     BCRYPT_HASH_HANDLE hash = nullptr;
     unsigned char digest[32] = {};
-    bool ok = BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_SHA256_ALGORITHM, nullptr, 0) == 0 &&
-              BCryptCreateHash(algorithm, &hash, nullptr, 0, nullptr, 0, 0) == 0 &&
-              BCryptHashData(hash, const_cast<PUCHAR>(data.data()), static_cast<ULONG>(data.size()),
-                             0) == 0 &&
-              BCryptFinishHash(hash, digest, sizeof(digest), 0) == 0;
+    status = BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_SHA256_ALGORITHM, nullptr, 0);
+    if (status == 0) status = BCryptCreateHash(algorithm, &hash, nullptr, 0, nullptr, 0, 0);
+    if (status == 0)
+        status = BCryptHashData(hash, const_cast<PUCHAR>(data.data()),
+                                static_cast<ULONG>(data.size()), 0);
+    if (status == 0) status = BCryptFinishHash(hash, digest, sizeof(digest), 0);
     if (hash) BCryptDestroyHash(hash);
     if (algorithm) BCryptCloseAlgorithmProvider(algorithm, 0);
-    if (!ok) return false;
+    if (status != 0) return false;
     static const char kHex[] = "0123456789abcdef";
-    char actual[65] = {};
+    hex.assign(64, '0');
     for (int i = 0; i < 32; ++i) {
-        actual[i * 2] = kHex[digest[i] >> 4];
-        actual[i * 2 + 1] = kHex[digest[i] & 0x0f];
+        hex[i * 2] = kHex[digest[i] >> 4];
+        hex[i * 2 + 1] = kHex[digest[i] & 0x0f];
     }
-    return _stricmp(actual, expected.c_str()) == 0;
+    return true;
 }
 
 bool IsZip(const std::vector<unsigned char>& data)
@@ -453,8 +490,13 @@ DWORD WINAPI CheckThread(void*)
 {
     std::string json, tag, url, sha256;
     UpdateCheck result = UpdateCheck::Failed;
-    if (!FetchLatestRelease(json) || !ExtractJsonString(json, "tag_name", 0, tag)) {
-        HookLog("Updater: could not read the latest release from GitHub\n");
+    HttpFailure failure;
+    if (!FetchLatestRelease(json, failure)) {
+        HookLog("Updater: %s\n",
+                DescribeHttpFailure(failure, "the latest release could not be read from GitHub",
+                                    true).c_str());
+    } else if (!ExtractJsonString(json, "tag_name", 0, tag)) {
+        HookLog("Updater: GitHub answered the release check, but not with a release\n");
     } else if (!ParseReleaseAsset(json, "Timestone.zip", url, sha256) &&
                !ParseReleaseAsset(json, "Timestone.asi", url, sha256)) {
         HookLog("Updater: release %s has no usable Timestone asset\n", tag.c_str());
@@ -475,62 +517,89 @@ DWORD WINAPI CheckThread(void*)
     return 0;
 }
 
-// Downloads `url` to `path`, reporting progress. False on failure or cancel.
-bool Download(const std::string& url, const std::string& path)
+// Downloads `url` into memory, reporting progress. False on failure, with
+// `error` saying why, or on cancel. It is not written to disk before it has
+// been checked: a scanner that takes a just-written file away would make the
+// check fail for a download that arrived whole.
+bool Download(const std::string& url, std::vector<unsigned char>& data, std::string& error)
 {
+    const size_t kLimit = 256u * 1024 * 1024;
+    const char* const kFailed = "The update could not be downloaded from GitHub";
+    char text[256];
+    data.clear();
     const std::wstring wideUrl = Widen(url);
     URL_COMPONENTS parts = {};
     parts.dwStructSize = sizeof(parts);
     parts.dwHostNameLength = static_cast<DWORD>(-1);
     parts.dwUrlPathLength = static_cast<DWORD>(-1);
     parts.dwExtraInfoLength = static_cast<DWORD>(-1);
-    if (!WinHttpCrackUrl(wideUrl.c_str(), static_cast<DWORD>(wideUrl.size()), 0, &parts))
+    if (!WinHttpCrackUrl(wideUrl.c_str(), static_cast<DWORD>(wideUrl.size()), 0, &parts)) {
+        error = std::string(kFailed) + ": GitHub gave an address for it that Windows cannot read.";
         return false;
+    }
     const std::wstring host(parts.lpszHostName, parts.dwHostNameLength);
     std::wstring requestPath(parts.lpszUrlPath, parts.dwUrlPathLength);
     if (parts.dwExtraInfoLength) requestPath.append(parts.lpszExtraInfo, parts.dwExtraInfoLength);
 
     Http http;
+    HttpFailure failure;
     unsigned long long total = 0;
     if (!OpenGet(http, host.c_str(), parts.nPort, requestPath.c_str(),
-                 parts.nScheme == INTERNET_SCHEME_HTTPS, 30000, &total))
+                 parts.nScheme == INTERNET_SCHEME_HTTPS, 30000, &total, failure)) {
+        error = DescribeHttpFailure(failure, kFailed, false);
         return false;
+    }
     {
         Locked lock;
         g_progress.total = total;
         g_progress.downloaded = 0;
     }
 
-    HANDLE file = CreateFileA(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
-                              FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (file == INVALID_HANDLE_VALUE) return false;
-    std::vector<unsigned char> buffer(64 * 1024);
-    unsigned long long downloaded = 0;
-    bool ok = true;
-    while (ok && !g_cancel.load(std::memory_order_relaxed)) {
+    bool tooLarge = total > kLimit;
+    if (!tooLarge) data.reserve(static_cast<size_t>(total));
+    while (!tooLarge && !g_cancel.load(std::memory_order_relaxed)) {
         DWORD available = 0;
-        if (!WinHttpQueryDataAvailable(http.request, &available)) {
-            ok = false;
+        DWORD read = 0;
+        bool ok = WinHttpQueryDataAvailable(http.request, &available) != FALSE;
+        if (ok && !available) break;
+        const size_t oldSize = data.size();
+        if (ok && available > kLimit - oldSize) {
+            tooLarge = true;
             break;
         }
-        if (!available) break;
-        DWORD read = 0, written = 0;
-        ok = WinHttpReadData(http.request, buffer.data(),
-                             available < buffer.size() ? available : static_cast<DWORD>(buffer.size()),
-                             &read) &&
-             WriteFile(file, buffer.data(), read, &written, nullptr) && written == read;
-        downloaded += written;
+        if (ok) {
+            data.resize(oldSize + available);
+            ok = WinHttpReadData(http.request, &data[oldSize], available, &read) != FALSE;
+            data.resize(oldSize + (ok ? read : 0));
+        }
+        if (!ok) {
+            snprintf(text, sizeof(text),
+                     "%s: the connection was lost at %.1f MB (Windows error %lu).", kFailed,
+                     data.size() / 1048576.0, GetLastError());
+            error = text;
+            data.clear();
+            return false;
+        }
         const ULONGLONG elapsed = GetTickCount64() - g_downloadStartedAt;
         Locked lock;
-        g_progress.downloaded = downloaded;
-        g_progress.bytesPerSecond = elapsed ? downloaded * 1000.0 / elapsed : 0.0;
+        g_progress.downloaded = data.size();
+        g_progress.bytesPerSecond = elapsed ? data.size() * 1000.0 / elapsed : 0.0;
     }
-    CloseHandle(file);
-    if (!ok || g_cancel.load(std::memory_order_relaxed) || (total && downloaded != total)) {
-        DeleteFileA(path.c_str());
+    if (g_cancel.load(std::memory_order_relaxed)) {
+        data.clear();
         return false;
     }
-    return true;
+    if (tooLarge) {
+        error = std::string(kFailed) + ": it is larger than this version of Timestone accepts.";
+    } else if (total && data.size() != total) {
+        snprintf(text, sizeof(text), "%s: it ended early, %llu bytes of %llu arrived.", kFailed,
+                 static_cast<unsigned long long>(data.size()), total);
+        error = text;
+    } else {
+        return true;
+    }
+    data.clear();
+    return false;
 }
 
 DWORD WINAPI DownloadThread(void*)
@@ -554,17 +623,30 @@ DWORD WINAPI DownloadThread(void*)
     snprintf(stage, sizeof(stage), "Downloading Timestone %s from Github", tag.c_str());
     SetStage(stage);
     g_downloadStartedAt = GetTickCount64();
-    if (!Download(url, paths.download)) {
-        if (!g_cancel.load()) SetFailed("The update could not be downloaded from GitHub.");
+    std::vector<unsigned char> data;
+    std::string downloadError;
+    if (!Download(url, data, downloadError)) {
+        if (!g_cancel.load()) SetFailed(downloadError.c_str());
         return 0;
     }
 
     SetStage("Verifying the SHA-256 digest...");
-    std::vector<unsigned char> data;
-    const bool read = ReadWholeFile(paths.download, data);
-    DeleteFileA(paths.download.c_str());
-    if (!read || !Sha256Matches(data, sha256)) {
-        SetFailed("The download did not match its GitHub SHA-256 digest.");
+    std::string actual;
+    NTSTATUS hashStatus = 0;
+    char error[256];
+    if (!Sha256Hex(data, actual, hashStatus)) {
+        snprintf(error, sizeof(error),
+                 "Windows could not work out the download's SHA-256 digest (error 0x%08lX).",
+                 static_cast<unsigned long>(hashStatus));
+        SetFailed(error);
+        return 0;
+    }
+    if (_stricmp(actual.c_str(), sha256.c_str()) != 0) {
+        snprintf(error, sizeof(error),
+                 "The download was changed on the way from GitHub: got SHA-256 %.12s..., "
+                 "%llu bytes, GitHub lists %.12s...",
+                 actual.c_str(), static_cast<unsigned long long>(data.size()), sha256.c_str());
+        SetFailed(error);
         return 0;
     }
 

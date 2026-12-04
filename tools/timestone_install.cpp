@@ -454,21 +454,69 @@ HINTERNET OpenSession()
     return session;
 }
 
-bool SendGet(HINTERNET request)
+// Why a request got no usable answer.
+struct HttpFailure {
+    DWORD status = 0; // what the server answered, when it answered
+    DWORD error = 0;  // the Windows error, when it did not
+};
+
+bool SendGet(HINTERNET request, HttpFailure& failure)
 {
-    if (!request || !WinHttpSendRequest(request, WINHTTP_NO_ADDITIONAL_HEADERS, 0,
-            WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
-        !WinHttpReceiveResponse(request, nullptr))
-        return false;
     DWORD status = 0;
     DWORD size = sizeof(status);
-    return WinHttpQueryHeaders(request,
-        WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-        WINHTTP_HEADER_NAME_BY_INDEX, &status, &size,
-        WINHTTP_NO_HEADER_INDEX) && status == 200;
+    if (!request || !WinHttpSendRequest(request, WINHTTP_NO_ADDITIONAL_HEADERS, 0,
+            WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
+        !WinHttpReceiveResponse(request, nullptr) ||
+        !WinHttpQueryHeaders(request,
+            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+            WINHTTP_HEADER_NAME_BY_INDEX, &status, &size, WINHTTP_NO_HEADER_INDEX)) {
+        failure.error = GetLastError();
+        return false;
+    }
+    if (status == 200)
+        return true;
+    failure.status = status;
+    return false;
 }
 
-bool FetchLatestRelease(std::string& response)
+// The title and message for a request that failed. `what` begins the
+// message: "X could not be read from GitHub". `api` is for GitHub's API,
+// which answers 403 or 429 to a network that has asked too often.
+std::wstring DescribeHttpFailure(const HttpFailure& failure, const std::wstring& what,
+    bool api, const wchar_t*& title)
+{
+    wchar_t detail[96] = {};
+    if (failure.status) {
+        swprintf(detail, 96, L"\n\nGitHub answered %lu.", failure.status);
+        if (api && (failure.status == 403 || failure.status == 429)) {
+            title = L"GITHUB IS BUSY";
+            return what + L".\nGitHub is limiting requests from your network for now, which a VPN\n"
+                L"or a shared network makes more likely. Try again within the hour." + detail;
+        }
+        title = L"GITHUB ERROR";
+        if (failure.status >= 500)
+            return what + L".\nGitHub is having trouble, not your connection. Try again later." +
+                detail;
+        return what + L".\nGitHub, or a filter between this PC and GitHub, refused the request." +
+            detail;
+    }
+    swprintf(detail, 96, L"\n\nWindows error %lu.", failure.error);
+    if (failure.error == ERROR_WINHTTP_SECURE_FAILURE ||
+        failure.error == ERROR_WINHTTP_SECURE_CHANNEL_ERROR ||
+        failure.error == ERROR_WINHTTP_CLIENT_AUTH_CERT_NEEDED) {
+        title = L"NO SECURE LINK";
+        return what + L".\nA secure connection to GitHub could not be made. Antivirus HTTPS\n"
+            L"scanning, a proxy, or a wrong date and time on this PC can cause that." + detail;
+    }
+    title = L"NO CONNECTION";
+    if (failure.error == ERROR_WINHTTP_TIMEOUT)
+        return what + L".\nGitHub did not answer in time. Check your connection and try again." +
+            detail;
+    return what + L".\nGitHub could not be reached. Check your connection, and that a\n"
+        L"firewall is not blocking this program." + detail;
+}
+
+bool FetchLatestRelease(std::string& response, HttpFailure& failure)
 {
     HINTERNET session = OpenSession();
     HINTERNET connection = session ? WinHttpConnect(session, L"api.github.com",
@@ -476,7 +524,11 @@ bool FetchLatestRelease(std::string& response)
     HINTERNET request = connection ? WinHttpOpenRequest(connection, L"GET",
         L"/repos/tilderain/Timestone/releases/latest", nullptr,
         WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE) : nullptr;
-    const bool ok = SendGet(request) && ReadResponse(request, response);
+    bool ok = SendGet(request, failure);
+    if (ok && !ReadResponse(request, response)) {
+        failure.error = GetLastError();
+        ok = false;
+    }
     if (request) WinHttpCloseHandle(request);
     if (connection) WinHttpCloseHandle(connection);
     if (session) WinHttpCloseHandle(session);
@@ -506,13 +558,25 @@ bool CrackUrl(const std::wstring& url, URL_COMPONENTS& parts,
     return true;
 }
 
-bool Download(const std::wstring& url, const std::wstring& destination)
+// The file at `url`, into memory. It is never written to disk before it has
+// been checked: a scanner that takes a just-written file away would make the
+// check fail for a download that arrived whole. On failure `title` and
+// `message` say why; `what` names the file, as in "Timestone v1.2".
+bool Download(const std::wstring& url, std::vector<unsigned char>& data,
+    const std::wstring& what, const wchar_t*& title, std::wstring& message,
+    size_t limit = 64u << 20)
 {
+    data.clear();
+    title = L"DOWNLOAD FAILED";
+    const std::wstring failed = what + L" could not be downloaded from GitHub";
     URL_COMPONENTS parts;
     std::vector<wchar_t> host;
     std::vector<wchar_t> path;
-    if (!CrackUrl(url, parts, host, path))
+    if (!CrackUrl(url, parts, host, path)) {
+        message = failed + L".\nGitHub gave an address for it that Windows cannot read.\n"
+            L"Download the newest TimestoneInstall.exe.";
         return false;
+    }
 
     HINTERNET session = OpenSession();
     HINTERNET connection = session ? WinHttpConnect(
@@ -521,9 +585,13 @@ bool Download(const std::wstring& url, const std::wstring& destination)
     HINTERNET request = connection ? WinHttpOpenRequest(
         connection, L"GET", path.data(), nullptr, WINHTTP_NO_REFERER,
         WINHTTP_DEFAULT_ACCEPT_TYPES, flags) : nullptr;
-    bool ok = SendGet(request);
+    HttpFailure failure;
+    bool ok = SendGet(request, failure);
+    if (!ok)
+        message = DescribeHttpFailure(failure, failed, false, title);
 
     ULONGLONG total = 0;
+    wchar_t detail[160] = {};
     if (ok) {
         wchar_t contentLength[64] = {};
         DWORD contentLengthSize = sizeof(contentLength);
@@ -531,68 +599,86 @@ bool Download(const std::wstring& url, const std::wstring& destination)
                 WINHTTP_HEADER_NAME_BY_INDEX, contentLength,
                 &contentLengthSize, WINHTTP_NO_HEADER_INDEX))
             total = _wcstoui64(contentLength, nullptr, 10);
+        if (total)
+            data.reserve(static_cast<size_t>(total < limit ? total : limit));
         SetDownloadProgress(0, total);
     }
 
-    HANDLE file = ok ? CreateFileW(destination.c_str(), GENERIC_WRITE, 0,
-        nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr) : INVALID_HANDLE_VALUE;
-    ULONGLONG downloaded = 0;
-    while (ok && file != INVALID_HANDLE_VALUE) {
+    bool tooLarge = ok && total > limit;
+    while (ok && !tooLarge) {
         DWORD available = 0;
         if (!WinHttpQueryDataAvailable(request, &available)) {
             ok = false;
+        } else if (!available) {
             break;
+        } else if (available > limit - data.size()) {
+            tooLarge = true;
+        } else {
+            const size_t oldSize = data.size();
+            data.resize(oldSize + available);
+            DWORD read = 0;
+            ok = WinHttpReadData(request, &data[oldSize], available, &read) != FALSE;
+            data.resize(oldSize + (ok ? read : 0));
         }
-        if (!available)
-            break;
-        std::vector<unsigned char> buffer(available);
-        DWORD read = 0;
-        DWORD written = 0;
-        ok = WinHttpReadData(request, buffer.data(), available, &read) &&
-            WriteFile(file, buffer.data(), read, &written, nullptr) && written == read;
-        if (ok) {
-            downloaded += written;
-            SetDownloadProgress(downloaded, total);
+        if (!ok) {
+            const DWORD error = GetLastError();
+            if (total)
+                swprintf(detail, 160, L".\nThe connection was lost at %.1f of %.1f MB. Try again."
+                    L"\n\nWindows error %lu.", data.size() / 1048576.0, total / 1048576.0, error);
+            else
+                swprintf(detail, 160, L".\nThe connection was lost at %.1f MB. Try again."
+                    L"\n\nWindows error %lu.", data.size() / 1048576.0, error);
+            message = failed + detail;
+        } else if (!tooLarge) {
+            SetDownloadProgress(data.size(), total);
         }
     }
-    if (ok && total && downloaded != total)
+    if (tooLarge) {
+        swprintf(detail, 160, L".\nIt is larger than the %u MB this installer accepts.\n"
+            L"Download the newest TimestoneInstall.exe.", static_cast<unsigned>(limit >> 20));
+        message = failed + detail;
         ok = false;
-    if (file != INVALID_HANDLE_VALUE)
-        CloseHandle(file);
-    else
+    } else if (ok && total && data.size() != total) {
+        swprintf(detail, 160, L".\nIt ended early: %llu bytes arrived of the %llu GitHub\n"
+            L"said it would send. Try again.",
+            static_cast<unsigned long long>(data.size()), total);
+        message = failed + detail;
         ok = false;
+    }
     if (request) WinHttpCloseHandle(request);
     if (connection) WinHttpCloseHandle(connection);
     if (session) WinHttpCloseHandle(session);
     if (!ok)
-        DeleteFileW(destination.c_str());
+        data.clear();
     return ok;
 }
 
-bool Sha256Matches(const std::vector<unsigned char>& data, const std::wstring& expected)
+// SHA-256 of `data` as 64 lowercase hex digits, or false with the status
+// Windows gave for the step that failed.
+bool Sha256Hex(const std::vector<unsigned char>& data, std::wstring& hex, NTSTATUS& status)
 {
-    if (expected.size() != 64)
-        return false;
     BCRYPT_ALG_HANDLE algorithm = nullptr;
     BCRYPT_HASH_HANDLE hash = nullptr;
     unsigned char digest[32] = {};
-    const bool ok = BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_SHA256_ALGORITHM,
-            nullptr, 0) == 0 &&
-        BCryptCreateHash(algorithm, &hash, nullptr, 0, nullptr, 0, 0) == 0 &&
-        BCryptHashData(hash, const_cast<PUCHAR>(data.data()),
-            static_cast<ULONG>(data.size()), 0) == 0 &&
-        BCryptFinishHash(hash, digest, sizeof(digest), 0) == 0;
+    status = BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_SHA256_ALGORITHM, nullptr, 0);
+    if (status == 0)
+        status = BCryptCreateHash(algorithm, &hash, nullptr, 0, nullptr, 0, 0);
+    if (status == 0)
+        status = BCryptHashData(hash, const_cast<PUCHAR>(data.data()),
+            static_cast<ULONG>(data.size()), 0);
+    if (status == 0)
+        status = BCryptFinishHash(hash, digest, sizeof(digest), 0);
     if (hash) BCryptDestroyHash(hash);
     if (algorithm) BCryptCloseAlgorithmProvider(algorithm, 0);
-    if (!ok)
+    if (status != 0)
         return false;
     static const wchar_t kHex[] = L"0123456789abcdef";
-    wchar_t actual[65] = {};
+    hex.assign(64, L'0');
     for (size_t i = 0; i < sizeof(digest); ++i) {
-        actual[i * 2] = kHex[digest[i] >> 4];
-        actual[i * 2 + 1] = kHex[digest[i] & 0x0f];
+        hex[i * 2] = kHex[digest[i] >> 4];
+        hex[i * 2 + 1] = kHex[digest[i] & 0x0f];
     }
-    return _wcsicmp(actual, expected.c_str()) == 0;
+    return true;
 }
 
 enum class ProtonLoader {
@@ -657,11 +743,24 @@ DWORD WINAPI DetectThread(void*)
 
     std::string json, tag, url, sha256;
     if (!haveRelease) {
-        if (!FetchLatestRelease(json) || !ExtractJsonString(json, "tag_name", 0, tag) ||
-            !ParseReleaseAsset(json, "Timestone.zip", url, sha256)) {
-            Fail(Task::Detect, L"NO CONNECTION",
-                L"The latest Timestone release could not be read from GitHub.\n"
-                L"Check your connection and try again.");
+        const std::wstring unread = L"The latest Timestone release could not be read from GitHub";
+        HttpFailure failure;
+        if (!FetchLatestRelease(json, failure)) {
+            const wchar_t* title = L"";
+            const std::wstring message = DescribeHttpFailure(failure, unread, true, title);
+            Fail(Task::Detect, title, message);
+            return 0;
+        }
+        if (!ExtractJsonString(json, "tag_name", 0, tag)) {
+            Fail(Task::Detect, L"GITHUB ERROR",
+                unread + L".\nGitHub answered, but not with a release. Try again later.");
+            return 0;
+        }
+        if (!ParseReleaseAsset(json, "Timestone.zip", url, sha256)) {
+            Fail(Task::Detect, L"RELEASE NOT READY",
+                L"Timestone " + Utf8ToWide(tag) + L" is on GitHub without a Timestone.zip and\n"
+                L"its SHA-256 digest, so there is nothing to install yet. Try again in a\n"
+                L"few minutes, or download the newest TimestoneInstall.exe.");
             return 0;
         }
     }
@@ -729,40 +828,61 @@ DWORD WINAPI InstallThread(void*)
     }
 
     SetWorking(L"Downloading Timestone " + tag);
-    wchar_t tempFolder[MAX_PATH] = {};
-    if (!GetTempPathW(MAX_PATH, tempFolder))
-        tempFolder[0] = 0;
-    const std::wstring archive = std::wstring(tempFolder) + L"Timestone-install.zip";
-    if (!Download(url, archive)) {
-        Fail(Task::Install, L"DOWNLOAD FAILED",
-            L"Timestone " + tag + L" could not be downloaded from GitHub.\n"
-            L"Check your connection and try again.");
+    std::vector<unsigned char> zip;
+    const wchar_t* downloadTitle = L"";
+    std::wstring downloadMessage;
+    if (!Download(url, zip, L"Timestone " + tag, downloadTitle, downloadMessage)) {
+        Fail(Task::Install, downloadTitle, downloadMessage);
         return 0;
     }
 
     SetWorking(L"Checking the download", 1.0f);
-    std::vector<unsigned char> zip;
-    const bool read = ReadWholeFile(archive, zip);
-    DeleteFileW(archive.c_str());
-    if (!read || !Sha256Matches(zip, sha256)) {
-        Fail(Task::Install, L"DOWNLOAD FAILED",
-            L"The download did not match the SHA-256 digest GitHub lists for it.\n"
-            L"Nothing was installed. Try again.");
+    std::wstring actual;
+    NTSTATUS hashStatus = 0;
+    if (!Sha256Hex(zip, actual, hashStatus)) {
+        wchar_t detail[96] = {};
+        swprintf(detail, 96, L"\n\nWindows error 0x%08lX from its SHA-256 service.",
+            static_cast<unsigned long>(hashStatus));
+        Fail(Task::Install, L"CHECK FAILED",
+            std::wstring(L"Windows could not work out the download's SHA-256 digest,\n"
+                         L"so it could not be checked. Nothing was installed.") + detail);
+        return 0;
+    }
+    if (_wcsicmp(actual.c_str(), sha256.c_str()) != 0) {
+        wchar_t detail[160] = {};
+        swprintf(detail, 160, L"\n\nGot %.12ls..., %llu bytes. GitHub lists %.12ls...",
+            actual.c_str(), static_cast<unsigned long long>(zip.size()), sha256.c_str());
+        Fail(Task::Install, L"DOWNLOAD ALTERED",
+            std::wstring(L"What arrived is not the file GitHub published: its SHA-256 digest\n"
+                         L"is different. Something between this PC and GitHub changed it,\n"
+                         L"often antivirus web scanning or a proxy. Nothing was installed.") +
+                detail);
         return 0;
     }
     std::vector<install::ZipFile> files;
     const install::ZipFile* plugin = nullptr;
-    if (install::ListStoredZip(zip, files)) {
-        install::DropPackageOnlyFiles(files);
-        for (const install::ZipFile& file : files)
-            if (file.name == "Timestone.asi")
-                plugin = &file;
+    if (!install::ListStoredZip(zip, files)) {
+        Fail(Task::Install, L"INSTALL FAILED",
+            L"The Timestone " + tag + L" package is packed in a way this installer cannot\n"
+            L"read. Nothing was installed. Download the newest TimestoneInstall.exe.");
+        return 0;
     }
-    if (!plugin || plugin->size < 64 * 1024 || zip[plugin->offset] != 'M' ||
+    install::DropPackageOnlyFiles(files);
+    for (const install::ZipFile& file : files)
+        if (file.name == "Timestone.asi")
+            plugin = &file;
+    if (!plugin) {
+        Fail(Task::Install, L"INSTALL FAILED",
+            L"The Timestone " + tag + L" package has no Timestone.asi in it.\n"
+            L"Nothing was installed. Download the newest TimestoneInstall.exe.");
+        return 0;
+    }
+    if (plugin->size < 64 * 1024 || zip[plugin->offset] != 'M' ||
         zip[plugin->offset + 1] != 'Z') {
         Fail(Task::Install, L"INSTALL FAILED",
-            L"The Timestone " + tag + L" package is not one this installer can read.\n"
-            L"Nothing was installed. Download the newest TimestoneInstall.exe.");
+            L"The Timestone.asi in the Timestone " + tag + L" package is not a plugin\n"
+            L"the game can load. Nothing was installed. Download the newest\n"
+            L"TimestoneInstall.exe.");
         return 0;
     }
 
