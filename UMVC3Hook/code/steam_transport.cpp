@@ -261,10 +261,27 @@ static DWORD WINAPI BridgeThread(LPVOID)
 {
     g_bridgeThreadStarted = true;
     HookLog("SteamTransport: bridge thread started\n");
+    // What the game sends arrives on the loopback socket: the thread is woken
+    // by it instead of finding it at its next look, up to 2 ms later. Steam
+    // offers nothing to wait on for what it receives, so that side is still
+    // looked at once a millisecond.
+    WSAEVENT outbound = WSACreateEvent();
+    const bool woken = outbound != WSA_INVALID_EVENT && g_bridgeHost &&
+        WSAEventSelect(g_bridgeHost->socket, outbound, FD_READ) == 0;
+    HookLog("SteamTransport: outbound wakeups %s\n", woken ? "enabled" : "unavailable; polling");
     while (g_bridgeRunning) {
+        if (woken) {
+            // Acknowledged before the drain, so a packet that lands during
+            // it signals again.
+            WSANETWORKEVENTS events;
+            WSAEnumNetworkEvents(g_bridgeHost->socket, outbound, &events);
+        }
         PumpBridgeOnce();
-        Sleep(1);
+        if (woken) WaitForSingleObject(outbound, 1);
+        else Sleep(1);
     }
+    if (woken) WSAEventSelect(g_bridgeHost->socket, nullptr, 0);
+    if (outbound != WSA_INVALID_EVENT) WSACloseEvent(outbound);
     HookLog("SteamTransport: bridge thread stopped\n");
     return 0;
 }

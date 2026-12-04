@@ -14,7 +14,9 @@ struct IDirect3DDevice9;
 
 // Waits until the performance counter reaches `targetQpc`, to the tick: a
 // timer sleep to a millisecond short of it, then a busy spin.
-void FramePacing_WaitUntil(int64_t targetQpc);
+// With `spin` false the wait is the timer sleep alone: no processor time is
+// burnt, and it can return a fraction of a millisecond either side of the target.
+void FramePacing_WaitUntil(int64_t targetQpc, bool spin = true);
 
 // The game thread, once the frame's pacing wait is over and its work begins.
 void FramePacing_OnFrameStart();

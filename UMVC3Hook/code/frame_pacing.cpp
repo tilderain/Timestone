@@ -261,7 +261,7 @@ static void NoteWaitLate(LONGLONG now, LONGLONG target)
         g_logWaitLate.store(late, std::memory_order_relaxed);
 }
 
-void FramePacing_WaitUntil(int64_t targetQpc)
+void FramePacing_WaitUntil(int64_t targetQpc, bool spin)
 {
     const double ticksPerMs = 1.0 / g_qpcToMs;
     // A timer that can wake within a fraction of a millisecond (Windows 10
@@ -294,6 +294,7 @@ void FramePacing_WaitUntil(int64_t targetQpc)
         double spinMs = overshootMs * 1.25;
         if (spinMs < kSpinMs) spinMs = kSpinMs;
         if (spinMs > kMostSpinMs) spinMs = kMostSpinMs;
+        if (!spin) spinMs = 0.0;
         const double sleepMs = remainingMs - spinMs;
         if (sleepMs < 0.05 || (!timer && sleepMs < 1.0)) break; // the rest is spun
         const LONGLONG before = now.QuadPart;
@@ -319,6 +320,7 @@ void FramePacing_WaitUntil(int64_t targetQpc)
         // each new sample, so one late wake does not widen the spin.
         overshootMs += ((over > 0.0 ? over : 0.0) - overshootMs) * 0.1;
     }
+    if (!spin) return;
     do {
         YieldProcessor();
         QueryPerformanceCounter(&now);

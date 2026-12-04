@@ -14,6 +14,7 @@
 #include "rollback_profile.h"
 #include "autotest.h"
 #include "framestepper.h"
+#include "frame_schedule.h"
 #include "gameplay_hooks.h"
 #include "spectate.h"
 #include "replay.h"
@@ -707,13 +708,15 @@ static void LogGameNetSummary()
     HookLog("Netplay: game summary: %u frames, delay %s | rollbacks %u (avg %.1f, deepest %u, "
             "%u at the %d-frame limit, %.1f%% of frames resimulated) | input waits %u "
             "(%u over a frame, %.0f ms in all, longest %.0f ms) | controller read %u times "
-            "under 14 ms after the frame before (%u under 10 ms, shortest %.1f ms) of %u\n",
+            "under 14 ms after the frame before (%u under 10 ms, shortest %.1f ms) of %u | "
+            "input decided %.1f ms before the frame\n",
             s.frames, delay, s.rollbacks,
             s.rollbacks ? static_cast<double>(s.resimulatedFrames) / s.rollbacks : 0.0,
             s.deepest, s.atLimit, g_rollbackFrames,
             100.0 * s.resimulatedFrames / s.frames, s.waits, s.longWaits,
             s.waitQpc * toMs, s.longestWaitQpc * toMs,
-            s.padReadsUnder14, s.padReadsUnder10, s.shortestPadGapQpc * toMs, s.padReads);
+            s.padReadsUnder14, s.padReadsUnder10, s.shortestPadGapQpc * toMs, s.padReads,
+            FrameSchedule_DecisionMarginMs());
 }
 
 // The game reads the controller once a frame, as its frame begins, and takes
@@ -1231,6 +1234,8 @@ struct FrameInputRemapContext {
 
 static thread_local FrameInputRemapContext* g_frameInputRemapContext = nullptr;
 
+static void PublishInputAtCapture(int32_t frame);
+
 static uint32_t ResolveTimelineInput(FrameInputRemapContext* context,
                                      uint32_t inputTeam, uint32_t currentInput,
                                      bool captureCurrent)
@@ -1455,6 +1460,7 @@ static uint32_t __fastcall hkbuttonRemap(uint64_t playerIndex, uint32_t rawInput
     }
     uint32_t currentInput = 0;
     uint32_t rawTestInput = 0;
+    bool localPadRead = false;
     if (g_isResimulating) {
         // A resimulated frame takes its input from the snapshot or the
         // recorded history (ResolveTimelineInput); what is pressed now is
@@ -1464,15 +1470,20 @@ static uint32_t __fastcall hkbuttonRemap(uint64_t playerIndex, uint32_t rawInput
         currentInput = obuttonRemap(1, rawTestInput, alternateMap);
     } else {
         const uint32_t localTeam = Netplay_IsHost() ? 0u : 1u;
-        if (context->ownerTeam == localTeam && playerIndex == localTeam)
+        if (context->ownerTeam == localTeam && playerIndex == localTeam) {
             currentInput = RemapLocalInput(localTeam, rawInput, alternateMap);
-        else
+            localPadRead = true;
+        } else {
             currentInput = obuttonRemap(playerIndex, rawInput, alternateMap);
+        }
     }
 
     uint32_t resolved = ResolveTimelineInput(
         context, inputTeam, currentInput, true);
     context->injectedAtButtonRemap = true;
+    // The local player's input for this frame is now known: it leaves here.
+    if (localPadRead)
+        PublishInputAtCapture(context->frame);
     return resolved;
 }
 
@@ -2174,8 +2185,10 @@ extern "C" void Controller_OnFrameStart()
         g_gameFrameBase = 0;
     }
 
-    // The frame clock: this frame begins now. Outgoing packets are stamped
-    // from it and arriving ones are measured against it (time sync).
+    // The frame clock: this frame begins now, where its input is decided
+    // (shortly before its pacing deadline, FrameSchedule_WaitForDecision).
+    // Outgoing packets are stamped from it and arriving ones are measured
+    // against it (time sync).
     {
         LARGE_INTEGER qpc;
         if (!g_qpcFrequency) {
@@ -2758,6 +2771,60 @@ static void PublishFrameInput(bool frameComplete)
     Netplay_SendPacket(outPkt);
 }
 
+// The frame's local input, sent the moment the game has it: where the first
+// of the local player's characters reads the pad (hkbuttonRemap), which is at
+// the start of the frame's simulation. Until 2026-12-04 it left as rendering
+// began, after the whole of the simulation, a millisecond or two later; the
+// opponent's game decides on its input only a few milliseconds before its own
+// frame, so that much can be the difference between a frame and the next.
+//
+// Every one of the local player's characters reads the same pad state through
+// the same bindings in a frame, so the first read is the frame's input. The
+// other ways input gets onto the timeline are left to the publication before
+// rendering, as before:
+//   - a team played by the CPU or by the autotest: each character brings its
+//     own input, and the frame's is all of them together;
+//   - the intro, the outro and the result screen, where the skip's bit is
+//     added from sAction's step (CaptureLocalSkipInput), after the characters;
+//   - the neutral frames a game starts on, in which nothing is captured.
+static int32_t g_capturePublishedFrame = -1;
+static uint32_t g_capturePublishedInput = 0;
+
+static void PublishInputAtCapture(int32_t frame)
+{
+    if (!g_preRenderInputReady || g_isResimulating || frame != g_netFrameCount ||
+        frame <= g_delayFrames + g_rollbackFrames || AutoTest_IsActive() ||
+        !FrameStepper_IsBattleSynchronized() || FrameStepper_IsMatchRestartPending())
+        return;
+    using GetActionFn = uint64_t(__fastcall*)();
+    static GetActionFn getAction = (GetActionFn)_addr(0x140001A90);
+    const uint64_t action = getAction();
+    // mStep: 3 and 4 are the countdown, 5 the fight.
+    const int32_t step = action ? *(int32_t*)(action + 0xD8) : 0;
+    if (step < 3 || step > 5)
+        return;
+    g_preRenderInputReady = false;
+    g_capturePublishedFrame = frame;
+    g_capturePublishedInput = g_localPending;
+    PublishFrameInput(false);
+}
+
+// At the frame's end: what was sent at the capture is what the whole frame
+// collected. Anything else means some input reached the timeline after the
+// first pad read and was left out of this frame.
+static void CheckCapturePublication()
+{
+    if (g_capturePublishedFrame != g_netFrameCount ||
+        g_capturePublishedInput == g_localPending)
+        return;
+    static uint32_t logged = 0;
+    if (logged < 8) {
+        ++logged;
+        HookLog("Netplay: frame %d sent input %08X at the pad read, and collected %08X "
+                "by its end\n", g_netFrameCount, g_capturePublishedInput, g_localPending);
+    }
+}
+
 extern "C" void Controller_PublishInputBeforeRender()
 {
     if (!g_preRenderInputReady || g_isResimulating || !Netplay_IsActive() ||
@@ -2773,6 +2840,7 @@ extern "C" void Controller_OnFrameEnd()
     g_preRenderInputReady = false;
     if (!Netplay_IsActive() || g_isResimulating || g_netFrameCount < 0)
         return;
+    CheckCapturePublication();
     // Also serves as the fallback for frames that never entered rendering.
     PublishFrameInput(true);
     RecordSpectateFrames();

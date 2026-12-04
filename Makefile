@@ -74,6 +74,7 @@ CPP_SRC   := \
 	$(SRCDIR)/code/d3d9ex.cpp \
 	$(SRCDIR)/code/environment_log.cpp \
 	$(SRCDIR)/code/frame_pacing.cpp \
+	$(SRCDIR)/code/frame_schedule.cpp \
 	$(SRCDIR)/code/framestepper.cpp \
 	$(SRCDIR)/code/dtieditor.cpp \
 	$(SRCDIR)/code/trainingboot.cpp \

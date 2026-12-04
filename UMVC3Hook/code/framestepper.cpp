@@ -19,6 +19,7 @@
 #include "LaunchMenu.h"
 #include "LaunchMenu_settings.h"
 #include "rollback.h"
+#include "frame_schedule.h"
 #include "rollback_snapdump.h"
 #include "controller.h"
 #include "discord_presence.h"
@@ -90,6 +91,8 @@ static bool g_localReady = false;
 static bool g_remoteReady = false;
 static bool g_localRelease = false;
 static bool g_remoteRelease = false;
+// When g_localRelease was set (QueryPerformanceCounter).
+static int64_t g_localReleaseQpc = 0;
 static bool g_roundSeedReady = false;
 static uint32_t g_roundSeed = 0;
 // Start the first battle on an active generation. Advancing the generation at
@@ -596,6 +599,34 @@ static bool ShouldTickPreMatchWaitPopup(PreMatchWaitBarrier barrier)
         return false;
 
     g_restartWaitPopupBarrier = barrierId;
+    return true;
+}
+
+// The game starts once both players have released the barrier, and each
+// learns of the other's release one trip of the connection after it was made.
+// Starting on that alone, the player who released last started first, by that
+// one trip: the player whose game had been ready and waiting ran ahead of the
+// other from frame 0, took all of the rollback, and time sync needed seconds
+// to bring the two together (the jitter at the start of a round).
+//
+// So neither starts before its own release has had the time to arrive. With
+// releases made at a and b and a trip taking L, both start at max(a, b) + L:
+// the same moment, as far as the two directions take equally long and the
+// round trip figure is right. What is left over is for time sync.
+static bool StartMomentReached()
+{
+    static constexpr uint32_t kLongestTripMs = 250;
+    uint32_t roundTrip = Netplay_GetAverageRTT();
+    if (!roundTrip) roundTrip = Netplay_GetRTT();
+    uint32_t trip = roundTrip / 2;
+    if (trip > kLongestTripMs) trip = kLongestTripMs;
+    LARGE_INTEGER now, frequency;
+    QueryPerformanceCounter(&now);
+    QueryPerformanceFrequency(&frequency);
+    if ((now.QuadPart - g_localReleaseQpc) * 1000 < (int64_t)trip * frequency.QuadPart)
+        return false;
+    HookLog("Netplay: start held %lld ms after this side's release (one trip: %u ms)\n",
+            (long long)((now.QuadPart - g_localReleaseQpc) * 1000 / frequency.QuadPart), trip);
     return true;
 }
 
@@ -1142,8 +1173,12 @@ static void __fastcall HookedMove(void* sMvc3Main)
             // RELEASE acknowledges that this peer observed the remote READY.
             // A one-way READY is insufficient: its sender may otherwise stay
             // frozen while the receiver starts and predicts frames without it.
-            if (g_localReady && g_remoteReady && g_roundSeedReady)
+            if (g_localReady && g_remoteReady && g_roundSeedReady && !g_localRelease) {
                 g_localRelease = true;
+                LARGE_INTEGER releasedAt;
+                QueryPerformanceCounter(&releasedAt);
+                g_localReleaseQpc = releasedAt.QuadPart;
+            }
         }
 
         uint32_t localFlags = (g_localReady ? BATTLE_SYNC_READY : 0) |
@@ -1189,7 +1224,8 @@ static void __fastcall HookedMove(void* sMvc3Main)
             }
         }
 
-        if (!g_battleSynchronized && g_localRelease && g_remoteRelease)
+        if (!g_battleSynchronized && g_localRelease && g_remoteRelease &&
+            (viewing || StartMomentReached()))
         {
             if (!SynchronizeRoundRng(g_roundSeed)) {
                 HookLog("Netplay: cannot synchronize round RNG; sReplay unavailable\n");
@@ -1239,6 +1275,11 @@ static void __fastcall HookedMove(void* sMvc3Main)
         // Keep loading normally until this machine reaches the barrier. Once
         // ready, freeze it until the mutual acknowledgement is complete.
         if (g_localReady && !g_battleSynchronized) {
+            // Both released and only the start moment to come (a fraction of
+            // a second, StartMomentReached): no paced tick, which would put
+            // the start off to the end of its frame.
+            if (g_localRelease && g_remoteRelease)
+                return;
             if (ShouldTickPreMatchWaitPopup(PreMatchWaitBarrier::Intro)) {
                 GameUI_SetWaitingForOpponent(true);
                 oMove(sMvc3Main);
@@ -1269,6 +1310,8 @@ static void __fastcall HookedMove(void* sMvc3Main)
         }
         else if (g_battleSynchronized)
         {
+            // The opponent's input is taken as late as the frame allows.
+            FrameSchedule_WaitForDecision();
             Controller_OnFrameStart();
             if (Controller_IsPredictionBudgetExhausted()) {
                 const bool showWait =
