@@ -228,7 +228,9 @@ const char* LobbyUi::DrawSettings(Canvas& canvas) const
     else DrawSpectatorPreview(p, SettingLevel(previewed));
 
     const float panelX = 170.0f, panelY = 180.0f, panelW = 940.0f;
-    const float panelH = 104.0f + SETTINGS_ROWS * 46.0f;
+    // 24 px of panel above the first row and below the last.
+    constexpr float kPanelPad = 24.0f;
+    const float panelH = 2.0f * kPanelPad + SETTINGS_ROWS * 46.0f;
     p.Box(TEX_PANEL_DARK, panelX, panelY, panelW, panelH);
 
     const char* const labels[SETTINGS_ROWS] = {"RESOLUTION", "FULLSCREEN", "VSYNC",
@@ -240,7 +242,7 @@ const char* LobbyUi::DrawSettings(Canvas& canvas) const
     if (settings_.resolution && settings_.resolution(-1, &width, &height))
         snprintf(resolution, sizeof(resolution), "%dx%d", width, height);
     for (int row = 0; row < SETTINGS_ROWS; ++row) {
-        const float y = panelY + 75.0f + row * 46.0f;
+        const float y = panelY + kPanelPad + 23.0f + row * 46.0f;
         const bool selected = row == settingsCursor_;
         const bool available = SettingAvailable(kSettingsRowSource[row]);
         if (selected)
