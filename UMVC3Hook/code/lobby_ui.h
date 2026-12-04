@@ -185,6 +185,7 @@ private:
     void UpdateSlotMenu(const Input& input);
     void UpdateQuickChat(const Input& input);
     void UpdateMusicMenu(const Input& input);
+    void UpdateAdvancedMenu(const Input& input);
     int RoomMenuActions(int* actions) const;
     void UpdateMemberList(const Input& input);
     Handshake HandshakeStep() const;
@@ -235,6 +236,7 @@ private:
     void DrawListMenu(Canvas& canvas, const char* title, const char* const* items,
                       int count, int cursor) const;
     void DrawMusicMenu(Canvas& canvas) const;
+    void DrawAdvancedMenu(Canvas& canvas) const;
     bool DrawModal(Canvas& canvas) const; // true when a modal layer was drawn
     void DrawUpdateProgress(Canvas& canvas) const;
 
@@ -346,6 +348,15 @@ private:
     bool teamForMatch_ = false;             // team screen opened from the Entry step
     bool musicOpen_ = false; // host's lobby music picker
     int musicCursor_ = 0;
+    bool advancedOpen_ = false; // create screen's ADVANCED SETTINGS panel
+    bool entryTimeoutTaken_ = false; // CHARACTER SELECT ONLY: the clock already chose for the player
+    int advancedCursor_ = 0;
+    // The room's host turned on CHARACTER SELECT ONLY: the pre-match prompt
+    // offers no START with a ready team.
+    bool CharSelectOnly() const
+    {
+        return service_.Room().inRoom && service_.Room().settings.charSelectOnly;
+    }
     // The host changing an open lobby's settings on the create screen: the
     // values being chosen, applied to the lobby on its last row.
     bool editingRoom_ = false;

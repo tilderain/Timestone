@@ -44,6 +44,9 @@ constexpr char kBanKey[] = "ban";
 constexpr char kFirstToKey[] = "ft";     // lobby data: games needed to win a set
 constexpr char kVisibilityKey[] = "vis"; // lobby data: "1" for a friends-only room
 constexpr char kRotationKey[] = "rot";   // lobby data: Rotation, as a number
+// Lobby data: "1" when the host turned on CHARACTER SELECT ONLY (anything else
+// is off, so lobbies that never wrote it read as off).
+constexpr char kCharSelectOnlyKey[] = "cso";
 constexpr int kMaxBans = 64;
 constexpr int kMemberVersion = 7;
 constexpr uint8_t kChatText = 'C';       // lobby chat payload: 'C' + UTF-8
@@ -260,6 +263,7 @@ void SteamRoomService::Create(const RoomSettings& settings)
     pendingFirstTo_ = settings.firstTo;
     pendingVisibility_ = static_cast<int>(settings.visibility);
     pendingRotation_ = static_cast<int>(settings.rotation);
+    pendingCharSelectOnly_ = settings.charSelectOnly ? 1 : 0;
     SteamRoom_Create(ToSteamType(settings.visibility), settings.maxMembers, settings.slotCount,
                      settings.name);
 }
@@ -276,6 +280,7 @@ void SteamRoomService::Join(uint64_t roomId)
     pendingFirstTo_ = -1;
     pendingVisibility_ = -1;
     pendingRotation_ = -1;
+    pendingCharSelectOnly_ = -1;
     SteamLobby_Join(roomId);
 }
 
@@ -384,6 +389,15 @@ void SteamRoomService::ApplySettings(const RoomSettings& settings)
                        : room_.settings.rotation == Rotation::P1Stays ? "P1 stays"
                        : room_.settings.rotation == Rotation::P2Stays ? "P2 stays"
                                                                       : "Winner stays");
+    }
+    if (settings.charSelectOnly != room_.settings.charSelectOnly) {
+        // Takes effect at the next pre-match prompt; a player who already
+        // started with a ready team keeps it.
+        SteamRoom_SetData(kCharSelectOnlyKey, settings.charSelectOnly ? "1" : "0");
+        room_.settings.charSelectOnly = settings.charSelectOnly; // Steam echoes it back later
+        HookLog("LobbyRoom: host set character select only %d\n",
+                settings.charSelectOnly ? 1 : 0);
+        note("%s", settings.charSelectOnly ? "Character select only" : "Pick preset teams");
     }
     if (!changes[0]) return;
     // The notice comes back through the chat like everyone's.
@@ -900,6 +914,7 @@ void SteamRoomService::RefreshRoom()
     const int rotation = atoi(SteamRoom_GetData(kRotationKey));
     next.settings.rotation = IsRotation(rotation) ? static_cast<Rotation>(rotation)
                                                   : Rotation::WinnerStays;
+    next.settings.charSelectOnly = SteamRoom_GetData(kCharSelectOnlyKey)[0] == '1';
     next.music = atoi(SteamRoom_GetData(kMusicKey));
     if (FindMusicTrack(next.music) < 0) next.music = kMusicDefault;
 
@@ -1240,6 +1255,11 @@ void SteamRoomService::Pump()
             room_.settings.rotation = static_cast<Rotation>(pendingRotation_);
         }
         pendingRotation_ = -1;
+        if (pendingCharSelectOnly_ >= 0) {
+            SteamRoom_SetData(kCharSelectOnlyKey, pendingCharSelectOnly_ ? "1" : "0");
+            room_.settings.charSelectOnly = pendingCharSelectOnly_ != 0;
+        }
+        pendingCharSelectOnly_ = -1;
         HookLog("LobbyRoom: entered room %llu (%d members)\n",
                 static_cast<unsigned long long>(room_.id), room_.memberCount);
     }
