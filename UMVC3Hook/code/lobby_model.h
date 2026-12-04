@@ -171,6 +171,10 @@ struct RoomSettings {
     // being played finishes under the rules it started with.
     int firstTo;
     Rotation rotation;
+    // Players cannot START with a ready team in the pre-match prompt: every
+    // match goes through character select (where presets still work). Host
+    // only, off for every new lobby, changeable later like the set rules.
+    bool charSelectOnly;
 };
 
 struct RoomState {

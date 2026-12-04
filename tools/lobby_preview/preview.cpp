@@ -448,6 +448,7 @@ public:
         room.settings.visibility = settings.visibility;
         room.settings.firstTo = settings.firstTo;
         room.settings.rotation = settings.rotation;
+        room.settings.charSelectOnly = settings.charSelectOnly;
         char line[kChatCapacity];
         snprintf(line, sizeof(line), "Lobby settings have been changed: First to %d",
                  settings.firstTo);
@@ -810,6 +811,20 @@ int main(int argc, char** argv)
         ui.Update(Press(&Input::confirm));
         Settle(ui, 2);
         ok &= Capture(ui, directory, "create_music");
+        // (The cursor is on MATCH FORMAT here: the name edit above keeps
+        // one of the downs.)
+        for (int i = 0; i < 3; ++i) ui.Update(Press(&Input::down)); // ADVANCED SETTINGS
+        Settle(ui, 2);
+        ok &= Capture(ui, directory, "create_advanced_row");
+        ui.Update(Press(&Input::confirm));
+        Settle(ui, 2);
+        ok &= Capture(ui, directory, "create_advanced");
+        ui.Update(Press(&Input::right)); // CHARACTER SELECT ONLY on
+        Settle(ui, 2);
+        ok &= Capture(ui, directory, "create_advanced_on");
+        ui.Update(Press(&Input::cancel));
+        Settle(ui, 2);
+        ok &= Capture(ui, directory, "create_advanced_row_on");
     }
     for (int players : {9, 12, 16}) {   // A sixteen-seat room filling past eight rows.
         FakeService service;
@@ -929,7 +944,7 @@ int main(int argc, char** argv)
             ui.Update(Press(&Input::right)); // the next set length up
             Settle(ui, 2);
             ok &= Capture(ui, directory, "room_settings");
-            for (int i = 0; i < 3; ++i) ui.Update(Press(&Input::down)); // APPLY CHANGES
+            for (int i = 0; i < 4; ++i) ui.Update(Press(&Input::down)); // APPLY CHANGES
             ui.Update(Press(&Input::confirm));
             Settle(ui, 2);
             ok &= Capture(ui, directory, "room_settings_applied");
@@ -963,6 +978,11 @@ int main(int argc, char** argv)
             ui.Update(Press(&Input::down));
             Settle(ui, 3);
             ok &= Capture(ui, directory, "match_entry_select");
+            service.room.settings.charSelectOnly = true; // the host's CHARACTER SELECT ONLY
+            Settle(ui, 3);
+            ok &= Capture(ui, directory, "match_entry_cs_only");
+            service.room.settings.charSelectOnly = false;
+            Settle(ui, 3);
             ui.Update(Press(&Input::confirm)); // CHARACTER SELECT
             Settle(ui, 20);
             ok &= Capture(ui, directory, "match_team");

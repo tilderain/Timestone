@@ -107,8 +107,10 @@ const char* ColorLabel(int color)
 // Create-screen rows.
 enum CreateRow {
     CREATE_NAME, CREATE_SIZE, CREATE_SLOTS, CREATE_VISIBILITY, CREATE_FORMAT, CREATE_ROTATION,
-    CREATE_MUSIC, CREATE_GO, CREATE_ROWS
+    CREATE_MUSIC, CREATE_ADVANCED, CREATE_GO, CREATE_ROWS
 };
+// Rows of the ADVANCED SETTINGS panel the create screen opens.
+enum AdvancedRow { ADVANCED_CHAR_SELECT_ONLY, ADVANCED_ROWS };
 // Team-screen rows: preset selector, 3 x (character, assist, colour), entry, done.
 constexpr int kTeamRowPreset = 0;
 constexpr int kTeamRowFirstSlot = 1;
@@ -323,6 +325,7 @@ void LobbyUi::GoTo(Screen screen)
     slotMenuOpen_ = false;
     quickChatOpen_ = false;
     musicOpen_ = false;
+    advancedOpen_ = false;
     resolutionOpen_ = false;
     charPickerOpen_ = false;
     colorPickerOpen_ = false;
@@ -415,6 +418,7 @@ void LobbyUi::ReturnToRoom()
     slotMenuOpen_ = false;
     quickChatOpen_ = false;
     musicOpen_ = false;
+    advancedOpen_ = false;
     charPickerOpen_ = false;
     colorPickerOpen_ = false;
     iconPickerOpen_ = false;
@@ -669,6 +673,7 @@ void LobbyUi::UpdateTop(const Input& input)
         break;
     case TOP_CREATE:
         createCursor_ = 0;
+        prefs_.create.charSelectOnly = false; // advanced settings start off every time
         if (!prefs_.create.name[0])
             snprintf(prefs_.create.name, sizeof(prefs_.create.name), "%.40s's Lobby",
                      service_.LocalName());
@@ -730,6 +735,7 @@ void LobbyUi::UpdateBrowse(const Input& input)
     if (input.actionY) {
         Play(SFX_CONFIRM);
         createCursor_ = 0;
+        prefs_.create.charSelectOnly = false; // advanced settings start off every time
         if (!prefs_.create.name[0])
             snprintf(prefs_.create.name, sizeof(prefs_.create.name), "%.40s's Lobby",
                      service_.LocalName());
@@ -765,6 +771,10 @@ void LobbyUi::UpdateCreate(const Input& input)
 {
     if (musicOpen_) {
         UpdateMusicMenu(input);
+        return;
+    }
+    if (advancedOpen_) {
+        UpdateAdvancedMenu(input);
         return;
     }
     MoveCursor(createCursor_, CREATE_ROWS, input);
@@ -855,6 +865,10 @@ void LobbyUi::UpdateCreate(const Input& input)
         const int current = FindMusicTrack(editingRoom_ ? service_.Room().music : draft.music);
         musicCursor_ = current < 0 ? 0 : current;
         musicOpen_ = true;
+    } else if (createCursor_ == CREATE_ADVANCED) {
+        Play(SFX_CONFIRM);
+        advancedCursor_ = 0;
+        advancedOpen_ = true;
     } else {
         // Confirm on a value row advances it, so the screen is usable one-handed.
         Input step = {};
@@ -1155,6 +1169,7 @@ bool LobbyUi::UpdateHandshake(const Input& given)
         if (step == Handshake::Delay) delayCursor_ = kDelayPickAuto;
         // Both players reach the start/character-select choice together.
         if (step == Handshake::Entry) entryFrames_ = teamFrames_ = 0;
+        entryTimeoutTaken_ = false;
     }
     // The other player watches the highlight move before it is locked in.
     if (step == Handshake::Delay) service_.HoverDelay(delayCursor_);
@@ -1211,14 +1226,25 @@ bool LobbyUi::UpdateHandshake(const Input& given)
         break;
     }
     case Handshake::Entry:
-        if (input.up || input.down) {
+        if (CharSelectOnly()) {
+            // The host's CHARACTER SELECT ONLY: there is no START row, and a
+            // player who lets the clock run out is taken to character select
+            // (once) instead of going in with a ready team.
+            handshakeCursor_ = 1;
+            if (entryFrames_ - teamFrames_ >= kEntryTimeout) {
+                if (entryTimeoutTaken_) break;
+                entryTimeoutTaken_ = true;
+                input.confirm = true;
+            }
+        } else if (input.up || input.down) {
             handshakeCursor_ ^= 1;
             Play(SFX_MOVE);
         }
         // START carries the team it starts with: left and right change it.
         if (handshakeCursor_ == 0 && input.left != input.right) StepSlot(input.right ? 1 : -1);
         // Time spent in character select does not count against the choice.
-        if (entryFrames_ - teamFrames_ >= kEntryTimeout || (input.confirm && handshakeCursor_ == 0)) {
+        if ((!CharSelectOnly() && entryFrames_ - teamFrames_ >= kEntryTimeout) ||
+            (input.confirm && handshakeCursor_ == 0)) {
             service_.SetReady(true);
             Play(SFX_CONFIRM);
         } else if (input.confirm && nativeCharSel_) {
@@ -2297,7 +2323,8 @@ void LobbyUi::DrawFooter(Canvas& canvas, const char* help) const
         const Handshake step = HandshakeStep();
         if (step == Handshake::Entry) {
             add(BTN_CONFIRM, "Select");
-            if (handshakeCursor_ == 0 && NextUsedSlot(prefs_.slot, 1) != prefs_.slot)
+            if (!CharSelectOnly() && handshakeCursor_ == 0 &&
+                NextUsedSlot(prefs_.slot, 1) != prefs_.slot)
                 add(BTN_DPAD, "Team");
         }
         if (step == Handshake::Delay) {
@@ -2305,6 +2332,9 @@ void LobbyUi::DrawFooter(Canvas& canvas, const char* help) const
             add(BTN_DPAD, "Change");
         }
         add(BTN_CANCEL, "Leave seat");
+    } else if (advancedOpen_) {
+        add(BTN_DPAD, "Change");
+        add(BTN_CANCEL, "Close");
     } else if (musicOpen_) {
         add(BTN_CONFIRM, screen_ == Screen::Room ? "Play" : "Select");
         add(BTN_DPAD, "Group");
@@ -2336,7 +2366,9 @@ void LobbyUi::DrawFooter(Canvas& canvas, const char* help) const
         add(BTN_CANCEL, "Back");
     } else if (screen_ == Screen::Create) {
         add(BTN_CONFIRM, createCursor_ == CREATE_GO && editingRoom_ ? "Apply" : "Select");
-        if (createCursor_ != CREATE_MUSIC && createCursor_ != CREATE_GO) add(BTN_DPAD, "Change");
+        if (createCursor_ != CREATE_MUSIC && createCursor_ != CREATE_ADVANCED &&
+            createCursor_ != CREATE_GO)
+            add(BTN_DPAD, "Change");
         add(BTN_CANCEL, "Back");
     } else if (screen_ == Screen::Team && presetListOpen_) {
         const bool used = SlotUsed(presetListCursor_);
@@ -2623,14 +2655,15 @@ const char* LobbyUi::DrawCreate(Canvas& canvas) const
         p.Sprite(TEX_SUBTITLES, 76.0f, 68.0f, 144.0f * 1.5f, 30.0f * 1.5f,
                  Uv{0.0f, 33.0f / 256.0f, 144.0f / 256.0f, 63.0f / 256.0f}, A_ML);
 
-    const float panelX = 170.0f, panelY = 140.0f, panelW = 940.0f, panelH = 470.0f;
+    const float panelX = 170.0f, panelY = 117.0f, panelW = 940.0f, panelH = 516.0f;
     p.Box(TEX_PANEL_DARK, panelX, panelY, panelW, panelH);
     p.Text("LOBBY SETTING", panelX + 44.0f, panelY + 44.0f, 0.4f, A_ML, kYellow, FONT_HEADING);
 
     const RoomSettings& draft = CreateDraft();
     char value[kChatCapacity + 8];
     const char* labels[CREATE_ROWS] = {"LOBBY NAME", "LOBBY SIZE", "SETUPS", "VISIBILITY",
-                                       "MATCH FORMAT", "ROTATION", "LOBBY MUSIC", ""};
+                                       "MATCH FORMAT", "ROTATION", "LOBBY MUSIC",
+                                       "ADVANCED SETTINGS", ""};
     for (int row = 0; row < CREATE_ROWS; ++row) {
         const float y = panelY + 104.0f + row * 46.0f;
         const bool selected = row == createCursor_;
@@ -2670,6 +2703,10 @@ const char* LobbyUi::DrawCreate(Canvas& canvas) const
             snprintf(value, sizeof(value), "%s", kMusicTracks[track < 0 ? 0 : track].name);
             break;
         }
+        case CREATE_ADVANCED:
+            // What is set in there, so it shows without opening the panel.
+            snprintf(value, sizeof(value), "%s", draft.charSelectOnly ? "CHAR SELECT ONLY" : "OFF");
+            break;
         default:
             snprintf(value, sizeof(value), "%s", kVisibilityNames[static_cast<int>(draft.visibility) % 3]);
             break;
@@ -2699,7 +2736,7 @@ const char* LobbyUi::DrawCreate(Canvas& canvas) const
             p.TextFit(value, valueX, y, 0.86f, row == CREATE_NAME ? 440.0f : kValueTextWidth, A_MC,
                       fixed ? kFaint : kText);
         if (selected && !fixed && row != CREATE_NAME && row != CREATE_MUSIC &&
-            !(row == CREATE_ROTATION && draft.firstTo == kFirstToEndless)) {
+            row != CREATE_ADVANCED && !(row == CREATE_ROTATION && draft.firstTo == kFirstToEndless)) {
             DrawValueArrows(p, frame_, valueX, y, kValueArrowSpan);
         }
     }
@@ -2712,11 +2749,18 @@ const char* LobbyUi::DrawCreate(Canvas& canvas) const
         "Games needed to win a set. Endless is rematch until someone leaves.",
         "Who stays on when a set ends and the next player in line comes up.",
         "Choose the music everyone in the lobby hears.",
+        "More rules for the lobby.",
         "Create a lobby.",
     };
     if (musicOpen_) {
         DrawMusicMenu(canvas);
         return nullptr;
+    }
+    if (advancedOpen_) {
+        DrawAdvancedMenu(canvas);
+        return editingRoom_
+            ? "Applies from the next match. Confirm APPLY CHANGES to keep it."
+            : "Players pick their teams on Character Select.";
     }
     if (textTarget_ == TextTarget::RoomName) return "Type a name, then confirm.";
     if (editingRoom_ && (createCursor_ == CREATE_SIZE || createCursor_ == CREATE_SLOTS))
@@ -3229,6 +3273,61 @@ const char* LobbyUi::DrawRoom(Canvas& canvas) const
                ? nullptr : help;
 }
 
+// ADVANCED SETTINGS: rules most lobbies leave alone, on the same draft as the
+// create screen's rows (applied with them).
+void LobbyUi::UpdateAdvancedMenu(const Input& input)
+{
+    MoveCursor(advancedCursor_, ADVANCED_ROWS, input);
+    if (input.cancel) {
+        Play(SFX_CANCEL);
+        advancedOpen_ = false;
+        return;
+    }
+    if (!(input.left || input.right || input.confirm)) return;
+    RoomSettings& draft = CreateDraft();
+    switch (advancedCursor_) {
+    case ADVANCED_CHAR_SELECT_ONLY:
+        draft.charSelectOnly = !draft.charSelectOnly;
+        break;
+    default:
+        return;
+    }
+    Play(SFX_MOVE);
+}
+
+void LobbyUi::DrawAdvancedMenu(Canvas& canvas) const
+{
+    const Painter p(canvas, 1.0f, 0.0f);
+    p.Fill(0.0f, 0.0f, kScreenW, kScreenH, Color{0.0f, 0.0f, 0.0f, 0.55f});
+    const float w = 760.0f, h = 136.0f + ADVANCED_ROWS * 46.0f;
+    const float x = (kScreenW - w) * 0.5f, y = (kScreenH - h) * 0.5f - 10.0f;
+    p.Box(TEX_PANEL_DARK, x, y, w, h);
+    p.Text("ADVANCED SETTINGS", x + w * 0.5f, y + 40.0f, 0.38f, A_MC, kYellow, FONT_HEADING);
+    const RoomSettings& draft = CreateDraft();
+    for (int row = 0; row < ADVANCED_ROWS; ++row) {
+        const float rowY = y + 92.0f + row * 46.0f;
+        const bool selected = row == advancedCursor_;
+        if (selected) {
+            const float pulse = SelectionPulse(frame_);
+            p.Box(TEX_ROW_SEL, x + 22.0f, rowY - 23.0f, w - 44.0f, 46.0f, WithAlpha(kWhite, pulse));
+        }
+        const char* label = "";
+        const char* value = "";
+        switch (row) {
+        case ADVANCED_CHAR_SELECT_ONLY:
+            label = "CHARACTER SELECT ONLY";
+            value = draft.charSelectOnly ? "ON" : "OFF";
+            break;
+        default:
+            break;
+        }
+        p.Text(label, x + 48.0f, rowY, 0.86f, A_ML, selected ? kText : kDim);
+        const float valueX = x + w - 150.0f;
+        p.Text(value, valueX, rowY, 0.86f, A_MC, kText);
+        if (selected) DrawValueArrows(p, frame_, valueX, rowY, 80.0f);
+    }
+}
+
 void LobbyUi::DrawMusicMenu(Canvas& canvas) const
 {
     const Painter p(canvas, 1.0f, 0.0f);
@@ -3315,7 +3414,8 @@ void LobbyUi::DrawHandshake(Canvas& canvas) const
     const Painter p(canvas, 1.0f, 0.0f);
     p.Fill(0.0f, 0.0f, kScreenW, kScreenH, Color{0.0f, 0.0f, 0.0f, 0.6f});
     // The start choice shows the team it starts with, so it is taller.
-    const float w = 760.0f, h = step == Handshake::Entry ? 404.0f : 300.0f;
+    const bool csOnly = CharSelectOnly();
+    const float w = 760.0f, h = step == Handshake::Entry && !csOnly ? 404.0f : 300.0f;
     const float x = (kScreenW - w) * 0.5f, y = (kScreenH - h) * 0.5f - 12.0f;
     const float cx = x + w * 0.5f;
     p.Box(TEX_PANEL_DARK, x, y, w, h);
@@ -3372,6 +3472,22 @@ void LobbyUi::DrawHandshake(Canvas& canvas) const
         break;
     }
     case Handshake::Entry: {
+        if (csOnly) {
+            // The host's CHARACTER SELECT ONLY: no START, no team cards.
+            const float rowW = w - 80.0f, selectY = y + 136.0f;
+            option("CHARACTER SELECT", cx, selectY, rowW, true);
+            p.Text(nativeCharSel_ ? "This lobby picks teams on Character Select."
+                                  : "This lobby has you choose your team first.",
+                   cx, selectY + 44.0f, 0.62f, A_MC, kDim);
+            const int mine = delayValue(local->delayPick), theirs = delayValue(other->delayPick);
+            if (mine >= 0 && theirs >= 0) {
+                snprintf(line, sizeof(line), "Input delay: %d", mine > theirs ? mine : theirs);
+                p.Text(line, cx, selectY + 84.0f, 0.62f, A_MC, kCyan);
+            }
+            limit = kEntryTimeout;
+            elapsed = entryFrames_ - teamFrames_;
+            break;
+        }
         // START and the team it starts with on one row: left and right go
         // through the player's teams, and the three cards follow.
         const float rowW = w - 80.0f, rowY = y + 116.0f;
