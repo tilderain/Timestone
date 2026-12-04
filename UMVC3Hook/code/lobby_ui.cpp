@@ -46,16 +46,18 @@ struct Prompt {
     const char* label;
 };
 
+// REPLAYS is hidden for now: put TOP_REPLAYS, its label and its help line back
+// after TEAM SETUP, and the case in UpdateTop, to show it again.
 enum TopItem {
-    TOP_SEARCH, TOP_CREATE, TOP_TEAM, TOP_REPLAYS, TOP_SETTINGS, TOP_MAIN_MENU, kTopCount
+    TOP_SEARCH, TOP_CREATE, TOP_TEAM, /*TOP_REPLAYS,*/ TOP_SETTINGS, TOP_MAIN_MENU, kTopCount
 };
-const char* const kTopItems[kTopCount] = {"SEARCH LOBBY", "CREATE LOBBY", "TEAM SETUP", "REPLAYS",
+const char* const kTopItems[kTopCount] = {"SEARCH LOBBY", "CREATE LOBBY", "TEAM SETUP", /*"REPLAYS",*/
                                           "SETTINGS", "MAIN MENU"};
 const char* const kTopHelp[] = {
     "Search for a lobby and join the players inside.",
     "Set your conditions and create a lobby.",
     "Choose the team you bring to a match and how you enter battle.",
-    "Watch the matches you have played again.",
+    // "Watch the matches you have played again.",
     "Change the display, connection and music settings.",
     "Leave the lobby and return to the game's main menu.",
 };
@@ -684,12 +686,12 @@ void LobbyUi::UpdateTop(const Input& input)
         teamCursor_ = 0;
         GoTo(Screen::Team);
         break;
-    case TOP_REPLAYS:
+    /*case TOP_REPLAYS:
         replayFilter_ = 0;
         replayCursor_ = replayScroll_ = 0;
         RefreshReplays();
         GoTo(Screen::Replays);
-        break;
+        break;*/
     case TOP_SETTINGS:
         settingsCursor_ = 0;
         GoTo(Screen::Settings);
