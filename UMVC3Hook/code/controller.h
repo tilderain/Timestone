@@ -91,6 +91,9 @@ extern "C" void Controller_ResetBuffers();
 extern "C" void Controller_ClearDesyncDetection();
 extern "C" void Controller_ResetFrameEpoch();
 extern "C" void Controller_OnFrameStart();
+// From the sMain::move hook, once the frame's deadline has come: takes the
+// opponent's input for this frame if it arrived since the decision.
+extern "C" void Controller_ResolveInputAtFrameStart();
 extern "C" void Controller_OnFrameEnd();
 extern "C" void Controller_PublishInputBeforeRender();
 

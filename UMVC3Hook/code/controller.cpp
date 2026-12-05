@@ -659,6 +659,9 @@ static struct GameNetStats {
     uint32_t frames;            // played under netplay
     uint32_t rollbacks, resimulatedFrames, deepest, atLimit;
     uint32_t waits, longWaits;  // the game held for the opponent's input
+    // Frames whose input from the opponent came after the decision and before
+    // the frame (Controller_ResolveInputAtFrameStart).
+    uint32_t inputsAtFrameStart;
     int64_t waitQpc, longestWaitQpc;
     int32_t lowestDelay = INT32_MAX, highestDelay = INT32_MIN;
     // Controller reads on consecutive frames (NotePadRead).
@@ -719,7 +722,8 @@ static void LogGameNetSummary()
             "%u at the %d-frame limit, %.1f%% of frames resimulated) | input waits %u "
             "(%u over a frame, %.0f ms in all, longest %.0f ms) | controller read %u times "
             "under 14 ms after the frame before (%u under 10 ms, shortest %.1f ms) of %u | "
-            "input decided %.1f ms before the frame | input suggestions: sent %u (none on %u "
+            "input decided %.1f ms before the frame, and on %u frames it came after that and "
+            "before the frame | input suggestions: sent %u (none on %u "
             "frames the prediction did not match the game), received %u, %u of %u checked "
             "were right\n",
             s.frames, delay, s.rollbacks,
@@ -728,7 +732,8 @@ static void LogGameNetSummary()
             100.0 * s.resimulatedFrames / s.frames, s.waits, s.longWaits,
             s.waitQpc * toMs, s.longestWaitQpc * toMs,
             s.padReadsUnder14, s.padReadsUnder10, s.shortestPadGapQpc * toMs, s.padReads,
-            FrameSchedule_DecisionMarginMs(), suggestionsSent, suggestionModelMisses,
+            FrameSchedule_DecisionMarginMs(), s.inputsAtFrameStart, suggestionsSent,
+            suggestionModelMisses,
             s.suggestions, s.suggestionsRight, s.suggestionsChecked);
 }
 
@@ -2472,6 +2477,41 @@ extern "C" void Controller_OnFrameStart()
     UpdateTimeSync();
     UpdateAverageRollbackFrames();
     g_preRenderInputReady = true;
+}
+
+// The second look for the opponent's input, as the frame starts.
+//
+// Controller_OnFrameStart decides a margin before the frame's deadline
+// (frame_schedule.cpp), because a correction has to fit in before the frame
+// and takes milliseconds. Choosing this frame's own input takes none: so where
+// that input had not arrived at the decision, it is looked for once more after
+// the wait for the deadline, before any character reads it. Input that came in
+// the margin is then played instead of a guess, and the one-frame rollback the
+// guess would have cost at the next frame does not happen.
+//
+// Only this frame's input is settled here. What the packets say of earlier
+// frames is found by the next frame's check, as it would have been.
+extern "C" void Controller_ResolveInputAtFrameStart()
+{
+    // g_preRenderInputReady: Controller_OnFrameStart decided this frame, and
+    // nothing has ended or reset it since.
+    if (!g_preRenderInputReady || g_isResimulating || !Netplay_IsActive() ||
+        g_rollbackFrames <= 0 || g_netFrameCount < 0 || IsFrameConfirmed(g_netFrameCount) ||
+        !FrameStepper_IsBattleSynchronized() || FrameStepper_IsMatchRestartPending())
+        return;
+    {
+        LagDiagnosticScope packetDiagnostic(LagMetric::PacketDrain);
+        DrainAndProcessPackets();
+    }
+    // Their input if it came, otherwise the guess again (a suggestion may
+    // have come instead).
+    Controller_ResolveRemoteInput(g_netFrameCount);
+    Controller_MarkFrameInputProcessed(g_netFrameCount);
+    const uint32_t idx = (uint32_t)g_netFrameCount % RING_SIZE;
+    const uint32_t localInput = g_scheduledLocalFrame[idx] == g_netFrameCount
+        ? g_scheduledLocalInput[idx] : 0;
+    Rollback_UpdateSnapshotInputs(g_netFrameCount, localInput, g_usedRemoteInput[idx]);
+    if (IsFrameConfirmed(g_netFrameCount)) ++g_gameNetStats.inputsAtFrameStart;
 }
 
 // ---------------------------------------------------------------------------

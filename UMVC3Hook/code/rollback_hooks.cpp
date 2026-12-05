@@ -1109,6 +1109,9 @@ static void __fastcall hkMainMove(uint64_t main)
         FrameSchedule_WaitForDeadline(main);
         oMainMove(main);
     }
+    // The frame's time has come: the opponent's input for it that arrived
+    // during the margin and the wait is taken now (controller.cpp).
+    Controller_ResolveInputAtFrameStart();
     LiveBenchmark_EndPacing(benchmarkStart);
     FramePacing_OnFrameStart();
     LoadDiag_Tick();

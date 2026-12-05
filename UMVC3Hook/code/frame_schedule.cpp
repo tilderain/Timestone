@@ -103,6 +103,10 @@ static void AdjustFrameSchedule(uint64_t main)
 // a millisecond, as for the even-pacing hold in frame_pacing.cpp. A
 // correction longer than the margin starts its frame that much late, which
 // sMain::move carries into the next one.
+//
+// The margin costs the frame's own input nothing: what arrives during it is
+// taken as the frame starts (Controller_ResolveInputAtFrameStart). It is only
+// the correction of earlier frames that waits for the next frame's decision.
 // ---------------------------------------------------------------------------
 static constexpr int kDecisionWindow = 300;
 static constexpr float kDecisionMarginSlackMs = 0.5f;
