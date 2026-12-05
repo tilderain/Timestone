@@ -318,7 +318,7 @@ INSTALL_RC  := $(BUILDDIR)/TimestoneInstall.rc
 INSTALL_RES := $(BUILDDIR)/TimestoneInstall.res.o
 INSTALL_SRC := tools/timestone_install.cpp $(SRCDIR)/code/space_bg.cpp
 INSTALL_DEPS := tools/install_ui.h tools/install_text.h $(SRCDIR)/imgui/imstb_truetype.h \
-	$(SRCDIR)/code/space_bg.h $(SRCDIR)/code/lobby_canvas.h
+	$(SRCDIR)/code/space_bg.h $(SRCDIR)/code/lobby_canvas.h $(SRCDIR)/code/zip_reader.h
 # The installers' own font: Medium for the text, Bold for titles and buttons.
 INSTALL_FONTS := $(SRCDIR)/assets/BaiJamjuree-Medium.ttf $(SRCDIR)/assets/BaiJamjuree-Bold.ttf
 

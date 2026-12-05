@@ -1,5 +1,6 @@
 #include "updater.h"
 #include "LaunchMenu.h"
+#include "zip_reader.h"
 
 #include <Windows.h>
 #include <bcrypt.h>
@@ -295,83 +296,34 @@ bool IsZip(const std::vector<unsigned char>& data)
            ((data[2] == 3 && data[3] == 4) || (data[2] == 5 && data[3] == 6));
 }
 
-uint16_t ZipU16(const std::vector<unsigned char>& data, size_t offset)
-{
-    return static_cast<uint16_t>(data[offset] | (data[offset + 1] << 8));
-}
-
-uint32_t ZipU32(const std::vector<unsigned char>& data, size_t offset)
-{
-    return static_cast<uint32_t>(data[offset]) | (static_cast<uint32_t>(data[offset + 1]) << 8) |
-           (static_cast<uint32_t>(data[offset + 2]) << 16) |
-           (static_cast<uint32_t>(data[offset + 3]) << 24);
-}
-
-// Finds one entry of a ZIP whose files are stored uncompressed, as release
-// packages are (CI and `make release` both pack them with no compression).
-// Returns nullptr and sets `error` otherwise.
-const unsigned char* FindStoredZipEntry(const std::vector<unsigned char>& zip, const char* wantedName,
-                                        size_t& size, const char*& error)
+// Unpacks the one file of the release ZIP with this name, whatever folder it
+// is in; it may be stored or deflate-compressed. False with `error` set
+// otherwise.
+bool ReadZipEntry(const std::vector<unsigned char>& archive, const char* wantedName,
+                  std::vector<unsigned char>& data, const char*& error)
 {
     error = "The downloaded update package is damaged.";
-    if (zip.size() < 22) return nullptr;
-    const size_t searchStart = zip.size() > 22 + 0xffff ? zip.size() - (22 + 0xffff) : 0;
-    size_t eocd = std::string::npos;
-    for (size_t pos = zip.size() - 22;; --pos) {
-        if (ZipU32(zip, pos) == 0x06054b50) {
-            eocd = pos;
-            break;
-        }
-        if (pos == searchStart) break;
-    }
-    if (eocd == std::string::npos || ZipU16(zip, eocd + 4) != 0 || ZipU16(zip, eocd + 6) != 0 ||
-        ZipU16(zip, eocd + 8) != ZipU16(zip, eocd + 10))
-        return nullptr;
-
-    const size_t entries = ZipU16(zip, eocd + 10);
-    const size_t centralSize = ZipU32(zip, eocd + 12);
-    size_t cursor = ZipU32(zip, eocd + 16);
-    if (cursor > zip.size() || centralSize > zip.size() - cursor) return nullptr;
-
-    bool found = false;
-    uint16_t method = 0;
-    size_t compressedSize = 0, uncompressedSize = 0, localOffset = 0;
-    for (size_t i = 0; i < entries; ++i) {
-        if (zip.size() - cursor < 46 || ZipU32(zip, cursor) != 0x02014b50) return nullptr;
-        const size_t nameLength = ZipU16(zip, cursor + 28);
-        const size_t recordSize =
-            46 + nameLength + ZipU16(zip, cursor + 30) + ZipU16(zip, cursor + 32);
-        if (recordSize > zip.size() - cursor) return nullptr;
-        const std::string name(reinterpret_cast<const char*>(zip.data() + cursor + 46), nameLength);
-        const size_t slash = name.find_last_of("/\\");
-        const char* baseName = name.c_str() + (slash == std::string::npos ? 0 : slash + 1);
-        if (_stricmp(baseName, wantedName) == 0) {
-            if (found || (ZipU16(zip, cursor + 8) & 1) != 0) return nullptr; // duplicate / encrypted
-            found = true;
-            method = ZipU16(zip, cursor + 10);
-            compressedSize = ZipU32(zip, cursor + 20);
-            uncompressedSize = ZipU32(zip, cursor + 24);
-            localOffset = ZipU32(zip, cursor + 42);
-        }
-        cursor += recordSize;
+    std::vector<zip::Entry> entries;
+    if (!zip::List(archive, entries)) return false;
+    const zip::Entry* found = nullptr;
+    for (const zip::Entry& entry : entries) {
+        const size_t slash = entry.name.find_last_of("/\\");
+        const char* baseName = entry.name.c_str() + (slash == std::string::npos ? 0 : slash + 1);
+        if (_stricmp(baseName, wantedName) != 0) continue;
+        if (found) return false; // two of them
+        found = &entry;
     }
     if (!found) {
         error = "The update package does not contain Timestone.asi.";
-        return nullptr;
+        return false;
     }
-    if (method != 0) {
+    if (!zip::CanRead(*found)) {
         error = "The update package is compressed in a way Timestone cannot unpack.";
-        return nullptr;
+        return false;
     }
-    if (compressedSize != uncompressedSize || localOffset > zip.size() ||
-        zip.size() - localOffset < 30 || ZipU32(zip, localOffset) != 0x04034b50)
-        return nullptr;
-    const size_t dataOffset =
-        localOffset + 30 + ZipU16(zip, localOffset + 26) + ZipU16(zip, localOffset + 28);
-    if (dataOffset > zip.size() || uncompressedSize > zip.size() - dataOffset) return nullptr;
-    size = uncompressedSize;
+    if (!zip::Read(archive, *found, data)) return false;
     error = nullptr;
-    return zip.data() + dataOffset;
+    return true;
 }
 
 std::wstring Widen(const std::string& text)
@@ -650,22 +602,21 @@ DWORD WINAPI DownloadThread(void*)
         return 0;
     }
 
-    const unsigned char* asi = data.data();
-    size_t asiSize = data.size();
     if (IsZip(data)) {
         SetStage("Unpacking the update...");
-        const char* error = nullptr;
-        asi = FindStoredZipEntry(data, "Timestone.asi", asiSize, error);
-        if (!asi) {
-            SetFailed(error);
+        const char* zipError = nullptr;
+        std::vector<unsigned char> asi;
+        if (!ReadZipEntry(data, "Timestone.asi", asi, zipError)) {
+            SetFailed(zipError);
             return 0;
         }
+        data.swap(asi);
     }
-    if (asiSize < 64 * 1024 || asi[0] != 'M' || asi[1] != 'Z') {
+    if (!IsPlausibleAsi(data)) {
         SetFailed("The update does not contain a valid Timestone.asi.");
         return 0;
     }
-    if (!WriteWholeFile(paths.staged, asi, asiSize)) {
+    if (!WriteWholeFile(paths.staged, data.data(), data.size())) {
         SetFailed("The update could not be saved beside Timestone.asi.");
         return 0;
     }

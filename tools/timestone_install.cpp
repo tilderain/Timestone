@@ -861,13 +861,15 @@ DWORD WINAPI InstallThread(void*)
     }
     std::vector<install::ZipFile> files;
     const install::ZipFile* plugin = nullptr;
-    if (!install::ListStoredZip(zip, files)) {
+    std::vector<std::vector<unsigned char>> contents; // each file unpacked, in `files` order
+    if (install::ListZip(zip, files))
+        install::DropPackageOnlyFiles(files);
+    if (files.empty() || !install::ReadZipFiles(zip, files, contents)) {
         Fail(Task::Install, L"INSTALL FAILED",
             L"The Timestone " + tag + L" package is packed in a way this installer cannot\n"
             L"read. Nothing was installed. Download the newest TimestoneInstall.exe.");
         return 0;
     }
-    install::DropPackageOnlyFiles(files);
     for (const install::ZipFile& file : files)
         if (file.name == "Timestone.asi")
             plugin = &file;
@@ -877,8 +879,8 @@ DWORD WINAPI InstallThread(void*)
             L"Nothing was installed. Download the newest TimestoneInstall.exe.");
         return 0;
     }
-    if (plugin->size < 64 * 1024 || zip[plugin->offset] != 'M' ||
-        zip[plugin->offset + 1] != 'Z') {
+    const std::vector<unsigned char>& pluginBytes = contents[plugin - files.data()];
+    if (pluginBytes.size() < 64 * 1024 || pluginBytes[0] != 'M' || pluginBytes[1] != 'Z') {
         Fail(Task::Install, L"INSTALL FAILED",
             L"The Timestone.asi in the Timestone " + tag + L" package is not a plugin\n"
             L"the game can load. Nothing was installed. Download the newest\n"
@@ -894,8 +896,7 @@ DWORD WINAPI InstallThread(void*)
     for (const install::ZipFile& file : files)
         names.push_back(Utf8ToWide(file.name));
     for (size_t i = 0; i < files.size(); ++i) {
-        if (WriteWholeFile(folder + names[i] + kStaged, zip.data() + files[i].offset,
-                files[i].size))
+        if (WriteWholeFile(folder + names[i] + kStaged, contents[i].data(), contents[i].size()))
             continue;
         const DWORD error = GetLastError();
         for (size_t written = 0; written <= i; ++written)

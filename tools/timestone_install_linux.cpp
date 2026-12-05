@@ -505,13 +505,19 @@ void Install()
     }
     std::vector<ZipFile> files;
     const ZipFile* plugin = nullptr;
-    if (ListStoredZip(zip, files)) {
+    std::vector<std::vector<unsigned char>> contents; // each file unpacked, in `files` order
+    const std::vector<unsigned char>* pluginBytes = nullptr;
+    if (ListZip(zip, files)) {
         DropPackageOnlyFiles(files);
-        for (const ZipFile& file : files)
-            if (file.name == "Timestone.asi") plugin = &file;
+        if (ReadZipFiles(zip, files, contents))
+            for (size_t i = 0; i < files.size(); ++i)
+                if (files[i].name == "Timestone.asi") {
+                    plugin = &files[i];
+                    pluginBytes = &contents[i];
+                }
     }
-    if (!plugin || plugin->size < 64 * 1024 || zip[plugin->offset] != 'M' ||
-        zip[plugin->offset + 1] != 'Z') {
+    if (!plugin || pluginBytes->size() < 64 * 1024 || (*pluginBytes)[0] != 'M' ||
+        (*pluginBytes)[1] != 'Z') {
         Fail(Task::Install, "INSTALL FAILED",
              "The Timestone " + tag + " package is not one this installer can read.\n"
              "Nothing was installed. Download the newest TimestoneInstall.sh.");
@@ -522,7 +528,7 @@ void Install()
     // a folder that cannot be written leaves the game as it was.
     SetWorking("Installing Timestone " + tag, 1.0f);
     for (size_t i = 0; i < files.size(); ++i) {
-        if (WriteWholeFile(folder + files[i].name + kStaged, zip.data() + files[i].offset, files[i].size))
+        if (WriteWholeFile(folder + files[i].name + kStaged, contents[i].data(), contents[i].size()))
             continue;
         const int error = errno;
         for (size_t written = 0; written <= i; ++written)

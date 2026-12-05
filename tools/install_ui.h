@@ -14,6 +14,7 @@
 // which both installers carry.
 
 #include "space_bg.h"
+#include "zip_reader.h"
 
 #include <cmath>
 #include <cstdint>
@@ -473,52 +474,20 @@ inline OverrideResult AddWineDllOverride(std::string& registry, const char* exec
 }
 
 // ---------------------------------------------------------------------------
-// The release ZIP. It is written without compression (the plugin's own
-// updater reads it the same way), so a file is a run of the archive's bytes.
+// The release ZIP, read by zip_reader.h (the plugin's own updater reads it
+// the same way). Its files may be stored or deflate-compressed.
 // ---------------------------------------------------------------------------
-struct ZipFile {
-    std::string name;
-    size_t offset;
-    size_t size;
-};
+using ZipFile = zip::Entry;
 
 // Every file of the archive. False for anything but a plain archive of
-// stored, unencrypted files in its top folder with ordinary names.
-inline bool ListStoredZip(const std::vector<unsigned char>& zip, std::vector<ZipFile>& files)
+// readable files in its top folder with ordinary names.
+inline bool ListZip(const std::vector<unsigned char>& zip, std::vector<ZipFile>& files)
 {
-    const auto u16 = [&zip](size_t at) {
-        return static_cast<size_t>(zip[at]) | (static_cast<size_t>(zip[at + 1]) << 8);
-    };
-    const auto u32 = [&zip, &u16](size_t at) { return u16(at) | (u16(at + 2) << 16); };
-
-    files.clear();
-    if (zip.size() < 22 || zip.size() > 0xffffffffULL) return false;
-    const size_t searchStart = zip.size() > 22 + 0xffff ? zip.size() - (22 + 0xffff) : 0;
-    size_t eocd = std::string::npos;
-    for (size_t pos = zip.size() - 22;; --pos) {
-        if (u32(pos) == 0x06054b50) {
-            eocd = pos;
-            break;
-        }
-        if (pos == searchStart) break;
-    }
-    if (eocd == std::string::npos || u16(eocd + 4) != 0 || u16(eocd + 6) != 0 ||
-        u16(eocd + 8) != u16(eocd + 10))
-        return false;
-    const size_t entries = u16(eocd + 10), centralSize = u32(eocd + 12);
-    size_t cursor = u32(eocd + 16);
-    if (cursor > zip.size() || centralSize > zip.size() - cursor) return false;
-
-    for (size_t i = 0; i < entries; ++i) {
-        if (cursor > zip.size() || zip.size() - cursor < 46 || u32(cursor) != 0x02014b50)
-            return false;
-        const size_t nameLength = u16(cursor + 28);
-        const size_t recordSize = 46 + nameLength + u16(cursor + 30) + u16(cursor + 32);
-        if (recordSize > zip.size() - cursor) return false;
-        ZipFile file;
-        file.name.assign(reinterpret_cast<const char*>(zip.data() + cursor + 46), nameLength);
+    if (!zip::List(zip, files) || files.empty()) return false;
+    for (size_t i = 0; i < files.size(); ++i) {
+        const ZipFile& file = files[i];
         if (file.name.empty() || file.name.size() > 96 || file.name[0] == '.' ||
-            file.name.back() == '.' || file.name.back() == ' ')
+            file.name.back() == '.' || file.name.back() == ' ' || !zip::CanRead(file))
             return false;
         for (const char c : file.name) {
             const bool plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
@@ -526,21 +495,21 @@ inline bool ListStoredZip(const std::vector<unsigned char>& zip, std::vector<Zip
                                c == ' ';
             if (!plain) return false;
         }
-        for (const ZipFile& other : files)
-            if (other.name == file.name) return false;
-        const bool encrypted = (u16(cursor + 8) & 1) != 0;
-        const size_t method = u16(cursor + 10);
-        const size_t packed = u32(cursor + 20), local = u32(cursor + 42);
-        file.size = u32(cursor + 24);
-        if (encrypted || method != 0 || packed != file.size || local > zip.size() ||
-            zip.size() - local < 30 || u32(local) != 0x04034b50)
-            return false;
-        file.offset = local + 30 + u16(local + 26) + u16(local + 28);
-        if (file.offset > zip.size() || file.size > zip.size() - file.offset) return false;
-        files.push_back(file);
-        cursor += recordSize;
+        for (size_t other = 0; other < i; ++other)
+            if (files[other].name == file.name) return false;
     }
-    return !files.empty();
+    return true;
+}
+
+// Unpacks every listed file, in the same order. False if any of them does
+// not unpack to what the archive records for it.
+inline bool ReadZipFiles(const std::vector<unsigned char>& zip, const std::vector<ZipFile>& files,
+                         std::vector<std::vector<unsigned char>>& contents)
+{
+    contents.assign(files.size(), {});
+    for (size_t i = 0; i < files.size(); ++i)
+        if (!zip::Read(zip, files[i], contents[i])) return false;
+    return true;
 }
 
 // Files of the release that are for whoever unpacks it by hand and are not

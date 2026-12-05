@@ -3,7 +3,7 @@
 //
 //   c++ -std=c++20 -O2 -IUMVC3Hook/code tools/test_install.cpp
 //       UMVC3Hook/code/space_bg.cpp -o build/test_install   (one command)
-//   build/test_install [output-dir]
+//   build/test_install [output-dir [archive]]
 //
 // With an output directory it writes each screen as a .ppm, drawn at the
 // installer's default size with the real backdrop. The installer's text is
@@ -103,26 +103,45 @@ void Put32(std::vector<unsigned char>& out, unsigned v)
     Put16(out, v >> 16);
 }
 
-// A stored archive of the given files, as `zip -0` writes one.
-std::vector<unsigned char> MakeZip(const std::vector<std::pair<std::string, std::string>>& files,
-                                   unsigned method = 0)
+// One file of a test archive: its contents, and how they are packed.
+struct Packed {
+    std::string name;
+    std::string data;
+    unsigned method = 0;
+    std::vector<unsigned char> packed = {}; // empty: the data as it is
+    bool descriptor = false; // sizes after the data, as a streaming packer writes them
+};
+
+std::vector<unsigned char> MakeZip(const std::vector<Packed>& files)
 {
     std::vector<unsigned char> zip, central;
-    for (const auto& [name, data] : files) {
+    for (const Packed& file : files) {
+        const std::vector<unsigned char> packed =
+            file.packed.empty() ? std::vector<unsigned char>(file.data.begin(), file.data.end())
+                                : file.packed;
+        const unsigned crc =
+            zip::Crc32(reinterpret_cast<const unsigned char*>(file.data.data()), file.data.size());
+        const unsigned size = static_cast<unsigned>(file.data.size());
+        const unsigned packedSize = static_cast<unsigned>(packed.size());
+        const unsigned flags = file.descriptor ? 8 : 0;
         const unsigned local = static_cast<unsigned>(zip.size());
         Put32(zip, 0x04034b50);
-        Put16(zip, 10); Put16(zip, 0); Put16(zip, method); Put32(zip, 0); Put32(zip, 0);
-        Put32(zip, static_cast<unsigned>(data.size())); Put32(zip, static_cast<unsigned>(data.size()));
-        Put16(zip, static_cast<unsigned>(name.size())); Put16(zip, 0);
-        zip.insert(zip.end(), name.begin(), name.end());
-        zip.insert(zip.end(), data.begin(), data.end());
+        Put16(zip, 20); Put16(zip, flags); Put16(zip, file.method); Put32(zip, 0);
+        Put32(zip, file.descriptor ? 0 : crc);
+        Put32(zip, file.descriptor ? 0 : packedSize); Put32(zip, file.descriptor ? 0 : size);
+        Put16(zip, static_cast<unsigned>(file.name.size())); Put16(zip, 0);
+        zip.insert(zip.end(), file.name.begin(), file.name.end());
+        zip.insert(zip.end(), packed.begin(), packed.end());
+        if (file.descriptor) {
+            Put32(zip, 0x08074b50); Put32(zip, crc); Put32(zip, packedSize); Put32(zip, size);
+        }
         Put32(central, 0x02014b50);
-        Put16(central, 30); Put16(central, 10); Put16(central, 0); Put16(central, method);
-        Put32(central, 0); Put32(central, 0);
-        Put32(central, static_cast<unsigned>(data.size())); Put32(central, static_cast<unsigned>(data.size()));
-        Put16(central, static_cast<unsigned>(name.size())); Put16(central, 0); Put16(central, 0);
+        Put16(central, 30); Put16(central, 20); Put16(central, flags); Put16(central, file.method);
+        Put32(central, 0); Put32(central, crc);
+        Put32(central, packedSize); Put32(central, size);
+        Put16(central, static_cast<unsigned>(file.name.size())); Put16(central, 0); Put16(central, 0);
         Put16(central, 0); Put16(central, 0); Put32(central, 0); Put32(central, local);
-        central.insert(central.end(), name.begin(), name.end());
+        central.insert(central.end(), file.name.begin(), file.name.end());
     }
     const unsigned centralAt = static_cast<unsigned>(zip.size());
     zip.insert(zip.end(), central.begin(), central.end());
@@ -133,28 +152,118 @@ std::vector<unsigned char> MakeZip(const std::vector<std::pair<std::string, std:
     return zip;
 }
 
+bool Unpacks(const std::vector<unsigned char>& zip, const ZipFile& file, const std::string& expected)
+{
+    std::vector<unsigned char> data;
+    return zip::Read(zip, file, data) && data.size() == expected.size() &&
+           memcmp(data.data(), expected.data(), expected.size()) == 0;
+}
+
+// Deflate streams from zlib, one of each kind of block.
+// A fixed-code block that is nearly all one long copy overlapping itself.
+std::string FixedText()
+{
+    std::string text;
+    for (int i = 0; i < 600; ++i) text += static_cast<char>('a' + i * i % 7);
+    return text;
+}
+const std::vector<unsigned char> kFixedStream = {0x4b, 0x4c, 0x4a, 0x4d, 0x4e, 0x4e, 0x4d, 0x4a,
+                                                 0x1c, 0xa5, 0x46, 0x29, 0x6a, 0x52, 0x00};
+
+// A block with its own codes: 300 letters with uneven odds and a repeat.
+std::string DynamicText()
+{
+    static const int kLetter[8] = {0, 0, 0, 0, 1, 1, 2, 3};
+    std::string text;
+    unsigned x = 1;
+    for (int i = 0; i < 200; ++i) {
+        x = (x * 1103515245u + 12345u) & 0x7fffffffu;
+        text += static_cast<char>('a' + kLetter[(x >> 16) & 7]);
+    }
+    return text + text.substr(50, 100);
+}
+const std::vector<unsigned char> kDynamicStream = {
+    0xb5, 0x4e, 0x87, 0x0d, 0xc0, 0x30, 0x0c, 0xba, 0xd5, 0xc0, 0xff, 0x37, 0x94, 0xd1,
+    0x9e, 0xd0, 0x58, 0x0a, 0x11, 0x60, 0x08, 0x79, 0x3d, 0x20, 0x04, 0x9c, 0x3c, 0xe4,
+    0x49, 0xa2, 0xc2, 0xde, 0x71, 0x00, 0xc0, 0x1c, 0xe6, 0x35, 0x1b, 0x39, 0x2e, 0x46,
+    0xca, 0x0a, 0x68, 0x15, 0x54, 0xf3, 0x14, 0xd3, 0xe6, 0x8b, 0x97, 0xdf, 0xeb, 0x6a,
+    0x0a, 0x02, 0x74, 0x80, 0xa5, 0x46, 0xb8, 0xbe, 0xac, 0xba, 0xad, 0xb7, 0x33, 0xb7,
+    0xbb, 0x38, 0x5b, 0x93, 0x34, 0xd4, 0xdb, 0x62, 0x58, 0xcd, 0xff, 0xbf, 0x7a, 0x00};
+
+// "LOADER" in a block that is not compressed.
+const std::vector<unsigned char> kStoredStream = {0x01, 0x06, 0x00, 0xf9, 0xff, 0x4c,
+                                                  0x4f, 0x41, 0x44, 0x45, 0x52};
+
 void TestZip(const char* realArchive)
 {
     std::vector<ZipFile> files;
     const std::vector<unsigned char> zip =
         MakeZip({{"dinput8.dll", "LOADER"}, {"Timestone.asi", "PLUGIN-BYTES"}});
-    Check(ListStoredZip(zip, files) && files.size() == 2, "two stored files listed");
+    Check(ListZip(zip, files) && files.size() == 2, "two stored files listed");
     Check(files.size() == 2 && files[1].name == "Timestone.asi" && files[1].size == 12 &&
-              memcmp(zip.data() + files[1].offset, "PLUGIN-BYTES", 12) == 0,
-          "file bytes located");
-    Check(ListStoredZip(MakeZip({{"dinput8.dll", "L"}, {"Timestone.asi", "P"},
+              Unpacks(zip, files[1], "PLUGIN-BYTES"),
+          "stored file read");
+    Check(ListZip(MakeZip({{"dinput8.dll", "L"}, {"Timestone.asi", "P"},
                   {"TimestoneInstall.exe", "I"}, {"Timestone-THIRDPARTYNOTICES", "N"}}), files),
           "full package listed");
     DropPackageOnlyFiles(files);
     Check(files.size() == 2 && files[0].name == "dinput8.dll" && files[1].name == "Timestone.asi",
           "installer and notices stay out of the game folder");
-    Check(!ListStoredZip(MakeZip({{"../evil.dll", "x"}}), files), "path outside the folder refused");
-    Check(!ListStoredZip(MakeZip({{"sub/a.dll", "x"}}), files), "subfolder refused");
-    Check(!ListStoredZip(MakeZip({{"a.dll", "x"}, {"a.dll", "y"}}), files), "duplicate refused");
-    Check(!ListStoredZip(MakeZip({{"a.dll", "x"}}, 8), files), "compressed file refused");
+    Check(!ListZip(MakeZip({{"../evil.dll", "x"}}), files), "path outside the folder refused");
+    Check(!ListZip(MakeZip({{"sub/a.dll", "x"}}), files), "subfolder refused");
+    Check(!ListZip(MakeZip({{"a.dll", "x"}, {"a.dll", "y"}}), files), "duplicate refused");
+    Check(!ListZip(MakeZip({{"a.dll", "x", 12}}), files), "unknown packing refused");
     std::vector<unsigned char> cut = zip;
     cut.resize(cut.size() - 30);
-    Check(!ListStoredZip(cut, files), "truncated archive refused");
+    Check(!ListZip(cut, files), "truncated archive refused");
+
+    // Compressed files, one of each kind of deflate block.
+    const std::vector<unsigned char> packed =
+        MakeZip({{"dinput8.dll", "LOADER", 8, kStoredStream},
+                 {"Timestone.asi", FixedText(), 8, kFixedStream},
+                 {"notes.txt", DynamicText(), 8, kDynamicStream, true},
+                 {"empty.txt", "", 8, {0x03, 0x00}}});
+    std::vector<std::vector<unsigned char>> contents;
+    Check(ListZip(packed, files) && files.size() == 4, "compressed files listed");
+    Check(files.size() == 4 && Unpacks(packed, files[0], "LOADER"), "uncompressed block read");
+    Check(files.size() == 4 && Unpacks(packed, files[1], FixedText()), "fixed-code block read");
+    Check(files.size() == 4 && Unpacks(packed, files[2], DynamicText()),
+          "own-code block read, sizes after the data");
+    Check(files.size() == 4 && ReadZipFiles(packed, files, contents) && contents[3].empty(),
+          "every file read, the empty one too");
+
+    // A compressed file that does not unpack to what the archive records.
+    std::vector<unsigned char> stream = kDynamicStream;
+    stream.resize(stream.size() - 20);
+    const std::vector<unsigned char> shortZip = MakeZip({{"a.txt", DynamicText(), 8, stream}});
+    Check(ListZip(shortZip, files) && !ReadZipFiles(shortZip, files, contents),
+          "cut-off stream refused");
+    const std::vector<unsigned char> longZip =
+        MakeZip({{"a.txt", DynamicText() + "x", 8, kDynamicStream}});
+    Check(ListZip(longZip, files) && !ReadZipFiles(longZip, files, contents),
+          "stream shorter than the recorded size refused");
+    const std::vector<unsigned char> wrongZip =
+        MakeZip({{"a.txt", std::string(DynamicText().size(), 'a'), 8, kDynamicStream}});
+    Check(ListZip(wrongZip, files) && !ReadZipFiles(wrongZip, files, contents),
+          "wrong CRC-32 refused");
+    Check(!ListZip(MakeZip({{"a.txt", std::string(5000, 'a'), 8, {0x03, 0x00}}}), files),
+          "impossible unpacked size refused");
+    // Every damaged copy of the stream is refused, and none reads or writes
+    // outside its buffers (run under a sanitizer to see that).
+    const std::string text = DynamicText();
+    std::vector<unsigned char> out(text.size());
+    unsigned accepted = 0;
+    for (size_t at = 0; at < kDynamicStream.size(); ++at)
+        for (int bit = 0; bit < 8; ++bit) {
+            stream = kDynamicStream;
+            stream[at] ^= static_cast<unsigned char>(1 << bit);
+            if (zip::Inflate(stream.data(), stream.size(), out.data(), out.size()) &&
+                memcmp(out.data(), text.data(), text.size()) != 0 &&
+                zip::Crc32(out.data(), out.size()) ==
+                    zip::Crc32(reinterpret_cast<const unsigned char*>(text.data()), text.size()))
+                ++accepted;
+        }
+    Check(accepted == 0, "damaged streams refused");
 
     if (FILE* file = fopen(realArchive, "rb")) {
         std::vector<unsigned char> real;
@@ -163,13 +272,14 @@ void TestZip(const char* realArchive)
             real.insert(real.end(), buffer, buffer + got);
         fclose(file);
         bool asi = false, loader = false, installer = false;
-        const bool listed = ListStoredZip(real, files);
-        for (const ZipFile& entry : files) {
-            asi |= entry.name == "Timestone.asi" && real[entry.offset] == 'M';
-            loader |= entry.name == "dinput8.dll" && real[entry.offset] == 'M';
-            installer |= entry.name == "TimestoneInstall.exe" && real[entry.offset] == 'M';
+        const bool listed = ListZip(real, files) && ReadZipFiles(real, files, contents);
+        for (size_t i = 0; listed && i < files.size(); ++i) {
+            const bool program = contents[i].size() > 2 && contents[i][0] == 'M';
+            asi |= files[i].name == "Timestone.asi" && program;
+            loader |= files[i].name == "dinput8.dll" && program;
+            installer |= files[i].name == "TimestoneInstall.exe" && program;
         }
-        Check(listed && asi && loader && installer, "the built Timestone.zip lists its three binaries");
+        Check(listed && asi && loader && installer, "the built Timestone.zip unpacks its three binaries");
         printf("%s: %zu files\n", realArchive, files.size());
     } else {
         printf("%s not found; skipped\n", realArchive);
@@ -368,7 +478,7 @@ int main(int argc, char** argv)
 {
     TestVdf();
     TestOverride();
-    TestZip("Timestone.zip");
+    TestZip(argc > 2 ? argv[2] : "Timestone.zip");
     TestRelease("Timestone.asi");
     if (argc > 1) RenderScreens(argv[1]);
     if (g_failures) {
