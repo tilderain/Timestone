@@ -76,6 +76,8 @@ ermaccer- UMVC3Hook
 
 ThirteenAG- Ultimate ASI Loader
 
+Project Slippi - Inspiration and keeping Ganondorf alive
+
 
 
 Those random guys who played with me in an ingame lobby one day
