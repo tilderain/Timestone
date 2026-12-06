@@ -126,6 +126,9 @@ void Rollback_DelayNextFrame(int frames);
 
 // Release rollback slot storage and reset tracking; preserve snapdump history.
 void Rollback_FreeSnapshots();
+// For the memory line: what the rollback snapshots hold, by owner. Call it on
+// the game thread (the one that saves them); it takes no lock.
+void Rollback_DescribeHeldMemory(char* out, size_t size);
 
 // Run the selected gameplay pipeline without native rendering or frame pacing.
 void Rollback_HeadlessTick(uint64_t sMvc3Main);

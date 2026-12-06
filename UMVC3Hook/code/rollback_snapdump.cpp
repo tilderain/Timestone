@@ -36,7 +36,7 @@ namespace {
 
 constexpr uint32_t DUMP_MAGIC = 0x50445355; // USDP
 constexpr uint32_t DUMP_VERSION = 5;
-constexpr int HISTORY_SIZE = 255;
+constexpr int HISTORY_SIZE = int(SNAPDUMP_HISTORY_FRAMES);
 constexpr uint8_t ENCODING_RAW = 0;
 constexpr uint8_t ENCODING_XOR_RLE = 1;
 static_assert(HISTORY_SIZE > ROLLBACK_WINDOW);
@@ -510,6 +510,20 @@ void SnapDump_Reset()
         frame = {};
     }
     g_dumpWritten = false;
+}
+
+size_t SnapDump_HeldMemory(uint32_t* frames, const RollbackUnitSnapshot** storages,
+    size_t capacity, size_t* count)
+{
+    size_t bytes = 0;
+    uint32_t held = 0;
+    for (const HistoryFrame& frame : g_history) {
+        if (frame.storage) { bytes += frame.capacity; ++held; }
+        if (frame.lifetime && storages && count && *count < capacity)
+            storages[(*count)++] = frame.lifetime.get();
+    }
+    if (frames) *frames = held;
+    return bytes;
 }
 
 #endif

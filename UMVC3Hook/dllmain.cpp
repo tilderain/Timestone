@@ -39,6 +39,7 @@
 #include "code/shader_constants.h"
 #include "code/d3d9ex.h"
 #include "code/frame_pacing.h"
+#include "code/mod_heap.h"
 #include "code/exception.h"
 #include "code/environment_log.h"
 #include "code/mk10utils.h"
@@ -869,6 +870,10 @@ void PollKeyboardDirectly()
 
 void InitImGui(LPDIRECT3DDEVICE9 pDevice)
 {
+	// Counted with the rest of the mod's memory (the memory line).
+	ImGui::SetAllocatorFunctions(
+		[](size_t size, void*) { return ModHeap_Alloc(size); },
+		[](void* block, void*) { ModHeap_Free(block); });
 	ImGui::CreateContext();
 	BootTimer_Stamp("ImGui context created");
 	ImGuiIO& io = ImGui::GetIO();
@@ -2719,7 +2724,11 @@ extern "C" __declspec(dllexport) void InitializeASI()
 	SettingsMgr->Init();
 	ApplyProcessPowerPolicy();
 
-	if (enet_initialize() != 0) {
+	// ENet's packets and peers are counted with the rest of the mod's memory.
+	ENetCallbacks enetMemory = {};
+	enetMemory.malloc = [](size_t size) -> void* { return ModHeap_Alloc(size); };
+	enetMemory.free = [](void* block) { ModHeap_Free(block); };
+	if (enet_initialize_with_callbacks(ENET_VERSION, &enetMemory) != 0) {
 		HookLog("UMVC3Hook: Failed to initialize enet!\n");
 	}
 	Replay_Init();

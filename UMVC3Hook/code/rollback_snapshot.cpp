@@ -15,6 +15,7 @@
 #include "rollback_resim.h"
 #include "rollback_cleanup.h"
 #include "rollback_sound.h"
+#include "environment_log.h"
 
 #include <cstdio>
 #include <cstring>
@@ -1440,6 +1441,13 @@ void Rollback_UnpinFrame(int32_t frame)
 
 void Rollback_FreeSnapshots()
 {
+    // The memory line for the moment the snapshots are at their largest: the
+    // lines at game boot and in the lobby are written after this has run.
+    for (const SnapshotSlot& slot : g_slots) {
+        if (!slot.data && !slot.lifetime) continue;
+        EnvironmentLog_Memory("game end");
+        break;
+    }
     RollbackUnit_ClearSnapshots();
     for (int32_t& pinned : g_rollbackPinnedFrames) pinned = -1;
     g_rollbackPinnedCount = 0;
@@ -1472,4 +1480,58 @@ void Rollback_FreeSnapshots()
     Rollback_ResetReSimulation();
     g_regionCache.valid = false;
     // Keep snapdump history intact when freeing live rollback slots.
+}
+
+void Rollback_DescribeHeldMemory(char* out, size_t size)
+{
+    // Capacities, since that is what stays committed. A buffer or storage the
+    // dump history shares with a slot is counted once, under the history.
+    size_t slotBytes = 0, sideBytes = 0;
+    uint32_t slotBuffers = 0;
+    const RollbackUnitSnapshot* storages[ROLLBACK_SLOTS + SNAPDUMP_HISTORY_FRAMES];
+    size_t storageCount = 0;
+#if ROLLBACK_SNAPDUMP_ENABLED
+    uint32_t historyFrames = 0;
+    const size_t historyBytes = SnapDump_HeldMemory(&historyFrames, storages,
+        SNAPDUMP_HISTORY_FRAMES, &storageCount);
+#else
+    const uint32_t historyFrames = 0;
+    const size_t historyBytes = 0;
+#endif
+    for (const SnapshotSlot& slot : g_slots) {
+        if (slot.ownsData && slot.data) { slotBytes += slot.capacity; ++slotBuffers; }
+        sideBytes += slot.characterCollisionParentReferences.capacity() * sizeof(slot.characterCollisionParentReferences[0]) +
+            slot.collisionNodeClones.capacity() * sizeof(slot.collisionNodeClones[0]) +
+            slot.modelRenderStates.capacity() * sizeof(slot.modelRenderStates[0]) +
+            slot.cutins.capacity() * sizeof(slot.cutins[0]) +
+            slot.characterMotionResources.capacity() * sizeof(slot.characterMotionResources[0]);
+        const RollbackUnitSnapshot* storage = slot.lifetime.get();
+        if (storage && std::find(storages, storages + storageCount, storage) == storages + storageCount)
+            storages[storageCount++] = storage;
+    }
+    std::sort(storages, storages + storageCount);
+    storageCount = size_t(std::unique(storages, storages + storageCount) - storages);
+    size_t unitBytes = 0, shotBytes = 0;
+    uint64_t shotRecords = 0;
+    for (size_t i = 0; i < storageCount; ++i) {
+        const RollbackUnitHeldBytes held = RollbackUnit_SnapshotHeldBytes(storages[i]);
+        unitBytes += held.storage;
+        shotBytes += held.shotRecords;
+        shotRecords += held.shotRecordCount;
+    }
+    uint32_t images = 0;
+    const size_t imageBytes = RollbackUnit_ShotGenerationHeldBytes(&images);
+    const auto mb = [](size_t bytes) { return double(bytes) / (1024.0 * 1024.0); };
+    snprintf(out, size,
+        "%.1f MB = rollback slots %.1f (%u buffers, +%.1f side lists), dump history %.1f (%u frames, "
+        "snapdump %s), unit storages %.1f (%u), shot records %.1f (%llu), shot images %.1f (%u)",
+        mb(slotBytes + sideBytes + historyBytes + unitBytes + shotBytes + imageBytes),
+        mb(slotBytes), slotBuffers, mb(sideBytes), mb(historyBytes), historyFrames,
+#if ROLLBACK_SNAPDUMP_ENABLED
+        SnapDump_CaptureEnabled() ? "on" : "off",
+#else
+        "compiled out",
+#endif
+        mb(unitBytes), unsigned(storageCount), mb(shotBytes), (unsigned long long)shotRecords,
+        mb(imageBytes), images);
 }

@@ -63,6 +63,18 @@ void RollbackUnit_RestoreShots(int32_t frame);
 // Identity comes from the registry; no address is ever dereferenced.
 void* RollbackUnit_ResolveUnitReference(int32_t frame, void* saved, void* live);
 
+// For the memory line. What one snapshot storage's buffers hold (capacity, not
+// use): the shot records, live and spare, apart from everything else. Reads the
+// storage only; call it on the thread that saves snapshots.
+struct RollbackUnitHeldBytes {
+    size_t storage = 0, shotRecords = 0;
+    uint32_t shotRecordCount = 0;
+};
+RollbackUnitHeldBytes RollbackUnit_SnapshotHeldBytes(const RollbackUnitSnapshot* snapshot);
+// The shot model images (attached to a generation or spare) and the tables
+// that index generations. Same thread.
+size_t RollbackUnit_ShotGenerationHeldBytes(uint32_t* images);
+
 struct RollbackUnitSnapshotCounts {
     uint32_t shots = 0, effects = 0, shotModels = 0;
 };

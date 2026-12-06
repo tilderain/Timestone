@@ -2662,3 +2662,40 @@ void RollbackUnit_Install()
             EMPTY_EFFECT_QUARANTINE_ENABLED, EMPTY_EFFECT_QUARANTINE_ENABLED && EFFECT_RESTORE_ENABLED,
             SAVED_SHOT_RESTORE_ENABLED, ROLLBACK_UNIT_LOG_ENABLED);
 }
+
+namespace {
+template<class T> size_t HeldBytes(const std::vector<T>& list) { return list.capacity() * sizeof(T); }
+size_t HeldBytes(const ShotState& shot)
+{
+    return HeldBytes(shot.spans) + HeldBytes(shot.payload) + HeldBytes(shot.generations);
+}
+} // namespace
+
+RollbackUnitHeldBytes RollbackUnit_SnapshotHeldBytes(const RollbackUnitSnapshot* snapshot)
+{
+    RollbackUnitHeldBytes held;
+    if (!snapshot) return held;
+    const RollbackUnitSnapshot& s = *snapshot;
+    held.storage = sizeof(s) + HeldBytes(s.members) + HeldBytes(s.effects) + HeldBytes(s.spans) +
+        HeldBytes(s.payload) + HeldBytes(s.shotPending) + HeldBytes(s.constraints) +
+        HeldBytes(s.attackSpaces) + HeldBytes(s.models);
+    for (const auto& list : s.primary) held.storage += HeldBytes(list);
+    for (const auto& list : s.groups) held.storage += HeldBytes(list);
+    for (const auto& list : s.shotLists) held.storage += HeldBytes(list);
+    for (const ModelUnitState& model : s.models) held.storage += HeldBytes(model.spans) + HeldBytes(model.payload);
+    held.shotRecords = HeldBytes(s.shots) + HeldBytes(s.spareShots);
+    for (const ShotState& shot : s.shots) held.shotRecords += HeldBytes(shot);
+    for (const ShotState& shot : s.spareShots) held.shotRecords += HeldBytes(shot);
+    held.shotRecordCount = uint32_t(s.shots.size() + s.spareShots.size());
+    return held;
+}
+
+size_t RollbackUnit_ShotGenerationHeldBytes(uint32_t* images)
+{
+    uint32_t count = uint32_t(g_spareShotImages.size());
+    for (const ShotGeneration& generation : g_shotGenerations)
+        if (generation.image.bytes) ++count;
+    if (images) *images = count;
+    return size_t(count) * ShotModelImageSize + HeldBytes(g_shotGenerations) +
+        g_spareShotImages.capacity() * sizeof(g_spareShotImages[0]);
+}

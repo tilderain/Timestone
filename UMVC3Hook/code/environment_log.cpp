@@ -5,6 +5,8 @@
 #include <psapi.h>
 #include <dxgi1_4.h>
 #include "d3d9ex.h"
+#include "rollback.h"
+#include "mod_heap.h"
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -139,6 +141,23 @@ void DescribeVideoMemory(char* out, size_t size)
     if (!used) snprintf(out, size, "nothing reported");
 }
 
+// Private committed memory, summed region by region. Windows reports the same
+// figure as the process's private bytes; Wine reports zero there, so logs from
+// Linux had only the working set, which the system trims at will.
+uint64_t PrivateCommittedByRegions()
+{
+    uint64_t total = 0;
+    MEMORY_BASIC_INFORMATION region = {};
+    for (uintptr_t address = 0;
+         VirtualQuery(reinterpret_cast<const void*>(address), &region, sizeof(region)) == sizeof(region);) {
+        if (region.State == MEM_COMMIT && region.Type == MEM_PRIVATE) total += region.RegionSize;
+        const uintptr_t next = reinterpret_cast<uintptr_t>(region.BaseAddress) + region.RegionSize;
+        if (next <= address) break;
+        address = next;
+    }
+    return total;
+}
+
 } // namespace
 
 void EnvironmentLog_Memory(const char* when)
@@ -154,15 +173,25 @@ void EnvironmentLog_Memory(const char* when)
     GetProcessHandleCount(self, &handles);
     char video[256];
     DescribeVideoMemory(video, sizeof(video));
+    // What the mod's own snapshot code accounts for; committed growth beyond
+    // this figure's growth is held by something else.
+    const bool counted = process.PrivateUsage != 0;
+    const uint64_t committed = counted ? process.PrivateUsage : PrivateCommittedByRegions();
+    uint64_t modBytes = 0, modBlocks = 0;
+    ModHeap_Totals(&modBytes, &modBlocks);
+    char held[384];
+    Rollback_DescribeHeldMemory(held, sizeof(held));
     // "committed" is what only this process can be holding (private bytes);
     // "commit left" is what Windows can still promise to all programs.
-    HookLog("Memory: %s | process committed %llu MB, in RAM %llu MB | system RAM free %llu MB, "
+    HookLog("Memory: %s | process committed %llu MB%s, in RAM %llu MB | system RAM free %llu MB, "
             "commit left %llu MB | handles %lu, GDI %lu, USER %lu | video: %s | "
-            "9Ex textures with a memory copy %u\n",
-            when, static_cast<uint64_t>(process.PrivateUsage) >> 20,
+            "9Ex textures with a memory copy %u | mod heap %.1f MB in %llu blocks | "
+            "mod snapshots hold %s\n",
+            when, committed >> 20, counted ? "" : " (summed by region)",
             static_cast<uint64_t>(process.WorkingSetSize) >> 20, system.ullAvailPhys >> 20,
             system.ullAvailPageFile >> 20, handles, GetGuiResources(self, GR_GDIOBJECTS),
-            GetGuiResources(self, GR_USEROBJECTS), video, D3D9Ex_StagedTextures());
+            GetGuiResources(self, GR_USEROBJECTS), video, D3D9Ex_StagedTextures(),
+            static_cast<double>(modBytes) / (1024.0 * 1024.0), modBlocks, held);
 }
 
 void EnvironmentLog_Boot()

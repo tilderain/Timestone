@@ -23,5 +23,10 @@ bool SnapDump_WritesEnabled();
 bool SnapDump_WriteHistory(int32_t triggerFrame, const char* relativePath = nullptr);
 bool SnapDump_WriteManualHistory(int32_t frame, const char* timestamp);
 void SnapDump_Reset();
+// For the memory line: the history's snapshot buffers (bytes returned, how many
+// in *frames) and, in `storages`, the lifetime storage each history frame holds.
+size_t SnapDump_HeldMemory(uint32_t* frames, const RollbackUnitSnapshot** storages,
+    size_t capacity, size_t* count);
+inline constexpr size_t SNAPDUMP_HISTORY_FRAMES = 255;
 
 #endif

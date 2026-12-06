@@ -73,6 +73,7 @@ CPP_SRC   := \
 	$(SRCDIR)/code/shader_constants.cpp \
 	$(SRCDIR)/code/d3d9ex.cpp \
 	$(SRCDIR)/code/environment_log.cpp \
+	$(SRCDIR)/code/mod_heap.cpp \
 	$(SRCDIR)/code/frame_pacing.cpp \
 	$(SRCDIR)/code/frame_schedule.cpp \
 	$(SRCDIR)/code/framestepper.cpp \
