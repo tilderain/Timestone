@@ -13,6 +13,7 @@
 #include <cstring>
 
 extern void HookLog(const char* fmt, ...);
+extern "C" bool Pad_SlotIsXInputTwin(uint64_t pad, uint32_t slot);
 
 using lobby::Team;
 
@@ -33,6 +34,13 @@ constexpr uintptr_t SBATTLESETTING_GET_INSTANCE = 0x140004700;
 constexpr uintptr_t SGAMECONFIG_GET_INSTANCE = 0x140001AB0;
 constexpr uintptr_t SMVC3MANAGER_INSTANCE_PTR = 0x140D510A0;
 constexpr size_t MANAGER_PAD_ASSIGN = 0x140; // int32_t[4], pad slot per player index
+constexpr uintptr_t SPAD_INSTANCE_PTR = 0x140E174B8;
+constexpr size_t SPAD_SLOT_BASE = 0x58;
+constexpr size_t SPAD_SLOT_STRIDE = 0x2E0;
+constexpr size_t SPAD_SLOT_ACTIVE = 0x08;
+constexpr size_t SPAD_SLOT_KIND = 0x0B;      // 0 none, 2 DirectInput, others XInput
+constexpr size_t SPAD_SLOT_BUTTONS = 0x164;  // held
+constexpr size_t SPAD_INPUT_SOURCE = 0xC30;  // 0 player 1 from the keyboard, 1 from the pad
 
 constexpr uintptr_t SBATTLESETTING_SET_BATTLE_TYPE = 0x14024E050; // (this, type)
 constexpr uintptr_t SGAMEUI_SET_CSS_STATE = 0x140214AC0;          // (this, state)
@@ -810,6 +818,34 @@ void ReadLocalSide(void* menu)
     g.localValid = true;
 }
 
+// The screen reads player 1 from the one hardware slot it is mapped to, and
+// only while the source byte says "pad". The lobby, the match and the result
+// menu read every slot, so a player whose controller is not on that slot got
+// through all of those and then had only the keyboard here. (Reported
+// 2026-12-04: two XInput slots, the player's pad on slot 1, player 1 on slot
+// 0.) Player 1 is moved to whichever slot has a button held, as the main menu
+// does (FollowActivePad in lobby_flow.cpp); a key press still takes the
+// source back to the keyboard natively.
+void FollowLocalPad(int32_t* pads)
+{
+    const uint64_t pad = *reinterpret_cast<uint64_t*>(_addr(SPAD_INSTANCE_PTR));
+    if (!pad) return;
+    for (int32_t slot = 0; slot < 4; ++slot) {
+        const uint8_t* slotObject =
+            reinterpret_cast<const uint8_t*>(pad + SPAD_SLOT_BASE + slot * SPAD_SLOT_STRIDE);
+        if (!slotObject[SPAD_SLOT_ACTIVE] || !slotObject[SPAD_SLOT_KIND] ||
+            !*reinterpret_cast<const uint32_t*>(slotObject + SPAD_SLOT_BUTTONS))
+            continue;
+        if (pads[0] == slot) return; // the mapped slot is in use; leave it
+        // The DirectInput side of a controller XInput has (controller.cpp).
+        if (Pad_SlotIsXInputTwin(pad, slot)) continue;
+        HookLog("NativeCharSel: local input moved from pad slot %d to %d\n", pads[0], slot);
+        pads[0] = slot;
+        *reinterpret_cast<uint8_t*>(pad + SPAD_INPUT_SOURCE) = 1;
+        return;
+    }
+}
+
 void BeforeTick(void* menu)
 {
     // Both player indices read the local pad, so player 2's side of the
@@ -818,6 +854,7 @@ void BeforeTick(void* menu)
     if (uint64_t manager = *reinterpret_cast<uint64_t*>(_addr(SMVC3MANAGER_INSTANCE_PTR));
         manager && g.saved && !Watching()) {
         int32_t* pads = reinterpret_cast<int32_t*>(manager + MANAGER_PAD_ASSIGN);
+        FollowLocalPad(pads);
         pads[1] = pads[0];
     }
 
