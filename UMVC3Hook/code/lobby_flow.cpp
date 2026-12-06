@@ -2564,6 +2564,89 @@ void CharSelScreenFrame(const Input& input)
     }
 }
 
+// ---------------------------------------------------------------------------
+// The preset list on the game's own arcade and training select screens
+// ---------------------------------------------------------------------------
+// Offline, from the game's main menu, the screen is the game's own and no
+// session is open on it. The list is the same one, on the same button, and a
+// team picked from it goes in as it does in a room match. In training the
+// dummy's team can be picked from it as well, on its side of the screen.
+bool g_offlineSelect = false; // the lobby's units are up on that screen
+
+void CloseOfflineSelect()
+{
+    if (!g_offlineSelect) return;
+    g_offlineSelect = false;
+    g_presetHoldFrames = 0;
+    if (g_ui) g_ui->ClosePresetPicker();
+    charsel::SetOfflinePresetListOpen(false);
+    // With the screen's area gone its units went with it, ours included.
+    if (charsel::OfflineAreaAlive()) Native_Shutdown();
+    else Native_Invalidate();
+    Native_SetDepthBase(0);
+    HookLog("LobbyFlow: offline character select: preset list closed\n");
+}
+
+// The screen asked for another area in its own tick (backing out): the
+// area's units are still alive at this point, whatever sArea says is pending.
+void OnOfflineSelectLeaving()
+{
+    if (!g_offlineSelect) return;
+    g_offlineSelect = false;
+    g_presetHoldFrames = 0;
+    if (g_ui) g_ui->ClosePresetPicker();
+    Native_Shutdown();
+    Native_SetDepthBase(0);
+    HookLog("LobbyFlow: offline character select left; preset list closed\n");
+}
+
+void OfflineCharSelFrame()
+{
+    const bool enabled = g_releasedToMainMenu && g_ui && g_phase == Phase::Lobby && !g_charSelArea;
+    if (!enabled || !charsel::OfflineScreenUp()) {
+        charsel::SetOfflinePresets(enabled, false, &OnOfflineSelectLeaving);
+        CloseOfflineSelect();
+        return;
+    }
+    if (!g_offlineSelect) {
+        g_offlineSelect = true;
+        g_presetHoldFrames = 0;
+        g_ui->ClosePresetPicker();
+        Native_SetDepthBase(kCharSelDepthBase);
+        HookLog("LobbyFlow: offline character select: preset list offered\n");
+    }
+    Canvas* canvas = Native_BeginFrame();
+    charsel::SetOfflinePresets(true, canvas != nullptr, &OnOfflineSelectLeaving);
+    Input input = {};
+    if (!EscMenuImGui_IsOpen()) Native_ReadInput(input, false);
+    const int side = canvas ? charsel::OfflinePresetSide() : -1;
+    if (g_ui->PresetPickerOpen() && side < 0) g_ui->ClosePresetPicker();
+    if (g_ui->PresetPickerOpen()) {
+        Team picked = {};
+        if (g_ui->UpdatePresetPicker(input, &picked)) {
+            uint32_t randomState = RandomSeed();
+            ResolveRandomMembers(picked, randomState);
+            if (!charsel::ApplyOfflineTeam(side, picked))
+                HookLog("LobbyFlow: the picked preset could not be put on the select screen\n");
+        }
+        if (!g_ui->PresetPickerOpen()) g_presetHoldFrames = 3;
+    } else if (side >= 0 && input.menu && !g_presetHoldFrames) {
+        g_ui->OpenPresetPicker();
+    }
+    if (g_presetHoldFrames > 0 && !g_ui->PresetPickerOpen()) --g_presetHoldFrames;
+    charsel::SetOfflinePresetListOpen(g_ui->PresetPickerOpen() || g_presetHoldFrames > 0);
+    if (g_ui->TakePrefsDirty()) SavePrefs(g_ui->Prefs());
+    Native_PlaySfx(g_ui->TakeSfx());
+    if (canvas) {
+        if (g_ui->PresetPickerOpen())
+            g_ui->DrawPresetPicker(*canvas);
+        else if (side >= 0)
+            canvas->Text("START: TEAM PRESETS", side == 0 ? 40.0f : 1240.0f, 700.0f, 0.62f,
+                         side == 0 ? A_ML : A_MR, Color{1.0f, 1.0f, 1.0f, 0.9f});
+        Native_EndFrame();
+    }
+}
+
 // The spectator overlay's two lines at the level chosen: the set score, and
 // under it the state of the feed. Full has both; compact
 // only the feed's state, and only when it is lost or waiting (not catching
@@ -3808,6 +3891,8 @@ void LobbyFlow_GameTick()
     if (g_phase == Phase::InMatch || g_phase == Phase::Returning) PumpSpectate();
     if (g_phase != Phase::InMatch) {
         g_returnRequested.store(false, std::memory_order_relaxed);
+        // The game's own arcade or training select, from its main menu.
+        OfflineCharSelFrame();
         return;
     }
 

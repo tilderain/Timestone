@@ -798,3 +798,45 @@ Still unread, and needed before writing it:
   select area when the local versus sequence is through or 12 s later.
   Backing out by the players, the slot no longer starting for 4 s, a seat
   from a queue or the cancel button returns to the room.
+
+## The preset list offline: arcade and training (built 2026-12-06, not run)
+
+Asked for by the user: the list also on the game's own select screen when it
+is reached from the main menu for ARCADE or TRAINING. No session is opened;
+the screen stays the game's.
+
+Read for it:
+
+- `sBattleSetting__getGameMode` `0x1400044B0`: 1 arcade, 5 training.
+- Training runs both teams from the one pad. `slotState246` gives team 1 the
+  cursor only once team 0's state is above 10, and a step back from team 1's
+  first member puts team 0 back at state 7.
+- Arcade walks team 1 through by itself (`slotState246`, game mode 1).
+- A reserve unit that has been taken starts a 40-frame count at
+  `uMenuChrSel +0x2EC` (`float[2]`) and then state 8, which waits on the
+  widget: killing the widget in that window would leave the slot in state 8.
+- `uMenuChrSel__commitCharSelectionForSlot` is what the game itself calls for
+  either team in these modes, including the arcade events that take one
+  character only.
+- `sArea +0x703C` is the count of running areas and `+0x7048` their pointers,
+  leaf last; the leaf's DTI (vtable `+0x20`) says whether `aChrSelect` is
+  still the running area.
+
+What was built:
+
+- `native_charsel.cpp`, "Offline": with no session, the tick hook notes the
+  screen when the mode is 1 or 5, kills the reserve widgets once the list can
+  be drawn (not one being taken), and applies a picked team with the same
+  commit as a room match. `slotState246`, `slotState357` and the assist
+  list's input are held while the list is open. The side offered is team 0
+  while it is on the roster, and in training team 1 after it.
+- `lobby_flow.cpp`, `OfflineCharSelFrame`, from `LobbyFlow_GameTick` while the
+  lobby is released to the main menu: the lobby's native units at the select
+  screen's depth, Start opens the list, `ApplyOfflineTeam`. The units are
+  shut down when the selection is over (the tick stops), and from inside the
+  tick when the screen asks for another area (backing out).
+- Only with the native lobby on: the list is the lobby's.
+
+To be seen in game: the list over the arcade and training screens, a preset
+going in for the player and for the training dummy, backing out to the main
+menu with the list's units up, and the lobby reopening cleanly afterwards.

@@ -26,6 +26,9 @@ namespace {
 constexpr uintptr_t SAREA_INSTANCE_PTR = 0x140E17A80;
 constexpr size_t SAREA_VT_REQUEST_TRANSITION = 0x50;
 constexpr size_t SAREA_PENDING_DTI = 0x7040;
+constexpr size_t SAREA_ACTIVE_COUNT = 0x703C; // int32_t, areas in the running chain
+constexpr size_t SAREA_ACTIVE = 0x7048;       // cArea*[8], the leaf last
+constexpr size_t MTOBJECT_VT_GET_DTI = 0x20;
 constexpr uintptr_t ACHRSELECT_DTI = 0x140D50128;
 constexpr uintptr_t ATITLE_DTI = 0x140D506E8;
 
@@ -43,6 +46,9 @@ constexpr size_t SPAD_SLOT_BUTTONS = 0x164;  // held
 constexpr size_t SPAD_INPUT_SOURCE = 0xC30;  // 0 player 1 from the keyboard, 1 from the pad
 
 constexpr uintptr_t SBATTLESETTING_SET_BATTLE_TYPE = 0x14024E050; // (this, type)
+constexpr uintptr_t SBATTLESETTING_GET_GAME_MODE = 0x1400044B0;   // (this) -> battle type
+constexpr int32_t kModeArcade = 1;
+constexpr int32_t kModeTraining = 5;
 constexpr uintptr_t SGAMEUI_SET_CSS_STATE = 0x140214AC0;          // (this, state)
 // While set, aChrSelect::final drops every character archive on its way out.
 // The game clears it just before it enters a battle from this screen.
@@ -124,6 +130,9 @@ constexpr size_t MENU_WAIT_COUNT = 0x2CC;   // float[2]
 // The reserve unit a team was filled from, -1 for none; the versus sequence
 // records it in the license profile as the unit last used.
 constexpr size_t MENU_RESERVE_ID = 0x2F4;   // int32_t[2]
+// Frames left of a reserve unit's "taken" animation (slotState246 starts it at
+// 40 and moves the slot to state 8, which then waits on the unit).
+constexpr size_t MENU_RESERVE_TIMER = 0x2EC; // float[2]
 constexpr size_t OPTION_STATE = 0x09;       // 4 stage row, 6 option rows, 0xC done
 constexpr size_t OPTION_ROW = 0x0A;
 constexpr size_t OPTION_BG_MAIN = 0x1C8;
@@ -670,9 +679,29 @@ void PlayTeamCompleteSounds(int team)
     PlayVoice(6, team == 0 ? 0x54 : 0x86, team);
 }
 
-// Puts a whole team on the local side through the game's own reserve-unit
-// path (uMenuChrSel__commitCharSelectionForSlot): all three records, the
-// card, the archives, and the slot at "team complete".
+// Puts a whole team on one side through the game's own reserve-unit path
+// (uMenuChrSel__commitCharSelectionForSlot): all three records, the card, the
+// archives, and the slot at "team complete".
+void CommitSide(void* menu, void* gameUi, int side, const Team& team)
+{
+    g.overrideTeam = team;
+    g.commitOverride = true;
+    using Commit = void(__fastcall*)(void*, uint32_t, int32_t);
+    Native<Commit>(MENU_COMMIT_RESERVE)(menu, static_cast<uint32_t>(side), 0);
+    g.commitOverride = false;
+    Field<int32_t>(menu, MENU_RESERVE_ID + 4 * side) = -1; // it was not a reserve unit
+    // The commit sets the menu's copy of the state; the tick takes it from
+    // sGameUI.
+    Field<int32_t>(gameUi, SGAMEUI_SLOT_STATE + 4 * side) =
+        Field<int32_t>(menu, MENU_MODE + 4 * side);
+    // What taking a reserve unit sounds like in the game: the decide cue
+    // (slotState246, 0x140364C50), then the team-complete cue and the
+    // announcer (uMenuChrSelReserveUnit__processSelectionInput, 0x14037AC80).
+    PlayVoice(1, side == 0 ? 9 : 0x0F, side);
+    PlayVoice(6, side == 0 ? 0x91 : 0x9B, side);
+    PlayVoice(6, side == 0 ? 0x54 : 0x86, side);
+}
+
 void CommitLocalTeam(void* menu, const Team& team, uint8_t randomMask)
 {
     void* gameUi = Instance(SGAMEUI_GET_INSTANCE);
@@ -690,22 +719,7 @@ void CommitLocalTeam(void* menu, const Team& team, uint8_t randomMask)
     }
     g.localRandomMask = randomMask & 7;
     g.randomMaskGiven = true;
-    g.overrideTeam = team;
-    g.commitOverride = true;
-    using Commit = void(__fastcall*)(void*, uint32_t, int32_t);
-    Native<Commit>(MENU_COMMIT_RESERVE)(menu, static_cast<uint32_t>(local), 0);
-    g.commitOverride = false;
-    Field<int32_t>(menu, MENU_RESERVE_ID + 4 * local) = -1; // it was not a reserve unit
-    // The commit sets the menu's copy of the state; the tick takes it from
-    // sGameUI.
-    Field<int32_t>(gameUi, SGAMEUI_SLOT_STATE + 4 * local) =
-        Field<int32_t>(menu, MENU_MODE + 4 * local);
-    // What taking a reserve unit sounds like in the game: the decide cue
-    // (slotState246, 0x140364C50), then the team-complete cue and the
-    // announcer (uMenuChrSelReserveUnit__processSelectionInput, 0x14037AC80).
-    PlayVoice(1, local == 0 ? 9 : 0x0F, local);
-    PlayVoice(6, local == 0 ? 0x91 : 0x9B, local);
-    PlayVoice(6, local == 0 ? 0x54 : 0x86, local);
+    CommitSide(menu, gameUi, local, team);
     HookLog("NativeCharSel: local team put in (%d/%d/%d), slot state %d\n", team.chars[0],
             team.chars[1], team.chars[2], Field<int32_t>(menu, MENU_MODE + 4 * local));
 }
@@ -899,6 +913,130 @@ void BeforeTick(void* menu)
 }
 
 // ---------------------------------------------------------------------------
+// Offline: the preset list on the game's own arcade and training screens
+// ---------------------------------------------------------------------------
+// No session here. The screen is the game's, from its own main menu; all that
+// is added is the preset list, as in a room match: the step-through reserve
+// picker gives way to it and a team picked from it goes in through the same
+// commit. Arcade has the player on team 0. In training the one pad picks team
+// 0 and then the dummy's (slotState246 gives team 1 the cursor once team 0's
+// state is past 10).
+struct Offline {
+    bool enabled = false;   // the caller wants the list there
+    bool listReady = false; // ...and can draw it: only then is the game's picker taken away
+    void (*onLeave)() = nullptr;
+    void* menu = nullptr;   // the screen, while its slot machine is seen running
+    uint32_t menuFrame = 0;
+    int32_t mode = 0;
+    bool listOpen = false;
+    bool teamPending = false;
+    int pendingSide = 0;
+    Team pendingTeam = {};
+};
+Offline g_off;
+
+bool IsRosterState(int32_t state) { return state == 2 || state == 4 || state == 6; }
+
+// The team the pad is picking a character for right now, -1 for neither.
+int OfflinePickingSide(int32_t mode)
+{
+    void* gameUi = Instance(SGAMEUI_GET_INSTANCE);
+    if (!gameUi) return -1;
+    const int32_t first = Field<int32_t>(gameUi, SGAMEUI_SLOT_STATE);
+    const int32_t second = Field<int32_t>(gameUi, SGAMEUI_SLOT_STATE + 4);
+    if (IsRosterState(first)) return 0;
+    if (mode == kModeTraining && first > 10 && IsRosterState(second)) return 1;
+    return -1;
+}
+
+// The select screen's area is the one running: its units, and the list's
+// among them, are alive.
+bool SelectAreaAlive()
+{
+    const uint64_t area = *reinterpret_cast<uint64_t*>(_addr(SAREA_INSTANCE_PTR));
+    if (!area) return false;
+    const int32_t count = *reinterpret_cast<int32_t*>(area + SAREA_ACTIVE_COUNT);
+    if (count < 1 || count > 8) return false;
+    void* leaf = *reinterpret_cast<void**>(area + SAREA_ACTIVE + 8 * (count - 1));
+    if (!leaf) return false;
+    using GetDti = void*(__fastcall*)(void*);
+    return (*reinterpret_cast<GetDti*>(*reinterpret_cast<uint8_t**>(leaf) + MTOBJECT_VT_GET_DTI))(
+               leaf) == reinterpret_cast<void*>(_addr(ACHRSELECT_DTI));
+}
+
+// ...and nothing has been asked for in its place.
+bool SelectAreaStands()
+{
+    const uint64_t area = *reinterpret_cast<uint64_t*>(_addr(SAREA_INSTANCE_PTR));
+    return area && !*reinterpret_cast<uint64_t*>(area + SAREA_PENDING_DTI) && SelectAreaAlive();
+}
+
+void OfflineBeforeTick(void* menu)
+{
+    void* battleSetting = Instance(SBATTLESETTING_GET_INSTANCE);
+    using GetMode = int32_t(__fastcall*)(void*);
+    const int32_t mode =
+        battleSetting ? Native<GetMode>(SBATTLESETTING_GET_GAME_MODE)(battleSetting) : -1;
+    // (Not once the screen has asked for another area: it is on its way out.)
+    if (!g_off.enabled || (mode != kModeArcade && mode != kModeTraining) || !SelectAreaStands()) {
+        g_off.menu = nullptr;
+        g_off.teamPending = false;
+        return;
+    }
+    if (g_off.menu != menu)
+        HookLog("NativeCharSel: offline select screen (battle type %d); presets offered\n", mode);
+    g_off.menu = menu;
+    g_off.menuFrame = g.frame;
+    g_off.mode = mode;
+    if (!g_off.listReady) return;
+
+    // The game's step-through reserve picker gives way to the preset list.
+    // Not one that has just been taken: its slot is waiting on it (state 8).
+    for (int team = 0; team < 2; ++team) {
+        void*& unit = Field<void*>(menu, MENU_RESERVE_UNIT + 8 * team);
+        if (!unit) continue;
+        if (Field<int32_t>(menu, MENU_MODE + 4 * team) == 8 ||
+            Field<float>(menu, MENU_RESERVE_TIMER + 4 * team) > 0.0f)
+            continue;
+        if (UnitAlive(unit)) {
+            using Kill = void(__fastcall*)(void*);
+            (*reinterpret_cast<Kill*>(*reinterpret_cast<uint8_t**>(unit) + CUNIT_VT_KILL))(unit);
+        }
+        unit = nullptr;
+    }
+
+    if (!g_off.teamPending) return;
+    g_off.teamPending = false;
+    void* gameUi = Instance(SGAMEUI_GET_INSTANCE);
+    const int side = g_off.pendingSide;
+    if (!gameUi || OfflinePickingSide(mode) != side || !IsValidTeam(g_off.pendingTeam)) {
+        HookLog("NativeCharSel: the picked preset could not be put in (team %d)\n", side);
+        return;
+    }
+    CommitSide(menu, gameUi, side, g_off.pendingTeam);
+    HookLog("NativeCharSel: preset put in for team %d (%d/%d/%d), slot state %d\n", side,
+            g_off.pendingTeam.chars[0], g_off.pendingTeam.chars[1], g_off.pendingTeam.chars[2],
+            Field<int32_t>(menu, MENU_MODE + 4 * side));
+}
+
+// The screen asked for another area during its own tick (backing out to the
+// title): the caller's units go now, while the area's are still there.
+void OfflineAfterTick()
+{
+    if (!g_off.menu || SelectAreaStands()) return;
+    g_off.menu = nullptr;
+    g_off.listOpen = false;
+    g_off.teamPending = false;
+    if (g_off.onLeave) g_off.onLeave();
+}
+
+// The preset list is over the screen: nobody picks under it.
+bool OfflineHeld()
+{
+    return !g.active && g_off.menu && (g_off.listOpen || g_off.teamPending);
+}
+
+// ---------------------------------------------------------------------------
 // Hooks
 // ---------------------------------------------------------------------------
 using MenuTick = uint64_t(__fastcall*)(void*, uint64_t, uint64_t, uint64_t);
@@ -929,7 +1067,12 @@ bool TeamHeld(uint32_t team)
 uint64_t __fastcall Hook_Tick(void* menu, uint64_t a, uint64_t b, uint64_t c)
 {
     if (Frozen()) return 1; // "still selecting": nothing moves
-    if (!g.active) return g_originalTick(menu, a, b, c);
+    if (!g.active) {
+        OfflineBeforeTick(menu);
+        const uint64_t result = g_originalTick(menu, a, b, c);
+        OfflineAfterTick();
+        return result;
+    }
     g.menu = menu;
     g.menuFrame = g.frame;
     if (g.status == Status::Opening) {
@@ -985,7 +1128,7 @@ void SeedDrawRng()
 uint64_t __fastcall Hook_State246(void* menu, uint32_t team, uint32_t member, uint64_t state,
                                   void* record, void* field)
 {
-    if (TeamHeld(team)) return 1;
+    if (TeamHeld(team) || OfflineHeld()) return 1;
     if (!g.active) return g_originalState246(menu, team, member, state, record, field);
 
     uint32_t* global = reinterpret_cast<uint32_t*>(_addr(GLOBAL_RNG_STATE));
@@ -1008,7 +1151,7 @@ uint64_t __fastcall Hook_State246(void* menu, uint32_t team, uint32_t member, ui
 
 uint64_t __fastcall Hook_State357(void* menu, uint32_t team, int32_t member, uint64_t r9)
 {
-    return TeamHeld(team) ? 1 : g_originalState357(menu, team, member, r9);
+    return TeamHeld(team) || OfflineHeld() ? 1 : g_originalState357(menu, team, member, r9);
 }
 
 // "Team complete" natively loads the battle's archives and, for the team
@@ -1112,7 +1255,7 @@ uint64_t __fastcall Hook_OptionMask(void* page, uint64_t mask)
 
 uint64_t __fastcall Hook_AssistCapture(void* widget, uint32_t team, uint32_t* out)
 {
-    if (Frozen() || TeamHeld(team)) {
+    if (Frozen() || TeamHeld(team) || OfflineHeld()) {
         // What the game's own "this side is not yours" exit leaves.
         out[0] = 0xFFFFFFFFu;
         out[1] = 0;
@@ -1482,6 +1625,46 @@ bool ApplyLocalTeam(const Team& team, uint8_t randomMask)
     g.pendingTeam = team;
     g.pendingRandomMask = randomMask & 7;
     g.teamPending = true;
+    return true;
+}
+
+void SetOfflinePresets(bool enabled, bool listReady, void (*onLeave)())
+{
+    g_off.enabled = enabled;
+    g_off.listReady = enabled && listReady;
+    g_off.onLeave = onLeave;
+    if (!enabled) {
+        g_off.menu = nullptr;
+        g_off.listOpen = false;
+        g_off.teamPending = false;
+    }
+}
+
+bool OfflineScreenUp()
+{
+    return !g.active && g_off.enabled && g_off.menu && g.frame - g_off.menuFrame <= 2 &&
+           SelectAreaStands();
+}
+
+bool OfflineAreaAlive() { return SelectAreaAlive(); }
+
+int OfflinePresetSide()
+{
+    if (!OfflineScreenUp() || !g_off.listReady || g_off.teamPending) return -1;
+    return OfflinePickingSide(g_off.mode);
+}
+
+void SetOfflinePresetListOpen(bool open)
+{
+    g_off.listOpen = open && g_off.menu;
+}
+
+bool ApplyOfflineTeam(int side, const Team& team)
+{
+    if (OfflinePresetSide() != side || side < 0 || !IsValidTeam(team)) return false;
+    g_off.pendingTeam = team;
+    g_off.pendingSide = side;
+    g_off.teamPending = true;
     return true;
 }
 

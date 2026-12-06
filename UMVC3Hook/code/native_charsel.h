@@ -113,6 +113,27 @@ void SetPresetListOpen(bool open);
 // caller drew them.
 bool ApplyLocalTeam(const lobby::Team& team, uint8_t randomMask);
 
+// --- Offline -----------------------------------------------------------------
+// The same preset list on the game's own arcade and training select screens,
+// reached from its main menu. No session: the screen is left to the game, less
+// its step-through reserve picker, which the list replaces once it can be
+// drawn (`listReady`). `onLeave` is called from inside the screen's tick when
+// it asks for another area, while its units are still alive. Call every tick.
+void SetOfflinePresets(bool enabled, bool listReady, void (*onLeave)());
+// One of those two screens is up and picking (not yet its versus sequence).
+bool OfflineScreenUp();
+// The select screen's area is still the running one: units made on it are
+// alive.
+bool OfflineAreaAlive();
+// The team the list can be opened for now: 0 the player's, 1 the training
+// dummy's, -1 while no character is being picked.
+int OfflinePresetSide();
+// While set, nothing is picked on the screen: the list is on top of it.
+void SetOfflinePresetListOpen(bool open);
+// Puts a whole team (no random members left in it) on that side and completes
+// it, at the screen's next tick.
+bool ApplyOfflineTeam(int side, const lobby::Team& team);
+
 // True for a character both the game and this build can put in a match.
 bool IsSelectableCharacter(int32_t characterId);
 
