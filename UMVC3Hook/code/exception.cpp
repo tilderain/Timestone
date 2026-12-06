@@ -1256,7 +1256,7 @@ LONG HandleException(PEXCEPTION_POINTERS info, bool catastrophicOnly, const char
     if (!IsAutoTestProcess()) {
         char message[MAX_PATH + 96] = {};
         std::snprintf(message, sizeof(message),
-            "The game just freaking crashed! Crash log available at %s", crashLogPath);
+            "The game just freaking crashed! Please upload the crash log to the bug-report channel!! Crash log available at %s", crashLogPath);
         MessageBoxA(nullptr, message, "UMVC3Hook Crash",
                     MB_OK | MB_ICONERROR | MB_SYSTEMMODAL);
         OpenCrashLog(crashLogPath);
