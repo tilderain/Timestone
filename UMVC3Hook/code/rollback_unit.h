@@ -35,6 +35,10 @@ void RollbackUnit_Marker(const char* event, int32_t frame);
 void RollbackUnit_Flush();
 // Crash-only, nonblocking queue snapshot. Does not inspect native object memory.
 void RollbackUnit_WritePending(FILE* file);
+// Crash-only, nonblocking. What the lifetime system holds for an address: the
+// unit's identity, and every graph generation and live snapshot whose saved
+// spans cover it (a restore of those writes there). Reads bookkeeping only.
+void RollbackUnit_DescribeAddress(FILE* file, const char* label, uintptr_t address);
 // Request final drain at main-tick entry; poll until retained objects and logs drain.
 bool RollbackUnit_FinishCapture();
 // Snapshot census, generation leases, and shared graph/scheduler restoration.

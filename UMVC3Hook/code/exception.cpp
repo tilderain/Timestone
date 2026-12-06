@@ -771,6 +771,66 @@ void WriteCrashObjectCandidates(FILE* file, const CONTEXT* context,
 #endif
 }
 
+// The bytes of each named object a register points at, and what the unit
+// lifetime system holds for every register address. A fault on a field that no
+// native path leaves in that state (crash of 2026-12-04: a particle generator's
+// +0x218 read as 1) needs the rest of the object and its snapshot ownership to
+// tell a stale restore from a freed block.
+void WriteCrashObjectMemory(FILE* file, const CONTEXT* context)
+{
+#if defined(_M_X64) || defined(__x86_64__)
+    struct RegisterValue {
+        const char* name;
+        uintptr_t value;
+    };
+    const RegisterValue values[] = {
+        {"RAX", context->Rax}, {"RBX", context->Rbx},
+        {"RCX", context->Rcx}, {"RDX", context->Rdx},
+        {"RSI", context->Rsi}, {"RDI", context->Rdi},
+        {"R8", context->R8}, {"R9", context->R9},
+        {"R10", context->R10}, {"R11", context->R11},
+        {"R12", context->R12}, {"R13", context->R13},
+        {"R14", context->R14}, {"R15", context->R15},
+    };
+    constexpr size_t objectBytes = 0x2C0; // A uGameEffect; a particle generator is 0x240.
+    constexpr size_t rowBytes = 32;
+
+    std::fprintf(file, "rollback state: resimulating=%d resim_frame=%d post_resim_frame=%d\n",
+                 g_isResimulating ? 1 : 0, g_resimulateCurrentFrame, g_postResimFrame);
+    std::fprintf(file, "register objects (memory and unit lifetime):\n");
+    for (size_t i = 0; i < sizeof(values) / sizeof(values[0]); ++i) {
+        const uintptr_t value = values[i].value;
+        if (value < 0x10000 || !IsReadableRange(value, sizeof(uintptr_t)))
+            continue;
+        bool duplicate = false;
+        for (size_t previous = 0; previous < i; ++previous)
+            duplicate |= values[previous].value == value;
+        if (duplicate)
+            continue;
+
+        RollbackUnit_DescribeAddress(file, values[i].name, value);
+        char dtiName[96] = {};
+        if (!TryGetObjectDtiName(value, dtiName, sizeof(dtiName)))
+            continue;
+        std::fprintf(file, "  %s=0x%016llX dti=\"%s\"\n", values[i].name,
+                     static_cast<unsigned long long>(value), dtiName);
+        for (size_t offset = 0; offset < objectBytes; offset += rowBytes) {
+            if (value > UINTPTR_MAX - offset - rowBytes ||
+                !IsReadableRange(value + offset, rowBytes))
+                break;
+            const auto* bytes = reinterpret_cast<const unsigned char*>(value + offset);
+            std::fprintf(file, "    +0x%03llX:", static_cast<unsigned long long>(offset));
+            for (size_t byte = 0; byte < rowBytes; ++byte)
+                std::fprintf(file, "%s%02X", byte % 8 == 0 ? " " : "", bytes[byte]);
+            std::fprintf(file, "\n");
+        }
+    }
+#else
+    (void)context;
+    std::fprintf(file, "register objects: <unsupported architecture>\n");
+#endif
+}
+
 void WriteStackObjectCandidates(FILE* file, const CONTEXT* context,
                                 const CrashCharacter* characters,
                                 size_t characterCount)
@@ -1167,6 +1227,10 @@ LONG HandleException(PEXCEPTION_POINTERS info, bool catastrophicOnly, const char
         WriteRealStackWhenPivoted(file, context);
         WriteOwnCodeIntegrity(file);
         HookLogWriteRecent(file);
+        // After everything a report already had: this reads object memory and
+        // the lifetime tables, so a fault in here costs none of the above.
+        std::fflush(file);
+        WriteCrashObjectMemory(file, context);
         RollbackUnit_WritePending(file);
         WriteLoadedModules(file);
         std::fprintf(file, "=== end crash ===\n");

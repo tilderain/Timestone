@@ -639,6 +639,11 @@ void Birth(void* object, Kind kind)
     } else {
         Identity* entry = Find(object, true);
         if (entry) {
+            // The old object was freed while graphs of it are still retained:
+            // a restore of those would write into this new unit's memory.
+            if (HasGraphGenerations(*entry)) LIFE_FAIL("birth would replace an identity with retained effect generations",
+                LIFE_VALUE(object), LIFE_VALUE(entry->object), LIFE_VALUE(entry->id), LIFE_VALUE(entry->graph),
+                LIFE_VALUE(entry->snapshots), LIFE_VALUE(entry->dependencies));
             if (entry->occupancy == Occupancy::Live) ++g_reusedLive;
             *entry = {object, ++g_nextId, Read<uintptr_t>(object, 0), kind, Occupancy::Live};
             ActivateIdentity(*entry);
@@ -1141,6 +1146,10 @@ void CollectGraphGenerations()
         }
         RollbackUnitFailureScope failureScope("effect.graph.collect", graph.owner, graph.ownerId);
         Identity* owner = Find(graph.owner, false);
+        // The release below runs through this object: it must still be the owner.
+        if (!owner || owner->id != graph.ownerId) LIFE_FAIL("effect graph lost its owning allocation identity",
+            LIFE_VALUE(slot), LIFE_VALUE(graph.id), LIFE_VALUE(graph.owner), LIFE_VALUE(graph.ownerId),
+            LIFE_VALUE(owner ? owner->id : 0), LIFE_VALUE(graph.snapshots), LIFE_VALUE(graph.attached));
         graph.collecting = true;
         const bool detached = !graph.attached;
         if (graph.attached) owner->graph = -1;
@@ -2096,7 +2105,24 @@ void RollbackUnit_RestoreEffects(int32_t frame)
     for (size_t i = 0; i < count; ++i) {
         const auto& saved = manifest.effects[i];
         Identity* current = Find(saved.object, false);
+        LIFE_REQUIRE(current && current->id == saved.id &&
+            (current->snapshots & (uint32_t(1) << slot)) &&
+            !(current->occupancy != Occupancy::Live && current->occupancy != Occupancy::Quarantined));
         if (saved.graph >= 0) {
+            // Ownership, checked before anything is written: the generation this
+            // snapshot leased has not expired or been replaced in its slot, and
+            // every span to be copied is one of that generation's allocations.
+            LIFE_REQUIRE(size_t(saved.graph) < GenerationCapacity);
+            const auto& graph = g_generations[saved.graph];
+            LIFE_REQUIRE(graph.id == saved.generation && graph.ownerId == saved.id &&
+                (graph.snapshots & (uint32_t(1) << slot)) &&
+                graph.spanCount == saved.spanCount && saved.spanBegin <= manifest.spanCount() &&
+                saved.spanCount <= manifest.spanCount() - saved.spanBegin);
+            for (size_t j = 0; j < saved.spanCount; ++j) {
+                const auto& span = manifest.spans[saved.spanBegin + j];
+                LIFE_REQUIRE(Body(graph).spans[j].address == span.address && Body(graph).spans[j].size == span.size &&
+                    span.offset <= manifest.payloadBytes() && span.size <= manifest.payloadBytes() - span.offset);
+            }
             if (current->graph < 0 && (Read<void*>(saved.object, 0x218) ||
                 Read<void*>(saved.object, 0x220) || Read<void*>(saved.object, 0x228))) {
                 // No generation owns this newer graph. Dispose it normally,
@@ -2439,6 +2465,58 @@ void RollbackUnit_WritePending(FILE* file)
                      u(e.object), u(e.birthVtable), e.flags, u(e.caller), e.snapshots,
                      u(e.a), u(e.b), u(e.c), u(e.d));
     }
+}
+
+void RollbackUnit_DescribeAddress(FILE* file, const char* label, uintptr_t address)
+{
+    if constexpr (!ROLLBACK_UNIT_ENABLED) return;
+    if (!file || !g_rollbackUnitEnabled.load(std::memory_order_relaxed)) return;
+    if (!TryAcquireSRWLockExclusive(&g_lock)) {
+        std::fprintf(file, "  %s lifetime: lock busy\n", label);
+        return;
+    }
+    const auto u = [](uint64_t value) { return static_cast<unsigned long long>(value); };
+    const auto inside = [&](const GraphSpan& span) {
+        return span.size && address - uintptr_t(span.address) < span.size;
+    };
+    if (const Identity* identity = Find((void*)address, false)) {
+        static const char* const occupancy[] = {"empty", "live", "tombstone", "quarantined", "collecting"};
+        std::fprintf(file, "  %s lifetime: unit id=%llu kind=%s occupancy=%s snapshots=0x%X dependencies=0x%X "
+                     "graph=%d restoreOwned=%d next_id=%llu\n", label, u(identity->id),
+                     identity->kind == Kind::Shot ? "shot" : (identity->kind == Kind::Effect ? "effect" : "unit"),
+                     occupancy[size_t(identity->occupancy)], identity->snapshots, identity->dependencies,
+                     identity->graph, identity->restoreOwned, u(g_nextId));
+    }
+    // Spans as first captured: a graph's allocations do not move while it exists.
+    for (size_t slot = 0; slot < g_generationHighWater; ++slot) {
+        const auto& graph = g_generations[slot];
+        if (!graph.id) continue;
+        const auto& body = Body(graph);
+        for (size_t i = 0; i < graph.spanCount; ++i) {
+            if (!inside(body.spans[i])) continue;
+            std::fprintf(file, "  %s lifetime: +0x%llX into span %zu (0x%llX size 0x%X) of generation %llu slot %zu "
+                         "owner=0x%llX owner_id=%llu attached=%d collecting=%d leases=0x%X\n", label,
+                         u(address - uintptr_t(body.spans[i].address)), i, u(uintptr_t(body.spans[i].address)),
+                         body.spans[i].size, u(graph.id), slot, u(uintptr_t(graph.owner)), u(graph.ownerId),
+                         graph.attached, graph.collecting, graph.snapshots);
+        }
+    }
+    for (size_t slot = 0; slot < ROLLBACK_SLOTS; ++slot) {
+        const auto* manifest = g_liveSnapshots[slot];
+        if (!manifest || !manifest->valid) continue;
+        for (const auto& effect : manifest->effects) {
+            for (size_t i = 0; i < effect.spanCount; ++i) {
+                const auto& span = manifest->spans[effect.spanBegin + i];
+                if (!inside(span)) continue;
+                std::fprintf(file, "  %s lifetime: +0x%llX into span %zu (0x%llX size 0x%X) of snapshot frame %d "
+                             "slot %zu effect=0x%llX id=%llu generation %llu slot %d\n", label,
+                             u(address - uintptr_t(span.address)), i, u(uintptr_t(span.address)), span.size,
+                             manifest->frame, slot, u(uintptr_t(effect.object)), u(effect.id),
+                             u(effect.generation), effect.graph);
+            }
+        }
+    }
+    ReleaseSRWLockExclusive(&g_lock);
 }
 
 void RollbackUnit_Flush()
