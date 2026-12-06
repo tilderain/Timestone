@@ -9,6 +9,7 @@
 #include "mk10utils.h"
 #include "d3d9reset.h"
 #include "steam_transport.h"
+#include "text_filter.h"
 #include "steam_lobby.h"
 #include "LaunchMenu_settings.h"
 #include "controller.h"
@@ -682,8 +683,10 @@ void LiveBenchmark_Draw()
         const char* localName = SteamLobby_GetLocalUsername();
         const char* peerName = snapshot.connected && SteamTransport_IsActive()
             ? SteamLobby_GetPeerUsername() : nullptr;
-        ImGui::TableSetupColumn(localName && localName[0] ? localName : "You");
-        ImGui::TableSetupColumn(peerName && peerName[0] ? peerName :
+        const ShownText localShown(TextFilterKind::Name, SteamRoom_GetLocalId(), localName);
+        const ShownText peerShown(TextFilterKind::Name, SteamLobby_GetPeerSteamId(), peerName);
+        ImGui::TableSetupColumn(localName && localName[0] ? localShown.c_str() : "You");
+        ImGui::TableSetupColumn(peerName && peerName[0] ? peerShown.c_str() :
             !snapshot.connected && peerTime ? "Opp. (left)" : "Opp.");
         ImGui::TableHeadersRow();
         ImGui::TableNextRow();

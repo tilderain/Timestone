@@ -2572,13 +2572,14 @@ const char* LobbyUi::DrawBrowse(Canvas& canvas) const
         const Tex hostIcon = result.hostIcon > kIconSteam || result.hostId
             ? IconTex(result.hostId, result.hostIcon) : TEX_USER_ICON;
         r.Sprite(hostIcon, 104.0f, y, 38.0f, 38.0f, kFullUv, A_ML);
-        r.TextFit(result.name, 152.0f, y, 0.86f, 420.0f, A_ML,
+        r.TextFit(ShownName(service_, result.hostId, result.name), 152.0f, y, 0.86f, 420.0f, A_ML,
                   result.friendsOnly ? kGreen : kText);
+        const ShownName host(service_, result.hostId, result.host);
         if (result.friendsOnly) {
-            r.TextFit(result.host, 556.0f, y - 8.0f, 0.74f, 240.0f, A_ML, kDim);
+            r.TextFit(host, 556.0f, y - 8.0f, 0.74f, 240.0f, A_ML, kDim);
             r.Text("FRIENDS ONLY", 556.0f, y + 13.0f, 0.46f, A_ML, kGreen);
         } else {
-            r.TextFit(result.host, 556.0f, y, 0.74f, 240.0f, A_ML, kDim);
+            r.TextFit(host, 556.0f, y, 0.74f, 240.0f, A_ML, kDim);
         }
 
         // One head per seat: host first, then members, then empty seats.
@@ -2649,7 +2650,7 @@ const char* LobbyUi::DrawCreate(Canvas& canvas) const
     // "CREATE LOBBY" title art: row 1 of ga_room_subtit. The sheet has none
     // for an open lobby's settings, which go under the lobby's name.
     if (editingRoom_) {
-        const char* name = service_.Room().settings.name;
+        const ShownName name(service_, RoomHostId(service_.Room()), service_.Room().settings.name);
         const Font nameFont = HeadingFontFor(name);
         p.TextFit(name, 76.0f, 68.0f, HeadingScaleFor(nameFont, 0.5f), 900.0f, A_ML, kText,
                   nameFont);
@@ -2815,7 +2816,7 @@ void LobbyUi::DrawRoomMembers(Canvas& canvas) const
                  A_ML);
         p.Sprite(IconTex(member.id, member.icon), x + 64.0f, cy, 34.0f * art, 34.0f * art, kFullUv,
                  A_ML);
-        p.TextFit(member.name, x + 106.0f, cy, nameScale, 172.0f, A_ML,
+        p.TextFit(ShownName(service_, member.id, member.name), x + 106.0f, cy, nameScale, 172.0f, A_ML,
                   member.isLocal ? kCyan : kText);
 
         // Status: BATTLE (row 0) while fighting, WATCH (row 2) while spectating.
@@ -2931,7 +2932,8 @@ void LobbyUi::DrawRoomSlots(Canvas& canvas) const
         }
         if (nextUp && !narrowCard) {
             char line[96];
-            snprintf(line, sizeof(line), "NEXT: %.40s", nextUp->name);
+            snprintf(line, sizeof(line), "NEXT: %.40s",
+                     static_cast<const char*>(ShownName(service_, nextUp->id, nextUp->name)));
             const float left = headerLeft;
             const float right = labelLeft - 76.0f;
             if (right - left > 80.0f)
@@ -2976,7 +2978,8 @@ void LobbyUi::DrawRoomSlots(Canvas& canvas) const
             // would be an invitation to counterpick, and it can still change.
             // Once the match is running the teams are locked and listed.
             const float nameY = live ? cy - 13.0f : cy;
-            p.TextFit(occupant->name, x + 122.0f, nameY, 0.84f, cardW - 122.0f - 32.0f - 44.0f, A_ML,
+            p.TextFit(ShownName(service_, occupant->id, occupant->name), x + 122.0f, nameY, 0.84f,
+                      cardW - 122.0f - 32.0f - 44.0f, A_ML,
                       mine ? kYellow : kText);
             if (live) {
                 // The team as portraits, each with its life bar, as the game's
@@ -3183,9 +3186,10 @@ const char* LobbyUi::DrawRoom(Canvas& canvas) const
     // Title bar: room name on the left, population on the right.
     p.Sprite(TEX_TITLE_BAR, 40.0f, 62.0f, 1200.0f, 52.0f,
              Uv{4.0f / 1024.0f, 8.0f / 64.0f, 1020.0f / 1024.0f, 56.0f / 64.0f}, A_ML);
-    const Font nameFont = HeadingFontFor(room.settings.name);
+    const ShownName roomName(service_, RoomHostId(room), room.settings.name);
+    const Font nameFont = HeadingFontFor(roomName);
     const float kNameScale = HeadingScaleFor(nameFont, 0.44f), kNameMax = 460.0f;
-    p.TextFit(room.settings.name, 64.0f, 60.0f, kNameScale, kNameMax, A_ML, kText, nameFont);
+    p.TextFit(roomName, 64.0f, 60.0f, kNameScale, kNameMax, A_ML, kText, nameFont);
     // What the host has playing, so a change is not a mystery to the room.
     const int track = FindMusicTrack(room.music);
     char music[96];
@@ -3196,7 +3200,7 @@ const char* LobbyUi::DrawRoom(Canvas& canvas) const
                  RotationName(room.settings.rotation), kMusicTracks[track < 0 ? 0 : track].name);
     // Shrunk to fit, never cut. It takes whatever the lobby name leaves free,
     // so the long soundtrack titles stay full size beside a short name.
-    float nameWidth = TextWidth(room.settings.name, nameFont) * kNameScale;
+    float nameWidth = TextWidth(roomName, nameFont) * kNameScale;
     if (nameWidth > kNameMax) nameWidth = kNameMax;
     // Who can get in, when it is not everyone: at the right end, the rest
     // moving over for it. Friends only is green, as in the lobby list.
@@ -3263,7 +3267,8 @@ const char* LobbyUi::DrawRoom(Canvas& canvas) const
         const Member* self = LocalMember();
         const bool canKick = self && self->isHost && memberMenuId_ != self->id;
         const char* const items[] = {"VIEW STEAM PROFILE", "KICK FROM LOBBY"};
-        DrawListMenu(canvas, memberMenuName_, items, canKick ? 2 : 1, memberMenuCursor_);
+        DrawListMenu(canvas, ShownName(service_, memberMenuId_, memberMenuName_), items,
+                     canKick ? 2 : 1, memberMenuCursor_);
     } else if (chatExpanded_ && textTarget_ == TextTarget::None)
         help = "Scroll back through the lobby's chat.";
     else if (chatFocus_ && textTarget_ == TextTarget::None)
@@ -3424,7 +3429,8 @@ void LobbyUi::DrawHandshake(Canvas& canvas) const
     p.Sprite(TEX_YELLOW_BAR, x + 30.0f, y + 26.0f, w - 60.0f, 3.0f, Uv{0.1f, 0.2f, 0.9f, 0.8f}, A_TL);
 
     char line[160];
-    snprintf(line, sizeof(line), "VS  %s", other->name);
+    const ShownName otherName(service_, other->id, other->name);
+    snprintf(line, sizeof(line), "VS  %s", static_cast<const char*>(otherName));
     const Font lineFont = HeadingFontFor(line);
     p.TextFit(line, cx, y + 62.0f, HeadingScaleFor(lineFont, 0.44f), w - 400.0f, A_MC, kYellow,
               lineFont);
@@ -3465,7 +3471,7 @@ void LobbyUi::DrawHandshake(Canvas& canvas) const
         p.Text("YOU", cx - 180.0f, y + 150.0f, 0.6f, A_MC, kDim);
         p.Text(mine, cx - 180.0f, y + 188.0f, 1.0f, A_MC, step == Handshake::Delay ? kText : kGreen);
         if (step == Handshake::Delay) DrawValueArrows(p, frame_, cx - 180.0f, y + 188.0f, 110.0f);
-        p.TextFit(other->name, cx + 180.0f, y + 150.0f, 0.6f, 300.0f, A_MC, kDim);
+        p.TextFit(otherName, cx + 180.0f, y + 150.0f, 0.6f, 300.0f, A_MC, kDim);
         p.Text(theirs, cx + 180.0f, y + 188.0f, 1.0f, A_MC, theirsLocked ? kGreen : kText);
         p.Text(step == Handshake::Delay ? "The higher of the two picks is used."
                                         : "Waiting for your opponent to choose.",
@@ -3983,7 +3989,7 @@ bool LobbyUi::DrawModal(Canvas& canvas) const
     if (!message && confirm_ == Confirm::DeleteReplay) message = "Delete this replay?";
     if (!message && confirm_ == Confirm::KickMember) {
         snprintf(kick, sizeof(kick), "Kick %.40s?\nThey will not be able to rejoin.",
-                 memberMenuName_);
+                 static_cast<const char*>(ShownName(service_, memberMenuId_, memberMenuName_)));
         message = kick;
     }
     if (!message) return false;

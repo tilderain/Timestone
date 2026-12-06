@@ -113,6 +113,7 @@ CPP_SRC   := \
 	$(SRCDIR)/code/netplay.cpp \
 	$(SRCDIR)/code/savedata.cpp \
 	$(SRCDIR)/code/steam_lobby.cpp \
+	$(SRCDIR)/code/text_filter.cpp \
 	$(SRCDIR)/code/lobby_canvas.cpp \
 	$(SRCDIR)/code/lobby_avatar.cpp \
 	$(SRCDIR)/code/space_bg.cpp \

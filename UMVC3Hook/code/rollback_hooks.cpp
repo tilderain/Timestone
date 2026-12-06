@@ -22,6 +22,7 @@ extern "C" void Controller_NoteTickStart(int32_t frame);
 #include "rollback_unit.h"
 #include "rollback_sound.h"
 #include "steam_lobby.h"
+#include "text_filter.h"
 #include "gameplay_hooks.h"
 #include "../utils/Trampoline.h"
 #include "xinput_discovery.h"
@@ -218,6 +219,10 @@ static void __fastcall hkBtScoreUpdate(uint64_t score, uint64_t a2,
     const bool localIsP1 = Netplay_IsHost();
     const char* p1Name = localIsP1 ? localDisplayName : peerDisplayName;
     const char* p2Name = localIsP1 ? peerDisplayName : localDisplayName;
+    // Whose each name is, for the text filter; 0 for the stand-ins.
+    const uint64_t localId = localName && localName[0] ? SteamRoom_GetLocalId() : 0;
+    const uint64_t peerId = peerName && peerName[0] ? SteamLobby_GetPeerSteamId() : 0;
+    uint64_t ids[2] = {localIsP1 ? localId : peerId, localIsP1 ? peerId : localId};
     DrawTopText(score);
     // Watching: the two players' names, not ours, and none at all with the
     // spectator overlay set to none.
@@ -227,12 +232,13 @@ static void __fastcall hkBtScoreUpdate(uint64_t score, uint64_t a2,
                 ((void(__fastcall*)(uint64_t, bool))_addr(FN_UI_SET_VISIBLE))(widget, false);
         return;
     }
-    if (LobbyFlow_IsSpectating() && !LobbyFlow_GetWatchedNames(&p1Name, &p2Name)) {
+    if (LobbyFlow_IsSpectating() && !LobbyFlow_GetWatchedNames(&p1Name, &p2Name, ids)) {
         p1Name = "Player 1";
         p2Name = "Player 2";
+        ids[0] = ids[1] = 0;
     }
-    SetFightingName(*(uint64_t*)(score + 0xC8), p1Name);
-    SetFightingName(*(uint64_t*)(score + 0xF0), p2Name);
+    SetFightingName(*(uint64_t*)(score + 0xC8), ShownText(TextFilterKind::Name, ids[0], p1Name));
+    SetFightingName(*(uint64_t*)(score + 0xF0), ShownText(TextFilterKind::Name, ids[1], p2Name));
 }
 
 static bool TraceLifecycleFrame(int32_t frame)

@@ -29,6 +29,13 @@ const char* SteamLobby_GetPeerUsername();
 bool SteamLobby_GetAvatar64(uint64_t steamId, uint8_t* rgba);
 bool SteamLobby_GetPeerAvatarRGBA(uint8_t* rgba, size_t capacity,
                                   uint32_t* width, uint32_t* height);
+// Steam's text filter (text_filter.h is what to call to show text). Available
+// once Steam is initialized, if the Steam client has it. FilterText returns
+// how many characters it filtered and always fills `out`; `context` is
+// Steam's ETextFilteringContext and `sourceSteamId` the text's author or 0.
+bool SteamLobby_TextFilterAvailable();
+int SteamLobby_FilterText(int context, uint64_t sourceSteamId, const char* text,
+                          char* out, uint32_t outSize);
 bool SteamLobby_HasPeerProfile();
 bool SteamLobby_OpenPeerProfile();
 bool SteamLobby_HasLobby();

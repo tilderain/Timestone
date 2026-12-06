@@ -9,6 +9,7 @@
 #include "lobby_flow.h"
 #include "netplay.h"
 #include "steam_lobby.h"
+#include "text_filter.h"
 #include "umvc3menu.h"
 #include "d3d9reset.h"
 #include "d3d9ex.h"
@@ -321,8 +322,9 @@ void EscMenuImGui_Draw()
                 ImGui::TextColored(dim, "%d", place);
                 ImGui::SameLine(34.0f);
             }
-            if (who.local) ImGui::TextColored(gold, "%s", who.name);
-            else ImGui::TextUnformatted(who.name);
+            const ShownText name(TextFilterKind::Name, who.id, who.name);
+            if (who.local) ImGui::TextColored(gold, "%s", name.c_str());
+            else ImGui::TextUnformatted(name);
             if (who.local) rightText(dim, "you");
             ImGui::Unindent(6.0f);
         };
@@ -335,7 +337,7 @@ void EscMenuImGui_Draw()
         heading("RECEIVING FROM", -1);
         ImGui::Indent(6.0f);
         if (watch.feed[0]) {
-            ImGui::TextUnformatted(watch.feed);
+            ImGui::TextUnformatted(ShownText(TextFilterKind::Name, watch.feedId, watch.feed));
             if (watch.feedPing >= 0) {
                 char ping[16];
                 snprintf(ping, sizeof(ping), "%d ms", watch.feedPing);

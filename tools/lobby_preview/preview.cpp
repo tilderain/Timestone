@@ -563,7 +563,7 @@ const int kFakeModes[][2] = {{640, 480}, {800, 600}, {1024, 768}, {1280, 720}, {
                              {1360, 768}, {1600, 900}, {1680, 1050}, {1920, 1080}, {1920, 1200},
                              {2560, 1440}, {3840, 2160}};
 int g_fakeMode = 8;
-bool g_fakeSwitches[static_cast<int>(Setting::Count)] = {false, false, false, true, false};
+bool g_fakeSwitches[static_cast<int>(Setting::Count)] = {false, false, false, true, false, true};
 int g_fakeLevels[static_cast<int>(Level::Count)] = {1, 2};
 // A few saved replays: an ordinary one each way round, a desync, a crash, one
 // from another build.

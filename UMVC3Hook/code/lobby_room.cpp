@@ -4,6 +4,7 @@
 #include "lobby_native.h"
 #include "LaunchMenu.h"
 #include "steam_lobby.h"
+#include "text_filter.h"
 
 #include <Windows.h>
 #include <cstdio>
@@ -226,19 +227,48 @@ bool SteamRoomService::TakeError(char* message, size_t capacity)
     return true;
 }
 
-void SteamRoomService::AddChat(const char* sender, const char* text, bool system, bool settings)
+const char* SteamRoomService::Shown(TextKind kind, uint64_t author, const char* text,
+                                    char* buffer, size_t capacity) const
+{
+    return TextFilter_Show(kind == TextKind::Chat ? TextFilterKind::Chat : TextFilterKind::Name,
+                           author, text, buffer, capacity);
+}
+
+void SteamRoomService::AddChat(const char* sender, const char* text, bool system, bool settings,
+                               uint64_t author)
 {
     // A ring: the oldest line makes way once the history is full.
     if (chatCount_ == kMaxChatLines) {
         chatHead_ = (chatHead_ + 1) % kMaxChatLines;
         --chatCount_;
     }
-    ChatLine& line = chat_[(chatHead_ + chatCount_++) % kMaxChatLines];
+    const int index = (chatHead_ + chatCount_++) % kMaxChatLines;
+    ChatLine& line = chatRaw_[index];
     line = {};
     snprintf(line.sender, sizeof(line.sender), "%s", sender ? sender : "");
     snprintf(line.text, sizeof(line.text), "%s", text ? text : "");
     line.system = system;
     line.settings = settings;
+    chatAuthor_[index] = author;
+    ShowChatLine(index);
+}
+
+// Makes the line the screens draw out of the one that arrived. A notice has
+// nothing of a player's in it but a name (theirs, or their lobby's).
+void SteamRoomService::ShowChatLine(int ringIndex)
+{
+    const ChatLine& raw = chatRaw_[ringIndex];
+    const uint64_t author = chatAuthor_[ringIndex];
+    ChatLine& line = chat_[ringIndex];
+    line = raw;
+    if (!author) return;
+    char shown[sizeof(line.text)];
+    const char* sender = TextFilter_Show(TextFilterKind::Name, author, raw.sender, shown,
+                                         sizeof(line.sender));
+    if (sender != raw.sender) memcpy(line.sender, shown, sizeof(line.sender));
+    const char* text = TextFilter_Show(raw.system ? TextFilterKind::Name : TextFilterKind::Chat,
+                                       author, raw.text, shown, sizeof(shown));
+    if (text != raw.text) memcpy(line.text, shown, sizeof(line.text));
 }
 
 void SteamRoomService::PostSystemLine(const char* text)
@@ -462,7 +492,7 @@ void SteamRoomService::Kick(uint64_t memberId)
         snprintf(knownNames_[i], sizeof(knownNames_[i]), "%s", knownNames_[knownMemberCount_]);
         break;
     }
-    AddChat("", line, true);
+    AddChat("", line, true, false, memberId);
     RefreshRoom();
 }
 
@@ -806,11 +836,11 @@ void SteamRoomService::DrainChat()
             if (sender != SteamRoom_GetOwner()) continue;
             char line[kChatCapacity];
             snprintf(line, sizeof(line), "Lobby settings have been changed: %s", buffer + 1);
-            AddChat("", line, true, true);
+            AddChat("", line, true, true, sender); // it may hold the lobby's new name
             continue;
         }
         if (static_cast<uint8_t>(buffer[0]) != kChatText) continue;
-        AddChat(SteamRoom_GetMemberName(sender), buffer + 1, false);
+        AddChat(SteamRoom_GetMemberName(sender), buffer + 1, false, false, sender);
     }
 }
 
@@ -1097,7 +1127,7 @@ void SteamRoomService::RefreshRoom()
             if (!known && !next.members[i].isLocal) {
                 char line[kChatCapacity];
                 snprintf(line, sizeof(line), "%.48s joined the lobby.", next.members[i].name);
-                AddChat("", line, true);
+                AddChat("", line, true, false, next.members[i].id);
             }
         }
         for (int j = 0; j < knownMemberCount_; ++j) {
@@ -1107,7 +1137,7 @@ void SteamRoomService::RefreshRoom()
             if (!present) {
                 char line[kChatCapacity];
                 snprintf(line, sizeof(line), "%.48s left the lobby.", knownNames_[j]);
-                AddChat("", line, true);
+                AddChat("", line, true, false, knownMembers_[j]);
             }
         }
     }
@@ -1266,6 +1296,12 @@ void SteamRoomService::Pump()
 
     if (inRoom || room_.inRoom) {
         DrainChat();
+        // The text filter setting was changed: the chat is shown by the new one.
+        if (const uint32_t generation = TextFilter_Generation();
+            generation != chatFilterGeneration_) {
+            chatFilterGeneration_ = generation;
+            for (int i = 0; i < chatCount_; ++i) ShowChatLine((chatHead_ + i) % kMaxChatLines);
+        }
         if (frame_ % kRefreshInterval == 0) {
             RefreshRoom();
             RunQueue();

@@ -18,6 +18,7 @@
 #include "savedata.h"
 #include "steam_lobby.h"
 #include "steam_transport.h"
+#include "text_filter.h"
 #include "umvc3.h"
 #include <Windows.h>
 #include <commctrl.h>
@@ -1242,11 +1243,16 @@ static void AppendChatText(const char* text)
                  reinterpret_cast<LPARAM>(wide.c_str()));
 }
 
-static void AppendChatMessage(const char* sender, const char* message, size_t length)
+// `author` is the Steam id of whoever wrote the message, 0 when not known:
+// the text filter goes over it on its way into the transcript.
+static void AppendChatMessage(const char* sender, const char* message, size_t length,
+                              uint64_t author)
 {
-    char line[LAUNCH_CHAT_MAX_MESSAGE + sizeof(g_chatOpponentName) + 8];
-    snprintf(line, sizeof(line), "%s: %.*s\r\n", sender,
-             static_cast<int>(length), message);
+    char said[LAUNCH_CHAT_MAX_MESSAGE + 1];
+    snprintf(said, sizeof(said), "%.*s", static_cast<int>(length), message);
+    const ShownText shown(TextFilterKind::Chat, author, said);
+    char line[512 + sizeof(g_chatOpponentName) + 8]; // ShownText holds 512
+    snprintf(line, sizeof(line), "%s: %s\r\n", sender, shown.c_str());
     AppendChatText(line);
 }
 
@@ -1273,7 +1279,7 @@ static void SendChatMessage()
     }
 
     enet_host_flush(g_dialogConfig.enetHost);
-    AppendChatMessage("You", message, length);
+    AppendChatMessage("You", message, length, SteamRoom_GetLocalId());
     SetWindowTextA(g_hChatInput, "");
     SetFocus(g_hChatInput);
 }
@@ -1304,7 +1310,8 @@ static void ReceiveChatPacket(const LaunchChatPacket& packet)
         return;
     }
     ++g_chatRateCount;
-    AppendChatMessage(g_chatOpponentName, packet.message, packet.length);
+    AppendChatMessage(g_chatOpponentName, packet.message, packet.length,
+                      SteamLobby_GetPeerSteamId());
 }
 
 static void ClearChatAvatar()
@@ -1400,9 +1407,11 @@ static void LayoutChatControls(HWND hWnd)
 
 static void ShowChatWindow(HWND hDlg)
 {
-    const char* opponent = SteamLobby_GetPeerSteamId()
+    const char* peerName = SteamLobby_GetPeerSteamId()
         ? SteamLobby_GetPeerUsername() : "Opponent";
-    if (!opponent || !opponent[0]) opponent = "Opponent";
+    if (!peerName || !peerName[0]) peerName = "Opponent";
+    const ShownText shownPeer(TextFilterKind::Name, SteamLobby_GetPeerSteamId(), peerName);
+    const char* opponent = shownPeer;
     size_t opponentLength = strnlen(opponent, sizeof(g_chatOpponentName) - 1);
     for (size_t i = 0; i < opponentLength; ++i) {
         const unsigned char value = static_cast<unsigned char>(opponent[i]);
@@ -2551,8 +2560,11 @@ static INT_PTR HandleLaunchTimer(HWND hDlg, WPARAM wParam)
                             snprintf(pingText, sizeof(pingText), "Unavailable");
                         }
 
-                        std::wstring name = LaunchMenuUtils::Utf8ToWide(SteamLobby_GetResultName(i));
-                        std::wstring username = LaunchMenuUtils::Utf8ToWide(SteamLobby_GetResultUsername(i));
+                        // Whose the lobby is, is not known here: filtered as a stranger's.
+                        std::wstring name = LaunchMenuUtils::Utf8ToWide(
+                            ShownText(TextFilterKind::Name, 0, SteamLobby_GetResultName(i)));
+                        std::wstring username = LaunchMenuUtils::Utf8ToWide(
+                            ShownText(TextFilterKind::Name, 0, SteamLobby_GetResultUsername(i)));
                         std::wstring pingLabel = LaunchMenuUtils::Utf8ToWide(pingText);
                         LVITEMW item = {};
                         item.mask = LVIF_TEXT | LVIF_PARAM;
@@ -2591,7 +2603,9 @@ static INT_PTR HandleLaunchTimer(HWND hDlg, WPARAM wParam)
                     char peerStatus[256];
                     snprintf(peerStatus, sizeof(peerStatus),
                              "%s connected (%s)",
-                             SteamLobby_GetPeerUsername(), SteamLobby_GetConnectionType());
+                             ShownText(TextFilterKind::Name, SteamLobby_GetPeerSteamId(),
+                                       SteamLobby_GetPeerUsername()).c_str(),
+                             SteamLobby_GetConnectionType());
                     LaunchMenuUtils::SetText(hStatus, peerStatus);
                     g_statusColor = steamIsHost ? RGB(0, 120, 215) : RGB(200, 180, 0);
                     InvalidateRect(hStatus, NULL, TRUE);

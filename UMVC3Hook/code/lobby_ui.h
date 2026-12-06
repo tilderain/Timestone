@@ -51,6 +51,7 @@ enum class Setting : uint8_t {
     RelayOnly, // Steam connections go through Valve's relays only
     ScoreDisplay, // the set score ("FT3  0 - 0") over a match being played
     DiscordPresence, // activity on the player's Discord status (Windows only)
+    TextFilter, // Steam's text filter over what other players wrote: auto or off
     Count
 };
 // Settings with three values: 0 off (none), 1 compact, 2 full.
@@ -70,6 +71,9 @@ struct SettingsSource {
     int (*level)(Level setting);
     bool (*setLevel)(Level setting, int level); // false when it could not be applied
     bool (*available)(Setting setting); // null or true: can be changed; false grays the row out
+    // What to show for a setting's current value in place of ON or OFF
+    // ("AUTO (ON)"); null, or returning null, for those.
+    const char* (*valueText)(Setting setting);
 };
 
 // One saved replay, as the REPLAYS screen lists it.

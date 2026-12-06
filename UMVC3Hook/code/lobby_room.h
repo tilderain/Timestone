@@ -83,6 +83,8 @@ public:
     void SendChat(const char* utf8) override;
     int ChatCount() const override { return chatCount_; }
     const ChatLine& Chat(int index) const override;
+    const char* Shown(TextKind kind, uint64_t author, const char* text, char* buffer,
+                      size_t capacity) const override;
 
     bool TakeError(char* message, size_t capacity) override;
 
@@ -150,7 +152,11 @@ private:
     void RefreshRoom();
     void RefreshResults();
     void DrainChat();
-    void AddChat(const char* sender, const char* text, bool system, bool settings = false);
+    // `author` is whose words the line holds: the player who said it, or the
+    // one a notice names (their name is in it). 0 for our own notices.
+    void AddChat(const char* sender, const char* text, bool system, bool settings = false,
+                 uint64_t author = 0);
+    void ShowChatLine(int ringIndex);
     bool SetFormat(int firstTo, Rotation rotation);
     void SetError(const char* text);
 
@@ -189,7 +195,13 @@ private:
     char knownNames_[kMaxMembers][kNameCapacity] = {};
     int knownMemberCount_ = 0;
 
+    // The chat as the screens get it, which is with the text filter applied
+    // (ShowChatLine), and beside it each line as it arrived and its author,
+    // so that the lot can be gone over again when the filter setting changes.
     ChatLine chat_[kMaxChatLines] = {};
+    ChatLine chatRaw_[kMaxChatLines] = {};
+    uint64_t chatAuthor_[kMaxChatLines] = {};
+    uint32_t chatFilterGeneration_ = 0;
     int chatCount_ = 0;
     int chatHead_ = 0; // index of the oldest retained line (ring)
     char error_[256] = {};

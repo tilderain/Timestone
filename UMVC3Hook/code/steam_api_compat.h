@@ -15,6 +15,23 @@ constexpr const char* k_SteamNetworkingSocketsVersion = "SteamNetworkingSockets0
 constexpr const char* k_SteamNetworkingUtilsVersion = "SteamNetworkingUtils004";
 constexpr int k_cchMaxSteamNetworkingPingLocationString = 1024;
 
+// The text filter. The game's steam_api64.dll is from 2016 (SteamUtils008) and
+// exports no flat function for it, so the interface that has it is asked of
+// the Steam client by name and the two methods are called through its vtable.
+// The slots are SteamUtils010's (isteamutils.h, SDK 1.50 to 1.59), counted
+// from 0: GetSecondsSinceAppActive is 0, IsSteamChinaLauncher is 30. Do not
+// ask for a later version by this name: SteamUtils011 dropped GetCSERIPPort
+// (slot 7), which moves both down by one.
+constexpr const char* k_SteamUtilsTextFilterVersion = "SteamUtils010";
+constexpr int k_iSteamUtils010_InitFilterText = 31; // bool (uint32 unFilterOptions)
+constexpr int k_iSteamUtils010_FilterText = 32;
+// int FilterText(ETextFilteringContext, CSteamID source, const char* in,
+//                char* out, uint32 outBytes): the number of characters
+// filtered. CSteamID is eight bytes passed by value, as a uint64.
+using SteamUtilsInitFilterTextFn = bool (*)(void* utils, uint32_t options);
+using SteamUtilsFilterTextFn = int (*)(void* utils, int context, uint64_t sourceSteamId,
+                                       const char* input, char* output, uint32_t outputBytes);
+
 enum EResult : int32_t {
     k_EResultOK = 1,
     k_EResultDuplicateRequest = 29,

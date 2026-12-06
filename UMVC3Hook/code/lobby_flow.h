@@ -59,11 +59,15 @@ bool LobbyFlow_HandleExtension(const void* data, size_t size);
 // `valid` is false when not watching.
 struct SpectatorInfo {
     static constexpr int kMax = 8;
+    // Names are as their players wrote them: ShownText (text_filter.h) with
+    // the id is what to draw.
     struct Person {
+        uint64_t id;
         char name[64];
         bool local;
     };
     bool valid;
+    uint64_t feedId;
     char feed[64]; // empty until someone feeds us
     int feedPing;
     int watcherCount;
@@ -114,8 +118,10 @@ bool LobbyFlow_IsSpectating();
 // The shared character select is up and the local player is one of the two
 // picking on it (not a spectator). Any thread.
 bool LobbyFlow_PlayerInCharSelect();
-// The two players of the match being watched, player 1 first.
-bool LobbyFlow_GetWatchedNames(const char** p1, const char** p2);
+// The two players of the match being watched, player 1 first: their names
+// as they wrote them and, in `ids` (two, may be null), their Steam ids for
+// ShownText. A replay knows no ids: they are 0.
+bool LobbyFlow_GetWatchedNames(const char** p1, const char** p2, uint64_t* ids = nullptr);
 // The spectator overlay's top-centre text for the battle HUD to draw, at the
 // level chosen: `line` (the set score; empty when not
 // shown) and `note` (the feed's state; null when not shown). False when

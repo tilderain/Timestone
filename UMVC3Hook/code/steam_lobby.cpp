@@ -99,6 +99,9 @@ struct SteamAPI {
 SteamAPI g_api;
 void* g_matchmaking = nullptr;
 void* g_utils = nullptr;
+// SteamUtils010, for its text filter alone; null when the client has none.
+// Read by whichever thread draws text.
+std::atomic<void*> g_utilsTextFilter{nullptr};
 void* g_friends = nullptr;
 ISteamNetworkingSockets* g_sockets = nullptr;
 ISteamNetworkingUtils* g_networkingUtils = nullptr;
@@ -1220,6 +1223,18 @@ bool SteamLobby_Initialize()
              localUsername && localUsername[0] ? localUsername : "");
     g_matchmaking = g_api.GetMatchmaking(client, user, pipe, "SteamMatchMaking009");
     g_utils = g_api.GetUtils(client, pipe, "SteamUtils008");
+    if (void* utils = g_api.GetUtils(client, pipe, k_SteamUtilsTextFilterVersion)) {
+        void** vtable = *static_cast<void***>(utils);
+        // False when Steam has no word lists for the player's language; the
+        // filter then hands text back as it was.
+        const bool loaded = reinterpret_cast<SteamUtilsInitFilterTextFn>(
+            vtable[k_iSteamUtils010_InitFilterText])(utils, 0);
+        HookLog("SteamLobby: text filter %s\n", loaded ? "ready" : "has nothing for this language");
+        g_utilsTextFilter.store(utils, std::memory_order_release);
+    } else {
+        HookLog("SteamLobby: %s is unavailable; text is not filtered\n",
+                k_SteamUtilsTextFilterVersion);
+    }
     g_sockets = static_cast<ISteamNetworkingSockets*>(
         g_api.GetGeneric(client, user, pipe, k_SteamNetworkingSocketsVersion));
     g_networkingUtils = static_cast<ISteamNetworkingUtils*>(
@@ -1495,6 +1510,23 @@ const char* SteamLobby_GetConnectionType()
     if (info.m_nFlags & k_nSteamNetworkConnectionInfoFlags_Relayed)
         return info.m_idPOPRelay ? "Relay (SDR)" : "Relay";
     return "Direct";
+}
+
+bool SteamLobby_TextFilterAvailable()
+{
+    return g_utilsTextFilter.load(std::memory_order_acquire) != nullptr;
+}
+
+int SteamLobby_FilterText(int context, uint64_t sourceSteamId, const char* text,
+                          char* out, uint32_t outSize)
+{
+    if (!out || outSize == 0) return 0;
+    out[0] = '\0';
+    void* utils = g_utilsTextFilter.load(std::memory_order_acquire);
+    if (!utils || !text) return 0;
+    void** vtable = *static_cast<void***>(utils);
+    return reinterpret_cast<SteamUtilsFilterTextFn>(vtable[k_iSteamUtils010_FilterText])(
+        utils, context, sourceSteamId, text, out, outSize);
 }
 
 const char* SteamLobby_GetLocalUsername()

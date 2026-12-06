@@ -29,6 +29,7 @@
 #include "escmenu_imgui.h"
 #include "steam_lobby.h"
 #include "steam_transport.h"
+#include "text_filter.h"
 #include "trainingboot.h"
 #include "updater.h"
 #include "../IniSafe.h"
@@ -245,6 +246,7 @@ ULONGLONG g_feedLostTick = 0;    // watching: when the feed went away
 // next lobby frame.
 std::atomic<bool> g_watchOptOutRequested{false};
 char g_watchNames[2][kNameCapacity] = {};
+uint64_t g_watchIds[2] = {}; // their Steam ids; 0 for a replay's
 char g_watchLine[160] = {};
 // Spectating: who else watches, the setup's queue and where the feed comes
 // from, as text for the Esc menu. Written on the game thread each tick.
@@ -771,6 +773,7 @@ bool SettingGet(lobby::Setting setting)
     case lobby::Setting::RelayOnly: return SteamLobby_IsRelayOnly();
     case lobby::Setting::ScoreDisplay: return LobbyFlow_GetScoreDisplay();
     case lobby::Setting::DiscordPresence: return DiscordPresence_IsEnabled();
+    case lobby::Setting::TextFilter: return TextFilter_GetMode() == TextFilterMode::Auto;
     default: return false;
     }
 }
@@ -786,6 +789,8 @@ bool SettingSet(lobby::Setting setting, bool on)
         return IniSafe_WriteString("Network", "SteamRelayOnly", on ? "1" : "0", path);
     }
     case lobby::Setting::ScoreDisplay: return LobbyFlow_SetScoreDisplay(on);
+    case lobby::Setting::TextFilter:
+        return TextFilter_SetMode(on ? TextFilterMode::Auto : TextFilterMode::Off);
     case lobby::Setting::DiscordPresence: return DiscordPresence_SetEnabled(on);
     default: return false;
     }
@@ -857,6 +862,15 @@ bool LevelSet(lobby::Level setting, int level)
                                              : LobbyFlow_SetSpectatorOverlay(level);
 }
 
+// TEXT FILTER on auto says what that comes to: whether Steam is filtering.
+const char* ValueText(lobby::Setting setting)
+{
+    if (setting != lobby::Setting::TextFilter || TextFilter_GetMode() != TextFilterMode::Auto)
+        return nullptr;
+    const int filters = TextFilter_SteamFilters();
+    return filters < 0 ? nullptr : filters ? "AUTO (ON)" : "AUTO (OFF)";
+}
+
 // The REPLAYS screen's list, from the replay library (replay.h).
 int ReplayRefresh() { return Replay_LibraryRefresh(); }
 
@@ -899,7 +913,7 @@ constexpr lobby::ReplaySource kReplaySource = {ReplayRefresh, ReplayItemAt, Repl
 
 constexpr lobby::SettingsSource kSettingsSource = {SettingGet, SettingSet, ResolutionCount,
                                                    ResolutionAt, ResolutionSet, LevelGet,
-                                                   LevelSet, SettingAvailable};
+                                                   LevelSet, SettingAvailable, ValueText};
 
 // ---------------------------------------------------------------------------
 // Native helpers
@@ -1851,12 +1865,14 @@ void UpdateWatchInfo(const RoomState& room, int slot)
     for (int i = 0; i < room.memberCount; ++i)
         if (room.members[i].isLocal) local = &room.members[i];
     const auto put = [](SpectatorInfo::Person& person, const Member& member) {
+        person.id = member.id;
         snprintf(person.name, sizeof(person.name), "%s", member.name);
         person.local = member.isLocal;
     };
     for (int i = 0; i < room.memberCount; ++i) {
         const Member& member = room.members[i];
         if (local && local->upstream && member.id == local->upstream) {
+            info.feedId = member.id;
             snprintf(info.feed, sizeof(info.feed), "%s", member.name);
             info.feedPing = member.pingMs;
         }
@@ -1888,8 +1904,10 @@ void UpdateWatchText()
         if (member.slot == slot && member.side < 2) players[member.side] = &member;
     }
     if (!players[0] || !players[1]) return; // keep the last names once they have left
-    for (int side = 0; side < 2; ++side)
+    for (int side = 0; side < 2; ++side) {
         snprintf(g_watchNames[side], sizeof(g_watchNames[side]), "%s", players[side]->name);
+        g_watchIds[side] = players[side]->id;
+    }
     char line[sizeof(g_watchLine)];
     const int firstTo = SetFirstTo(*players[0], room.settings.firstTo);
     // The set score alone: the name plates under the life bars say who is
@@ -1947,8 +1965,10 @@ void UpdateReplayLaunch()
     g_replaying = true;
     const char* names[2] = {"", ""};
     Replay_GetNames(&names[0], &names[1]);
-    for (int side = 0; side < 2; ++side)
+    for (int side = 0; side < 2; ++side) {
         snprintf(g_watchNames[side], sizeof(g_watchNames[side]), "%s", names[side]);
+        g_watchIds[side] = 0;
+    }
     g_watchLine[0] = '\0';
     BeginSpectateLaunch(config, cpuMode, fiveBars);
 }
@@ -2361,7 +2381,9 @@ void UpdateMatchStart(bool cancelPressed)
         if (current.bothReady) {
             // Both got through the prompts before the connection was up.
             char busy[128];
-            snprintf(busy, sizeof(busy), "Connecting to %.48s...", g_pairing.opponentName);
+            snprintf(busy, sizeof(busy), "Connecting to %.48s...",
+                     ShownText(TextFilterKind::Name, g_pairing.opponentId,
+                               g_pairing.opponentName).c_str());
             g_ui->SetBusy(busy);
         }
         if (SteamRoom_TakePeerFailed() ||
@@ -2526,7 +2548,9 @@ void CharSelScreenFrame(const Input& input)
             const bool mine = picker == g_pairing.localSide;
             char line[160];
             snprintf(line, sizeof(line), "PLAYER %d (%.40s) IS SELECTING THE STAGE", picker + 1,
-                     mine ? g_service->LocalName() : g_pairing.opponentName);
+                     ShownText(TextFilterKind::Name,
+                               mine ? SteamRoom_GetLocalId() : g_pairing.opponentId,
+                               mine ? g_service->LocalName() : g_pairing.opponentName).c_str());
             // Over the stage page, under the screen's clock.
             canvas->Text(line, 640.0f, kStagePickerTextY, 0.74f, A_MC,
                          mine ? Color{1.0f, 0.9f, 0.2f, 1.0f} : Color{1.0f, 1.0f, 1.0f, 0.95f});
@@ -2586,7 +2610,8 @@ void FeedWatchedSelect()
         if (const int picker = charsel::StagePicker(); picker >= 0) {
             char line[160];
             snprintf(line, sizeof(line), "PLAYER %d (%.40s) IS SELECTING THE STAGE", picker + 1,
-                     g_watchNames[picker]);
+                     ShownText(TextFilterKind::Name, g_watchIds[picker],
+                               g_watchNames[picker]).c_str());
             canvas->Text(line, 640.0f, kStagePickerTextY, 0.74f, A_MC,
                          Color{1.0f, 1.0f, 1.0f, 0.95f});
         }
@@ -3959,11 +3984,12 @@ void LobbyFlow_FillPresence(PresenceSnapshot* out)
     }
 }
 
-bool LobbyFlow_GetWatchedNames(const char** p1, const char** p2)
+bool LobbyFlow_GetWatchedNames(const char** p1, const char** p2, uint64_t* ids)
 {
     if (!g_enabled || !g_spectating || !g_watchNames[0][0] || !g_watchNames[1][0]) return false;
     if (p1) *p1 = g_watchNames[0];
     if (p2) *p2 = g_watchNames[1];
+    if (ids) memcpy(ids, g_watchIds, sizeof(g_watchIds));
     return true;
 }
 

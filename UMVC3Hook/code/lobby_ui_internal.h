@@ -86,6 +86,30 @@ constexpr uint32_t kTransitionFrames = 9;
 inline float Clamp01(float value) { return value < 0.0f ? 0.0f : value > 1.0f ? 1.0f : value; }
 inline float EaseOut(float t) { t = 1.0f - Clamp01(t); return 1.0f - t * t * t; }
 
+// A name as the screen draws it (RoomService::Shown), for the length of an
+// expression or a scope. Every name a player wrote goes through one on its
+// way to the canvas; the model's own copies stay as they were written.
+class ShownName {
+public:
+    ShownName(const RoomService& service, uint64_t author, const char* name)
+        : text_(service.Shown(TextKind::Name, author, name, buffer_, sizeof(buffer_))) {}
+    ShownName(const ShownName&) = delete;
+    ShownName& operator=(const ShownName&) = delete;
+    operator const char*() const { return text_; }
+
+private:
+    char buffer_[kNameCapacity * 4];
+    const char* text_;
+};
+
+// Whoever named the room: its host.
+inline uint64_t RoomHostId(const RoomState& room)
+{
+    for (int i = 0; i < room.memberCount; ++i)
+        if (room.members[i].isHost) return room.members[i].id;
+    return 0;
+}
+
 // Applies the screen transition (fade + slide) to everything drawn through it.
 // The trailing Site of each call is for the layout editor (lobby_layout.h):
 // never passed by the screens, and nothing at all in the plugin's build.

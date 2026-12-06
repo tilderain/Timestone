@@ -218,6 +218,12 @@ struct ChatLine {
 
 enum class RoomBusy : uint8_t { None, Searching, Creating, Joining };
 
+// Text a player wrote, for RoomService::Shown.
+enum class TextKind : uint8_t {
+    Name, // a player's name, or the name they gave a lobby
+    Chat, // something a player said
+};
+
 // Everything the screens need from the networking layer. Implemented by
 // SteamRoomService in the plugin and by a scripted fake in the preview tool.
 class RoomService {
@@ -293,7 +299,21 @@ public:
 
     virtual void SendChat(const char* utf8) = 0;
     virtual int ChatCount() const = 0;
-    virtual const ChatLine& Chat(int index) const = 0; // 0 = oldest retained
+    // 0 = oldest retained. The lines are ready to draw: Shown has been
+    // applied to them, and is again whenever it would answer differently.
+    virtual const ChatLine& Chat(int index) const = 0;
+
+    // A name as the screens are to draw it: the names in Member, RoomSettings,
+    // SearchResult and ReplayItem are as their players wrote them, and the
+    // text filter the player has chosen may have to go over them first.
+    // `author` is the Steam id of whoever wrote the text, 0 when not known.
+    // Returns `text` itself, or `buffer` holding what to draw instead.
+    virtual const char* Shown(TextKind kind, uint64_t author, const char* text,
+                              char* buffer, size_t capacity) const
+    {
+        (void)kind, (void)author, (void)buffer, (void)capacity;
+        return text;
+    }
 
     // One-shot error text for a modal notice (join failed, version mismatch).
     virtual bool TakeError(char* message, size_t capacity) = 0;

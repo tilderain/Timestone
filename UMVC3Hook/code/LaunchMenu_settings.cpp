@@ -7,6 +7,7 @@
 #include "mk10utils.h"
 #include "d3d9reset.h"
 #include "discord_presence.h"
+#include "text_filter.h"
 #include "../kiero/minhook/include/MinHook.h"
 
 #include <atomic>
@@ -34,6 +35,9 @@ constexpr int ID_RENDERING_THREAD = 109;
 constexpr int ID_STEAM_ROUTING = 110;
 constexpr int ID_VSYNC = 111;
 constexpr int ID_DISCORD_PRESENCE = 112;
+constexpr int ID_TEXT_FILTER = 113;
+// The text filter's list, top to bottom, as TextFilterMode values.
+constexpr TextFilterMode kTextFilterChoices[] = {TextFilterMode::Auto, TextFilterMode::Off};
 constexpr char SETTINGS_CLASS[] = "TimestoneAdvancedConfig";
 
 bool g_settingsLoaded = false;
@@ -204,6 +208,13 @@ bool SaveSettings(HWND window)
             return false;
         }
     }
+    const LRESULT textFilter = SendMessageA(GetDlgItem(window, ID_TEXT_FILTER), CB_GETCURSEL, 0, 0);
+    if (textFilter >= 0 && textFilter < 2 && kTextFilterChoices[textFilter] != TextFilter_GetMode() &&
+        !TextFilter_SetMode(kTextFilterChoices[textFilter])) {
+        MessageBoxA(window, "Could not save the chat filter setting.",
+                    "Settings", MB_OK | MB_ICONERROR);
+        return false;
+    }
     const bool showDiscordStatus = SendMessageA(GetDlgItem(window, ID_DISCORD_PRESENCE),
                                                 BM_GETCHECK, 0, 0) == BST_CHECKED;
     // Only a change is saved: pressing Save without touching the box is not an
@@ -333,15 +344,32 @@ LRESULT CALLBACK SettingsWndProc(HWND window, UINT message,
             window, nullptr, nullptr, nullptr);
         // Windows only: under Wine there is no Discord pipe, so the box is
         // grayed out and unticked (SaveSettings then sees no change).
+        // Steam's filter over the names and chat of other players.
+        CreateWindowA("STATIC", "Chat filter:", WS_VISIBLE | WS_CHILD,
+            18, sectionY + 200, 130, 20, window, nullptr, nullptr, nullptr);
+        HWND textFilter = CreateWindowA("COMBOBOX", "",
+            WS_VISIBLE | WS_CHILD | WS_TABSTOP | CBS_DROPDOWNLIST,
+            154, sectionY + 196, 238, 100, window,
+            reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_TEXT_FILTER)), nullptr, nullptr);
+        // Auto says what Steam's preferences come to, when Steam can be asked.
+        const int steamFilters = TextFilter_SteamFilters();
+        const char* automatic = steamFilters < 0 ? "Auto (Steam preferences)"
+                              : steamFilters ? "Auto (Steam preferences: on)"
+                                             : "Auto (Steam preferences: off)";
+        for (const char* option : {automatic, "Off"})
+            SendMessageA(textFilter, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(option));
+        for (int i = 0; i < 2; ++i)
+            if (kTextFilterChoices[i] == TextFilter_GetMode())
+                SendMessageA(textFilter, CB_SETCURSEL, i, 0);
         const bool discordAvailable = DiscordPresence_Available();
-        const int buttonsY = sectionY + 228;
+        const int buttonsY = sectionY + 260;
         HWND discordPresence = CreateWindowA(
             "BUTTON",
             discordAvailable ? "Show on Discord status (lobby, opponent, match time)"
                              : "Show on Discord status (disabled on Wine)",
             WS_VISIBLE | WS_CHILD | WS_TABSTOP | BS_AUTOCHECKBOX |
                 (discordAvailable ? 0 : WS_DISABLED),
-            18, sectionY + 196, 374, 24, window,
+            18, sectionY + 228, 374, 24, window,
             reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_DISCORD_PRESENCE)),
             nullptr, nullptr);
         SendMessageA(discordPresence, BM_SETCHECK,
@@ -515,7 +543,7 @@ void ShowAdvancedConfigModal(HWND owner)
     const UINT dpi = GetWindowDpi(owner);
     wchar_t gamePath[MAX_PATH] = {};
     RECT bounds = {0, 0, MulDiv(410, dpi, 96),
-                   MulDiv(GetGameConfigPath(gamePath) ? 452 : 484, dpi, 96)};
+                   MulDiv(GetGameConfigPath(gamePath) ? 484 : 516, dpi, 96)};
     using AdjustWindowRectExForDpiFn = BOOL (WINAPI*)(LPRECT, DWORD, BOOL, DWORD, UINT);
     const auto adjustForDpi = reinterpret_cast<AdjustWindowRectExForDpiFn>(
         GetProcAddress(GetModuleHandleA("user32.dll"), "AdjustWindowRectExForDpi"));

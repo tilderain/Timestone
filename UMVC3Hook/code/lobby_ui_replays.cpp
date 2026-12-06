@@ -132,7 +132,9 @@ const char* LobbyUi::DrawReplays(Canvas& canvas) const
             const float side = team == 0 ? -1.0f : 1.0f;
             const bool won = item.winner == team;
             const float nameY = won ? y - 8.0f : y;
-            p.TextFit(item.names[team], 640.0f + side * 140.0f, nameY, 0.7f, 220.0f,
+            // A replay does not say who its players were, only their names.
+            p.TextFit(ShownName(service_, 0, item.names[team]), 640.0f + side * 140.0f, nameY, 0.7f,
+                      220.0f,
                       team == 0 ? A_MR : A_ML, kText);
             if (won)
                 p.Text("WIN", 640.0f + side * 140.0f, y + 14.0f, 0.44f, team == 0 ? A_MR : A_ML,

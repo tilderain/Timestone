@@ -11,16 +11,16 @@ namespace {
 // Settings-screen rows, all the plugin's own settings (SettingsSource).
 enum SettingsRow {
     SETTINGS_RESOLUTION, SETTINGS_FULLSCREEN, SETTINGS_VSYNC, SETTINGS_ROUTING, SETTINGS_NET_STATS,
-    SETTINGS_SPECTATOR, SETTINGS_SCORE, SETTINGS_DISCORD,
+    SETTINGS_SPECTATOR, SETTINGS_SCORE, SETTINGS_TEXT_FILTER, SETTINGS_DISCORD,
     SETTINGS_ROWS
 };
 constexpr Setting kSettingsRowSource[SETTINGS_ROWS] = {
     Setting::Count, Setting::Fullscreen, Setting::Vsync, Setting::RelayOnly, Setting::Count,
-    Setting::Count, Setting::ScoreDisplay, Setting::DiscordPresence};
+    Setting::Count, Setting::ScoreDisplay, Setting::TextFilter, Setting::DiscordPresence};
 // The rows that are a Level, and what each calls its values (0, 1, 2).
 constexpr Level kSettingsRowLevel[SETTINGS_ROWS] = {
     Level::Count, Level::Count, Level::Count, Level::Count, Level::NetStats,
-    Level::SpectatorOverlay, Level::Count, Level::Count};
+    Level::SpectatorOverlay, Level::Count, Level::Count, Level::Count};
 constexpr const char* kLevelNames[static_cast<int>(Level::Count)][3] = {
     {"OFF", "COMPACT", "FULL"}, {"NONE", "COMPACT", "FULL"}};
 constexpr int kResolutionRows = 9; // modes visible at once in the resolution list
@@ -236,7 +236,7 @@ const char* LobbyUi::DrawSettings(Canvas& canvas) const
     const char* const labels[SETTINGS_ROWS] = {"RESOLUTION", "FULLSCREEN", "VSYNC",
                                                "STEAM ROUTING", "NETWORK STATS",
                                                "SPECTATOR OVERLAY", "SCORE DISPLAY",
-                                               "DISCORD RICH PRESENCE"};
+                                               "CHAT FILTER", "DISCORD RICH PRESENCE"};
     char resolution[32] = "-";
     int width = 0, height = 0;
     if (settings_.resolution && settings_.resolution(-1, &width, &height))
@@ -257,7 +257,13 @@ const char* LobbyUi::DrawSettings(Canvas& canvas) const
             value = SettingOn(Setting::RelayOnly) ? "RELAY ONLY" : "AUTOMATIC";
         else if (const Level level = kSettingsRowLevel[row]; level != Level::Count)
             value = kLevelNames[static_cast<int>(level)][SettingLevel(level)];
-        else value = SettingOn(kSettingsRowSource[row]) ? "ON" : "OFF";
+        else {
+            value = settings_.valueText ? settings_.valueText(kSettingsRowSource[row]) : nullptr;
+            // The text filter has no plain "on": it does what Steam is set to.
+            if (!value && row == SETTINGS_TEXT_FILTER)
+                value = SettingOn(Setting::TextFilter) ? "AUTO" : "OFF";
+            if (!value) value = SettingOn(kSettingsRowSource[row]) ? "ON" : "OFF";
+        }
         const float valueX = panelX + 660.0f;
         p.TextFit(value, valueX, y, 0.86f, kValueTextWidth, A_MC, available ? kText : kFaint);
         // The resolution has too many values for arrows: confirm lists them,
@@ -278,7 +284,8 @@ const char* LobbyUi::DrawSettings(Canvas& canvas) const
         "Ping, delay and rollback shown during a match. F3 changes it in a match too.",
         "What is drawn over a match you are watching. F3 changes it while watching too.",
         "The set score shown at the top while you play. F4 changes it in a match too.",
-        "Your lobby, opponent and match on your Discord status, with a Join button.",
+        "Go to Steam settings->Friends & Chat->Chat Filtering to change.",
+        "Displays joinable lobby, and match stats on Discord profile.",
     };
     if (!SettingAvailable(kSettingsRowSource[settingsCursor_]))
         return "Disabled on Wine: the Discord app cannot be reached from Wine or Proton.";
@@ -304,7 +311,7 @@ void LobbyUi::DrawResolutionList(Canvas& canvas) const
     if (first < 0) first = 0;
     int currentW = 0, currentH = 0;
     settings_.resolution(-1, &currentW, &currentH);
-    for (int row = 0; row < SETTINGS_ROWS; ++row) {
+    for (int row = 0; row < rows; ++row) {
         const int index = first + row;
         int width = 0, height = 0;
         if (!settings_.resolution(index, &width, &height)) continue;
