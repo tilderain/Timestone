@@ -77,6 +77,11 @@ void Rollback_FlushDeferredModelBounds();
 
 // Queue, consume, or cancel resimulation requests for the main game thread.
 void Rollback_RequestReSimulate(int32_t startFrame, int32_t endFrame);
+// Carries out a correction asked for after the frame's pacing wait, inside
+// the sMain::move hook: plays the frames again, takes the current frame's
+// snapshot anew, and repeats the part of sMain::move the game state depends
+// on. False if there was nothing to play again.
+bool Rollback_CorrectAtFrameStart();
 bool Rollback_ConsumeReSimRequest(int32_t& startFrame, int32_t& endFrame);
 void Rollback_ClearPendingReSimulation();
 void Rollback_SetMainInstance(uint64_t main);

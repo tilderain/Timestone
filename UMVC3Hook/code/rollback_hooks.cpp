@@ -411,6 +411,50 @@ static void __fastcall hkMvc3MainMove(uint64_t main)
     }
 }
 
+// sMain::move (0x140521DF0) ends by walking the game's registry of unit
+// pointers (0x140E1BC90, from 0x1407811C0) and clearing those whose unit has
+// died, after telling sSyncPoint of state 0. A replayed tick does not run
+// sMain::move, so after a correction made behind it the walk is made again:
+// the tick then starts from what it would have had with the correction made
+// before it, as corrections were until 2026-12-05.
+static void ClearDeadUnitPointers()
+{
+    static constexpr uintptr_t FN_SYNC_FENCE_BEGIN = 0x14079a020;
+    static constexpr uintptr_t FN_SYNC_FENCE_END = 0x14079a050;
+    static constexpr uintptr_t FN_UNIT_POINTER_REGISTRY = 0x1407811c0;
+    static constexpr uintptr_t FN_UPDATE_UNIT_POINTERS = 0x1407811d0;
+    uint32_t syncPoint = UINT32_MAX;
+    ((void(__fastcall*)(uint32_t*, int))_addr(FN_SYNC_FENCE_BEGIN))(&syncPoint, 0);
+    void* registry = ((void*(__fastcall*)())_addr(FN_UNIT_POINTER_REGISTRY))();
+    ((void(__fastcall*)(void*))_addr(FN_UPDATE_UNIT_POINTERS))(registry);
+    ((void(__fastcall*)(uint32_t*))_addr(FN_SYNC_FENCE_END))(&syncPoint);
+}
+
+// A correction after the frame's pacing wait (Controller_ResolveInputAtFrameStart,
+// from hkMainMove). sMain::move is the first call of sMvc3Main::move
+// (0x1402594A0) and nothing of the tick has run before it, so the game is
+// where it is when hkMvc3MainMove makes a correction, but for the unit
+// pointers sMain::move has just cleared.
+bool Rollback_CorrectAtFrameStart()
+{
+    int32_t start = -1;
+    int32_t end = -1;
+    // Taken whatever follows: a request left over would be played at the
+    // next frame with this frame's range.
+    if (!Rollback_ConsumeReSimRequest(start, end) || g_isResimulating) return false;
+    const int32_t curFrame = Controller_GetNetFrameCount();
+    const int32_t first = Controller_FirstRollbackFrame();
+    if (start < first) start = first;
+    if (start >= end || end != curFrame) return false;
+    Rollback_FreezeWatchdogHeartbeat("rollback-resimulate-frame-start", curFrame);
+    Rollback_ReSimulate(start, end);
+    Controller_ResolveRemoteInput(curFrame);
+    Rollback_SaveSnapshot(curFrame);
+    g_postResimFrame = curFrame;
+    ClearDeadUnitPointers();
+    return true;
+}
+
 static bool g_undrawnLiveTicks = false;
 
 void Rollback_SetUndrawnLiveTicks(bool enabled)
@@ -1109,10 +1153,11 @@ static void __fastcall hkMainMove(uint64_t main)
         FrameSchedule_WaitForDeadline(main);
         oMainMove(main);
     }
-    // The frame's time has come: the opponent's input for it that arrived
-    // during the margin and the wait is taken now (controller.cpp).
-    Controller_ResolveInputAtFrameStart();
     LiveBenchmark_EndPacing(benchmarkStart);
+    // The frame's time has come: what arrived from the opponent during the
+    // margin and the wait is taken now, and earlier frames it disproves are
+    // played again (controller.cpp).
+    Controller_ResolveInputAtFrameStart();
     FramePacing_OnFrameStart();
     LoadDiag_Tick();
     if (Netplay_IsActive()) {

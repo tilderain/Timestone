@@ -662,6 +662,8 @@ static struct GameNetStats {
     // Frames whose input from the opponent came after the decision and before
     // the frame (Controller_ResolveInputAtFrameStart).
     uint32_t inputsAtFrameStart;
+    // Corrections made there too, after the frame's deadline.
+    uint32_t correctionsAtFrameStart;
     int64_t waitQpc, longestWaitQpc;
     int32_t lowestDelay = INT32_MAX, highestDelay = INT32_MIN;
     // Controller reads on consecutive frames (NotePadRead).
@@ -723,7 +725,7 @@ static void LogGameNetSummary()
             "(%u over a frame, %.0f ms in all, longest %.0f ms) | controller read %u times "
             "under 14 ms after the frame before (%u under 10 ms, shortest %.1f ms) of %u | "
             "input decided %.1f ms before the frame, and on %u frames it came after that and "
-            "before the frame | input suggestions: sent %u (none on %u "
+            "before the frame, %u corrections were made then | input suggestions: sent %u (none on %u "
             "frames the prediction did not match the game), received %u, %u of %u checked "
             "were right\n",
             s.frames, delay, s.rollbacks,
@@ -732,7 +734,8 @@ static void LogGameNetSummary()
             100.0 * s.resimulatedFrames / s.frames, s.waits, s.longWaits,
             s.waitQpc * toMs, s.longestWaitQpc * toMs,
             s.padReadsUnder14, s.padReadsUnder10, s.shortestPadGapQpc * toMs, s.padReads,
-            FrameSchedule_DecisionMarginMs(), s.inputsAtFrameStart, suggestionsSent,
+            FrameSchedule_DecisionMarginMs(), s.inputsAtFrameStart, s.correctionsAtFrameStart,
+            suggestionsSent,
             suggestionModelMisses,
             s.suggestions, s.suggestionsRight, s.suggestionsChecked);
 }
@@ -2235,6 +2238,64 @@ static bool WaitForPredictionBudgetFrame(int32_t frame)
     return false;
 }
 
+// sAction's step (+0xD8) from which frames are checked for a rollback.
+static bool IsPastIntroStep()
+{
+    typedef uint64_t(__fastcall* GetAction_t)();
+    static GetAction_t getAction = (GetAction_t)_addr(0x140001A90);
+    const uint64_t action = getAction();
+    return (action ? *(int*)(action + 0xD8) : 0) >= 2;
+}
+
+// The earliest frame in [checkStart, checkEnd) that was played on input the
+// opponent's packets have since disproved, or on a guess a suggestion has
+// since replaced; -1 if there is none.
+static int32_t FindEarliestConflict(int32_t checkStart, int32_t checkEnd)
+{
+    for (int32_t f = checkStart; f < checkEnd; f++)
+    {
+        if (IsFrameConfirmed(f))
+        {
+            if (g_receivedInput[(uint32_t)f % RING_SIZE] != g_usedRemoteInput[(uint32_t)f % RING_SIZE])
+                return f;
+        }
+        else if (g_remoteSuggestion.valid && f >= g_remoteSuggestion.target &&
+                 f >= Controller_FirstRollbackFrame())
+        {
+            // A suggestion came for a frame already played on the old
+            // guess: it is played again on the new one now, a frame
+            // or so before the real input would have forced it. Only
+            // ever towards a suggestion: a frame played on one that
+            // has since been replaced waits for its real input.
+            bool suggested = false;
+            const uint32_t predicted = PredictRemoteInput(f, nullptr, &suggested);
+            if (suggested && predicted != g_usedRemoteInput[(uint32_t)f % RING_SIZE])
+                return f;
+        }
+    }
+    return -1;
+}
+
+// Asks for the frames from `earliestConflict` to the current one to be played
+// again, on the opponent's input where it has come.
+static void RequestCorrection(int32_t earliestConflict)
+{
+    // Patch snapshots with confirmed remote input where available.
+    for (int32_t f = earliestConflict; f < g_netFrameCount; f++)
+    {
+        uint32_t idx = (uint32_t)f % RING_SIZE;
+        uint32_t trueLocal = 0;
+        Rollback_GetSnapshotInputs(f, &trueLocal, nullptr);
+        uint32_t trueRemote = IsFrameConfirmed(f)
+            ? g_receivedInput[idx]
+            : g_usedRemoteInput[idx];
+        Rollback_UpdateSnapshotInputs(f, trueLocal, trueRemote);
+    }
+
+    RecordRollbackDepth(g_netFrameCount - earliestConflict);
+    Rollback_RequestReSimulate(earliestConflict, g_netFrameCount);
+}
+
 // ---------------------------------------------------------------------------
 extern "C" void Controller_OnFrameStart()
 {
@@ -2299,11 +2360,7 @@ extern "C" void Controller_OnFrameStart()
     if (g_rollbackFrames > 0)
     {
         // Check rollback only after the intro step begins.
-        typedef uint64_t(__fastcall* GetAction_t)();
-        static GetAction_t getAction = (GetAction_t)_addr(0x140001A90);
-        uint64_t action = getAction();
-        int step = action ? *(int*)(action + 0xD8) : 0;
-        if (step >= 2)
+        if (IsPastIntroStep())
         {
             // Input delay does not extend the prediction window.
             int32_t predictionBudget = g_rollbackFrames;
@@ -2335,45 +2392,7 @@ extern "C" void Controller_OnFrameStart()
             int32_t checkEnd = g_netFrameCount;
             if (!g_multiResimEnabled && checkEnd > g_lastRemoteFrame + 1)
                 checkEnd = g_lastRemoteFrame + 1;
-            int32_t earliestConflict = -1;
-            for (int32_t f = checkStart; f < checkEnd; f++)
-            {
-                if (IsFrameConfirmed(f))
-                {
-                    uint32_t recv = g_receivedInput[(uint32_t)f % RING_SIZE];
-                    uint32_t used = g_usedRemoteInput[(uint32_t)f % RING_SIZE];
-                    uint32_t idx = (uint32_t)f % RING_SIZE;
-                    if (g_predictedInput[idx] && g_predictedFrame[idx] == f)
-                    {
-                        //HookLog("Prediction check frame %d: used=0x%08X recv=0x%08X %s\n",
-                        //        f, used, recv, used == recv ? "MATCH" : "CONFLICT");
-                    }
-                    if (recv != used)
-                    {
-                        earliestConflict = f;
-                        //HookLog("RollbackNet: conflict at frame %d  used=0x%08X recv=0x%08X diff=0x%08X re-sim [%d, %d)\n",
-                        //        f, used, recv, used ^ recv,
-                        //        f, g_netFrameCount);
-                        break;
-                    }
-                }
-                else if (g_remoteSuggestion.valid && f >= g_remoteSuggestion.target &&
-                         f >= Controller_FirstRollbackFrame())
-                {
-                    // A suggestion came for a frame already played on the old
-                    // guess: it is played again on the new one now, a frame
-                    // or so before the real input would have forced it. Only
-                    // ever towards a suggestion: a frame played on one that
-                    // has since been replaced waits for its real input.
-                    bool suggested = false;
-                    const uint32_t predicted = PredictRemoteInput(f, nullptr, &suggested);
-                    if (suggested && predicted != g_usedRemoteInput[(uint32_t)f % RING_SIZE])
-                    {
-                        earliestConflict = f;
-                        break;
-                    }
-                }
-            }
+            const int32_t earliestConflict = FindEarliestConflict(checkStart, checkEnd);
             if (earliestConflict >= 0)
             {
                 if (!g_multiResimEnabled)
@@ -2393,20 +2412,7 @@ extern "C" void Controller_OnFrameStart()
                     }
                 }
 
-                // Patch snapshots with confirmed remote input where available.
-                for (int32_t f = earliestConflict; f < g_netFrameCount; f++)
-                {
-                    uint32_t idx = (uint32_t)f % RING_SIZE;
-                    uint32_t trueLocal = 0;
-                    Rollback_GetSnapshotInputs(f, &trueLocal, nullptr);
-                    uint32_t trueRemote = IsFrameConfirmed(f)
-                        ? g_receivedInput[idx]
-                        : g_usedRemoteInput[idx];
-                    Rollback_UpdateSnapshotInputs(f, trueLocal, trueRemote);
-                }
-
-                RecordRollbackDepth(g_netFrameCount - earliestConflict);
-                Rollback_RequestReSimulate(earliestConflict, g_netFrameCount);
+                RequestCorrection(earliestConflict);
             }
             else
             {
@@ -2482,27 +2488,48 @@ extern "C" void Controller_OnFrameStart()
 // The second look for the opponent's input, as the frame starts.
 //
 // Controller_OnFrameStart decides a margin before the frame's deadline
-// (frame_schedule.cpp), because a correction has to fit in before the frame
-// and takes milliseconds. Choosing this frame's own input takes none: so where
-// that input had not arrived at the decision, it is looked for once more after
-// the wait for the deadline, before any character reads it. Input that came in
-// the margin is then played instead of a guess, and the one-frame rollback the
-// guess would have cost at the next frame does not happen.
-//
-// Only this frame's input is settled here. What the packets say of earlier
-// frames is found by the next frame's check, as it would have been.
+// (frame_schedule.cpp). Packets that come in that margin and in the wait for
+// the deadline are taken here, after the wait and before any character reads
+// input:
+//  - where they bring this frame's own input, it is played instead of a
+//    guess, and the one-frame rollback the guess would have cost at the next
+//    frame does not happen;
+//  - where they disprove earlier frames, those are played again now
+//    (Rollback_CorrectAtFrameStart) instead of at the next frame's decision:
+//    the wrong frame is not drawn once more, and the rollback is a frame
+//    shorter. That correction takes its time after the frame has started,
+//    and the frame is that much late.
 extern "C" void Controller_ResolveInputAtFrameStart()
 {
     // g_preRenderInputReady: Controller_OnFrameStart decided this frame, and
     // nothing has ended or reset it since.
     if (!g_preRenderInputReady || g_isResimulating || !Netplay_IsActive() ||
-        g_rollbackFrames <= 0 || g_netFrameCount < 0 || IsFrameConfirmed(g_netFrameCount) ||
+        g_rollbackFrames <= 0 || g_netFrameCount < 0 ||
         !FrameStepper_IsBattleSynchronized() || FrameStepper_IsMatchRestartPending())
         return;
+    // Without multi-resimulation a correction waits for the whole batch to be
+    // confirmed (Controller_OnFrameStart), which is not for after the deadline.
+    const bool correct = g_multiResimEnabled && g_netFrameCount > 0 && IsPastIntroStep();
+    const bool inputMissing = !IsFrameConfirmed(g_netFrameCount);
+    if (!correct && !inputMissing) return;
     {
         LagDiagnosticScope packetDiagnostic(LagMetric::PacketDrain);
         DrainAndProcessPackets();
     }
+    bool corrected = false;
+    if (correct) {
+        int32_t checkStart = g_netFrameCount - g_rollbackFrames;
+        if (checkStart < 0) checkStart = 0;
+        const int32_t conflict = FindEarliestConflict(checkStart, g_netFrameCount);
+        if (conflict >= 0) {
+            RequestCorrection(conflict);
+            // Plays the frames again and takes this frame's snapshot anew.
+            corrected = Rollback_CorrectAtFrameStart();
+            if (corrected) ++g_gameNetStats.correctionsAtFrameStart;
+        }
+    }
+    // The decision settled this frame's input and nothing has changed it.
+    if (!inputMissing && !corrected) return;
     // Their input if it came, otherwise the guess again (a suggestion may
     // have come instead).
     Controller_ResolveRemoteInput(g_netFrameCount);
@@ -2511,7 +2538,7 @@ extern "C" void Controller_ResolveInputAtFrameStart()
     const uint32_t localInput = g_scheduledLocalFrame[idx] == g_netFrameCount
         ? g_scheduledLocalInput[idx] : 0;
     Rollback_UpdateSnapshotInputs(g_netFrameCount, localInput, g_usedRemoteInput[idx]);
-    if (IsFrameConfirmed(g_netFrameCount)) ++g_gameNetStats.inputsAtFrameStart;
+    if (inputMissing && IsFrameConfirmed(g_netFrameCount)) ++g_gameNetStats.inputsAtFrameStart;
 }
 
 // ---------------------------------------------------------------------------

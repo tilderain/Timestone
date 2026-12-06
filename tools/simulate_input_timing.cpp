@@ -20,7 +20,9 @@
 //
 // Each of the commit's four changes is a switch, so a run can be made with any
 // of them alone; so is the second look for input at the frame's start
-// (Controller_ResolveInputAtFrameStart), which came the day after. One game per run; prints its sums over both peers as JSON.
+// (Controller_ResolveInputAtFrameStart), which came the day after, and the
+// correction of earlier frames it makes there (`late_correct`). One game per
+// run; prints its sums over both peers as JSON.
 #include <algorithm>
 #include <atomic>
 #include <cassert>
@@ -129,6 +131,13 @@ struct Config {
     // Since 2026-12-05, Controller_ResolveInputAtFrameStart: the frame's own
     // input is looked for a second time, after the wait for the deadline.
     bool lateResolve = true;
+    // The second look also corrects the earlier frames its packets disprove,
+    // there and then, after the frame's deadline
+    // (Rollback_CorrectAtFrameStart). That correction's time comes after the
+    // frame's start (late_correct_ms). With `decisionWait` off this is the
+    // order of a GGPO-style loop: the whole wait, then drain, correct and
+    // simulate, and no margin; the game keeps the wait before the decision.
+    bool lateCorrect = true;
 
     double latencyMs = 20.0;    // one way
     double jitterMs = 1.0;      // mean of the extra a packet takes (exponential)
@@ -155,8 +164,14 @@ struct Tally {
     uint64_t frames = 0, rollbacks = 0, resimulated = 0, deepest = 0, waits = 0, late = 0;
     double waitMs = 0, lateMs = 0, leadMs = 0, marginMs = 0, offsetMs = 0, intervalErrorMs = 0;
     uint64_t offsetFrames = 0, intervals = 0;
+    // Corrections made after the frame's start (lateCorrect), and what they took.
+    uint64_t lateCorrections = 0;
+    double lateCorrectMs = 0, lateCorrectMaxMs = 0;
     void Add(const Tally& other)
     {
+        lateCorrections += other.lateCorrections;
+        lateCorrectMs += other.lateCorrectMs;
+        lateCorrectMaxMs = std::max(lateCorrectMaxMs, other.lateCorrectMaxMs);
         frames += other.frames; rollbacks += other.rollbacks; resimulated += other.resimulated;
         deepest = std::max(deepest, other.deepest); waits += other.waits; late += other.late;
         waitMs += other.waitMs; lateMs += other.lateMs; leadMs += other.leadMs;
@@ -422,6 +437,28 @@ struct Simulation {
         peer.used[frame % kRing] = peer.Confirmed(frame) ? peer.received[frame % kRing] : Predict(peer, frame);
     }
 
+    // The earliest frame played on a guess that the opponent's input has
+    // since disproved, or -1.
+    int32_t Conflict(const Peer& peer)
+    {
+        for (int32_t f = std::max(0, peer.frame - kNetplayRollbackFrames); f < peer.frame; ++f)
+            if (peer.Confirmed(f) && peer.received[f % kRing] != peer.used[f % kRing]) return f;
+        return -1;
+    }
+
+    // Rollback_ReSimulate from `conflict` to the current frame.
+    void Correct(Peer& peer, int32_t conflict)
+    {
+        const int32_t depth = peer.frame - conflict;
+        Tally& tally = peer.Bucket();
+        ++tally.rollbacks;
+        tally.resimulated += depth;
+        tally.deepest = std::max<uint64_t>(tally.deepest, depth);
+        for (int32_t f = conflict; f < peer.frame; ++f) Resolve(peer, f);
+        peer.now += peer.Cost(peer.config->costs.restore);
+        for (int32_t i = 0; i < depth; ++i) peer.now += peer.Cost(peer.config->costs.resimFrame);
+    }
+
     // Controller_OnFrameStart.
     void Decide(Peer& peer)
     {
@@ -452,24 +489,11 @@ struct Simulation {
         }
         peer.decidedAt = peer.now;
 
-        int32_t conflict = -1;
-        for (int32_t f = std::max(0, peer.frame - budget); f < peer.frame; ++f) {
-            if (peer.Confirmed(f) && peer.received[f % kRing] != peer.used[f % kRing]) {
-                conflict = f;
-                break;
-            }
-        }
+        const int32_t conflict = Conflict(peer);
         Resolve(peer, peer.frame);
         peer.code.updateTimeSync();
         if (conflict >= 0) {
-            const int32_t depth = peer.frame - conflict;
-            Tally& tally = peer.Bucket();
-            ++tally.rollbacks;
-            tally.resimulated += depth;
-            tally.deepest = std::max<uint64_t>(tally.deepest, depth);
-            for (int32_t f = conflict; f < peer.frame; ++f) Resolve(peer, f);
-            peer.now += peer.Cost(peer.config->costs.restore);
-            for (int32_t i = 0; i < depth; ++i) peer.now += peer.Cost(peer.config->costs.resimFrame);
+            Correct(peer, conflict);
             Schedule(peer.now, Step::AfterResim, peer.id);
         } else {
             peer.now += peer.Cost(peer.config->costs.decision);
@@ -518,13 +542,33 @@ struct Simulation {
             }
             peer.previousStart = peer.now;
             peer.frameStarts.push_back(peer.now);
-            Schedule(peer.now, config.lateResolve ? Step::LateResolve : Step::PadRead, peer.id);
+            Schedule(peer.now, config.lateResolve || config.lateCorrect ? Step::LateResolve : Step::PadRead,
+                     peer.id);
             break;
         }
         case Step::LateResolve:
             // Controller_ResolveInputAtFrameStart: the frame's own input looked
             // for once more. Corrections of earlier frames stay where they were.
-            if (!peer.Confirmed(peer.frame)) {
+            if (config.lateCorrect) {
+                // Every packet is taken, and what they say of earlier frames
+                // is corrected now, then the frame's snapshot is taken again.
+                // All of it is after the frame's start.
+                Drain(peer, true);
+                const int32_t conflict = Conflict(peer);
+                Resolve(peer, peer.frame);
+                if (conflict >= 0) {
+                    const int64_t began = peer.now;
+                    Correct(peer, conflict);
+                    if (!peer.Confirmed(peer.frame)) Drain(peer, false);
+                    Resolve(peer, peer.frame);
+                    peer.now += peer.Cost(costs.decision);
+                    Tally& tally = peer.Bucket();
+                    const double took = Ms(peer.now - began);
+                    ++tally.lateCorrections;
+                    tally.lateCorrectMs += took;
+                    tally.lateCorrectMaxMs = std::max(tally.lateCorrectMaxMs, took);
+                }
+            } else if (!peer.Confirmed(peer.frame)) {
                 Drain(peer, true);
                 Resolve(peer, peer.frame);
             }
@@ -674,13 +718,15 @@ static void Print(const char* name, const Tally& tally, const char* tail)
                 "\"deepest\": %llu, \"waits\": %llu, \"wait_ms\": %.3f, \"late\": %llu, "
                 "\"late_ms\": %.3f, \"lead_ms\": %.3f, \"margin_ms\": %.3f, \"peers\": 2, "
                 "\"offset_ms\": %.3f, \"offset_frames\": %llu, \"interval_error_ms\": %.3f, "
-                "\"intervals\": %llu}%s",
+                "\"intervals\": %llu, \"late_corrections\": %llu, \"late_correct_ms\": %.3f, "
+                "\"late_correct_max_ms\": %.3f}%s",
                 name, (unsigned long long)tally.frames, (unsigned long long)tally.rollbacks,
                 (unsigned long long)tally.resimulated, (unsigned long long)tally.deepest,
                 (unsigned long long)tally.waits, tally.waitMs, (unsigned long long)tally.late,
                 tally.lateMs, tally.leadMs, tally.marginMs, tally.offsetMs,
                 (unsigned long long)tally.offsetFrames, tally.intervalErrorMs,
-                (unsigned long long)tally.intervals, tail);
+                (unsigned long long)tally.intervals, (unsigned long long)tally.lateCorrections,
+                tally.lateCorrectMs, tally.lateCorrectMaxMs, tail);
 }
 
 int main(int argc, char** argv)
@@ -696,6 +742,7 @@ int main(int argc, char** argv)
         else if (name == "start_together") config.startTogether = value != 0;
         else if (name == "bridge_wake") config.bridgeWake = value != 0;
         else if (name == "late_resolve") config.lateResolve = value != 0;
+        else if (name == "late_correct") config.lateCorrect = value != 0;
         else if (name == "latency") config.latencyMs = value;
         else if (name == "jitter") config.jitterMs = value;
         else if (name == "asymmetry") config.asymmetryMs = value;
