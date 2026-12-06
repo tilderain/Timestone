@@ -717,6 +717,7 @@ UiPrefs LoadPrefs()
     prefs.create.music = GetPrivateProfileIntA("Lobby", "RoomMusic", lobby::kMusicDefault, path);
     if (lobby::FindMusicTrack(prefs.create.music) < 0) prefs.create.music = lobby::kMusicDefault;
     prefs.muteMusic = GetPrivateProfileIntA("Lobby", "MuteMusic", 0, path) != 0;
+    prefs.debugReplays = GetPrivateProfileIntA("Lobby", "DebugReplays", 0, path) != 0;
     return prefs;
 }
 

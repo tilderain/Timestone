@@ -46,21 +46,29 @@ struct Prompt {
     const char* label;
 };
 
-// REPLAYS is hidden for now: put TOP_REPLAYS, its label and its help line back
-// after TEAM SETUP, and the case in UpdateTop, to show it again.
+// REPLAYS is hidden for now, unless UiPrefs::debugReplays asks for it: drop
+// the test in TopItems to show it to everyone again.
 enum TopItem {
-    TOP_SEARCH, TOP_CREATE, TOP_TEAM, /*TOP_REPLAYS,*/ TOP_SETTINGS, TOP_MAIN_MENU, kTopCount
+    TOP_SEARCH, TOP_CREATE, TOP_TEAM, TOP_REPLAYS, TOP_SETTINGS, TOP_MAIN_MENU, kTopCount
 };
-const char* const kTopItems[kTopCount] = {"SEARCH LOBBY", "CREATE LOBBY", "TEAM SETUP", /*"REPLAYS",*/
+const char* const kTopItems[kTopCount] = {"SEARCH LOBBY", "CREATE LOBBY", "TEAM SETUP", "REPLAYS",
                                           "SETTINGS", "MAIN MENU"};
-const char* const kTopHelp[] = {
+const char* const kTopHelp[kTopCount] = {
     "Search for a lobby and join the players inside.",
     "Set your conditions and create a lobby.",
     "Choose the team you bring to a match and how you enter battle.",
-    // "Watch the matches you have played again.",
+    "Watch the matches you have played again.",
     "Change the display, connection and music settings.",
     "Leave the lobby and return to the game's main menu.",
 };
+// The top menu's items in the order shown, and how many there are.
+int TopItems(bool replays, TopItem items[kTopCount])
+{
+    int count = 0;
+    for (int item = 0; item < kTopCount; ++item)
+        if (item != TOP_REPLAYS || replays) items[count++] = static_cast<TopItem>(item);
+    return count;
+}
 
 const char* const kSlotMenuItems[] = {"JOIN QUEUE & SPECTATE", "JOIN QUEUE", "SPECTATE ONLY"};
 constexpr int kSlotMenuCount = 3;
@@ -657,7 +665,9 @@ void LobbyUi::Update(const Input& input)
 
 void LobbyUi::UpdateTop(const Input& input)
 {
-    MoveCursor(topCursor_, kTopCount, input);
+    TopItem items[kTopCount];
+    const int count = TopItems(prefs_.debugReplays, items);
+    MoveCursor(topCursor_, count, input);
     if (input.cancel) {
         mainMenuRequested_ = true;
         Play(SFX_MENU_EXIT);
@@ -665,7 +675,7 @@ void LobbyUi::UpdateTop(const Input& input)
     }
     if (!input.confirm) return;
     Play(SFX_CONFIRM);
-    switch (topCursor_) {
+    switch (items[topCursor_]) {
     case TOP_SEARCH:
         browseCursor_ = 0;
         browseSeekId_ = 0;
@@ -686,12 +696,12 @@ void LobbyUi::UpdateTop(const Input& input)
         teamCursor_ = 0;
         GoTo(Screen::Team);
         break;
-    /*case TOP_REPLAYS:
+    case TOP_REPLAYS:
         replayFilter_ = 0;
         replayCursor_ = replayScroll_ = 0;
         RefreshReplays();
         GoTo(Screen::Replays);
-        break;*/
+        break;
     case TOP_SETTINGS:
         settingsCursor_ = 0;
         GoTo(Screen::Settings);
@@ -2503,7 +2513,10 @@ const char* LobbyUi::DrawTop(Canvas& canvas) const
     if (!service_.Available())
         p.TextFit(service_.StatusText(), 84.0f, 494.0f, 0.62f, 450.0f, A_ML, kRed);
 
-    for (int i = 0; i < kTopCount; ++i) {
+    TopItem items[kTopCount];
+    const int count = TopItems(prefs_.debugReplays, items);
+    for (int i = 0; i < count; ++i) {
+        const char* const label = kTopItems[items[i]];
         const float y = 198.0f + i * 68.0f;
         const float shift = i * 12.0f; // native main-menu stagger
         const bool selected = i == topCursor_;
@@ -2520,17 +2533,17 @@ const char* LobbyUi::DrawTop(Canvas& canvas) const
             // (main_menu01 in ma_menu_main): mScale (0.8, 0.92), which a font
             // unit applies twice, white, with the menu's ink blend. Same
             // proportions here, at 85% of that size to suit the lobby's bar.
-            p.Text(kTopItems[i], 1104.0f + shift, y - 2.0f, 0.54f, A_MR, kWhite, FONT_HEADING,
+            p.Text(label, 1104.0f + shift, y - 2.0f, 0.54f, A_MR, kWhite, FONT_HEADING,
                    0.8464f / 0.64f, BLEND_MENU_INK);
         } else {
             p.Sprite(TEX_MENU_BAR, 1296.0f + shift, y, 600.0f, 58.0f,
                      Uv{14.0f / 512.0f, 12.0f / 64.0f, 452.0f / 512.0f, 52.0f / 64.0f}, A_MR,
                      WithAlpha(kWhite, 0.7f));
-            p.Text(kTopItems[i], 1104.0f + shift, y - 2.0f, 0.44f, A_MR, kText, FONT_HEADING);
+            p.Text(label, 1104.0f + shift, y - 2.0f, 0.44f, A_MR, kText, FONT_HEADING);
         }
     }
 
-    return kTopHelp[topCursor_];
+    return kTopHelp[items[topCursor_ < count ? topCursor_ : 0]];
 }
 
 const char* LobbyUi::DrawBrowse(Canvas& canvas) const
