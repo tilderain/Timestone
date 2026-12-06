@@ -1219,7 +1219,7 @@ bool LobbyUi::UpdateHandshake(const Input& given)
             const Member* local = LocalMember();
             const Member* other = local ? SeatOccupant(local->slot, 1 - local->side) : nullptr;
             int autoDelay = other ? service_.AutoDelay(other->pingMs) : -1;
-            if (autoDelay < 0) autoDelay = 3; // ping not known yet
+            if (autoDelay < 0) autoDelay = 2; // ping not known yet
             const int maxDelay = kMaxDelayPick - 1;
             const int from = delayCursor_ > kDelayPickAuto ? delayCursor_ - 1 : autoDelay;
             int to = from + delta;

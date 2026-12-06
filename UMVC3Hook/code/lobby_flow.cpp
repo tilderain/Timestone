@@ -1697,7 +1697,7 @@ uint32_t SelectRerollMask(int localTeam)
 // launcher's host sends before it starts the game.
 bool SendLaunchAsHost()
 {
-    int32_t delay = 3, rollback = 7;
+    int32_t delay = 2, rollback = 7;
     // "Auto" is the ping measured on this connection, which has been up since
     // both players accepted the match: the same figure the prompt showed.
     const uint32_t rtt = SteamTransport_GetRTT();
