@@ -12,6 +12,12 @@
 // clears what an earlier update left behind.
 void Updater_OnProcessStart();
 
+// This run got far enough that the update offer in the online menu can be
+// reached (or the player chose to leave before that). Until it is called, the
+// next start treats this one as failed: it checks for a newer release before
+// anything else and offers it with a plain Windows dialog. Cheap to repeat.
+void Updater_StartCompleted();
+
 enum class UpdateCheck {
     Idle,      // not started
     Checking,

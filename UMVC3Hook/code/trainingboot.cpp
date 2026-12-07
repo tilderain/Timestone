@@ -11,6 +11,7 @@
 #include "../MemoryMgr.h"
 #include "../utils/Trampoline.h"
 #include <Windows.h>
+#include "updater.h"
 #include "kiero/minhook/include/MinHook.h"
 
 using namespace Memory::VP;
@@ -1095,6 +1096,7 @@ static void __fastcall Hook_executeMatchPhase(uint64_t action, int32_t phase,
     // A battle is running: startup is over (direct training boots never pass
     // through the lobby).
     HookLog_MarkGameLoaded();
+    Updater_StartCompleted();
     if (!g_fiveBarStart || (phase != 1 && phase != 5))
         return;
 

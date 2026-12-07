@@ -1897,6 +1897,7 @@ static DWORD WINAPI LaunchMenuThread(LPVOID)
 	LaunchMusic_BeginFadeOut();
 	HookLog("UMVC3Hook: Background launch menu returned option %d\n", (int)opt);
 	if (opt == LAUNCH_CANCELLED) {
+		Updater_StartCompleted(); // left by choice, not a failed start
 		CleanupNetworkOnExit();
 		HookLogFlush();
 		ExitProcess(0);
@@ -2372,6 +2373,7 @@ static void __fastcall Hook_OpenVersusPauseMenu(uint64_t self)
 static void CompleteLaunchInitialization(LaunchOption opt)
 {
 	if (opt == LAUNCH_CANCELLED) {
+		Updater_StartCompleted(); // left by choice, not a failed start
 		CleanupNetworkOnExit();
 		HookLogFlush();
 		ExitProcess(0);

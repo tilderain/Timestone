@@ -2994,6 +2994,10 @@ void OfferUpdate()
 // the background, then offer while one is available.
 void PumpUpdate()
 {
+    // The lobby is drawing and the release check has an answer, so an update
+    // can be offered from here: this start no longer needs the one at launch.
+    const UpdateCheck known = Updater_PollOnlineCheck();
+    if (known != UpdateCheck::Idle && known != UpdateCheck::Checking) Updater_StartCompleted();
     switch (g_updateFlow) {
     case UpdateFlow::Idle:
     case UpdateFlow::Offered:

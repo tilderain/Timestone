@@ -631,6 +631,8 @@ DWORD WINAPI DownloadThread(void*)
 
 } // namespace
 
+namespace { void BeginStartMarker(const Paths& paths); }
+
 // ---------------------------------------------------------------------------
 // Public interface
 // ---------------------------------------------------------------------------
@@ -660,6 +662,7 @@ void Updater_OnProcessStart()
     }
     DeleteFileA(paths.download.c_str());
     DeleteFileA(paths.staged.c_str());
+    BeginStartMarker(paths);
 }
 
 void Updater_BeginOnlineCheck()
@@ -728,7 +731,11 @@ void Updater_CancelDownload()
     HookLog("Updater: download cancelled\n");
 }
 
-bool Updater_InstallAndRestart(char* error, size_t capacity)
+namespace {
+
+// `beforeStartup`: called before any of the plugin's systems exist (see
+// OfferUpdateAfterFailedStart), so there is nothing of theirs to shut down.
+bool InstallAndRestart(char* error, size_t capacity, bool beforeStartup)
 {
     const auto fail = [&](const char* text) {
         snprintf(error, capacity, "%s", text);
@@ -786,9 +793,154 @@ bool Updater_InstallAndRestart(char* error, size_t capacity)
     CloseHandle(process.hThread);
     CloseHandle(process.hProcess);
 
-    DisableReturnToLaunchMenuOnExit();
-    CleanupNetworkOnExit();
+    if (!beforeStartup) {
+        DisableReturnToLaunchMenuOnExit();
+        CleanupNetworkOnExit();
+    }
     HookLogFlush();
     TerminateProcess(GetCurrentProcess(), 0);
     return true;
+}
+
+} // namespace
+
+bool Updater_InstallAndRestart(char* error, size_t capacity)
+{
+    return InstallAndRestart(error, capacity, false);
+}
+
+// ---------------------------------------------------------------------------
+// A start that never got far enough to be updated from inside the game.
+//
+// The update is offered in the online menu, so a release that dies before the
+// menu could not replace itself. A marker file is therefore written beside the
+// ASI as the plugin starts and removed once the run has shown it can get that
+// far (Updater_StartCompleted). A marker still there at the next start means
+// the last run did not; the release check is then made at once, before
+// anything of the game or the plugin is set up, and an update is offered with
+// plain Windows dialogs.
+// ---------------------------------------------------------------------------
+namespace {
+
+constexpr ULONGLONG kStartCheckWaitMs = 6000;
+std::atomic<bool> g_startMarkerOwned{false};
+std::string g_startMarker;
+
+enum class LastStart { Completed, Failed, StillRunning };
+
+LastStart ReadStartMarker(const std::string& marker)
+{
+    FILE* file = fopen(marker.c_str(), "r");
+    if (!file) return LastStart::Completed;
+    unsigned long pid = 0;
+    if (fscanf(file, "%lu", &pid) != 1) pid = 0;
+    fclose(file);
+    // Another copy of the game still on its way up (a second local instance)
+    // is not a failed start, and the marker stays its.
+    if (pid && pid != GetCurrentProcessId()) {
+        if (HANDLE process = OpenProcess(SYNCHRONIZE, FALSE, pid)) {
+            const bool running = WaitForSingleObject(process, 0) == WAIT_TIMEOUT;
+            CloseHandle(process);
+            if (running) return LastStart::StillRunning;
+        }
+    }
+    return LastStart::Failed;
+}
+
+void OfferUpdateAfterFailedStart()
+{
+    HookLog("Updater: the last run ended before the online menu or a battle; "
+            "checking GitHub for a newer release before starting\n");
+    Updater_BeginOnlineCheck();
+    const ULONGLONG start = GetTickCount64();
+    while (g_check.load() == UpdateCheck::Checking &&
+           GetTickCount64() - start < kStartCheckWaitMs)
+        Sleep(20);
+    if (Updater_PollOnlineCheck() != UpdateCheck::Available) {
+        HookLog("Updater: no newer release to offer; starting as installed\n");
+        return;
+    }
+
+    const UINT style = MB_ICONWARNING | MB_SETFOREGROUND | MB_TOPMOST;
+    char text[512];
+    snprintf(text, sizeof(text),
+             "Timestone did not get as far as the online menu or a match the last "
+             "time it was started.\n\n"
+             "A newer version is available: v%s (installed: v%s).\n\n"
+             "Install it now? The game restarts when it is done.",
+             SkipVersionPrefix(g_latestTag), SkipVersionPrefix(UMVC3HOOK_VERSION));
+    if (MessageBoxA(nullptr, text, "Timestone update", MB_YESNO | style) != IDYES) {
+        HookLog("Updater: the update offered at start-up was declined\n");
+        return;
+    }
+
+    char error[320] = {};
+    if (Updater_BeginDownload()) {
+        const int width = 460, height = 80;
+        HWND status = CreateWindowExA(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, "STATIC", "",
+            WS_POPUP | WS_VISIBLE | WS_BORDER | SS_CENTER | SS_CENTERIMAGE,
+            (GetSystemMetrics(SM_CXSCREEN) - width) / 2,
+            (GetSystemMetrics(SM_CYSCREEN) - height) / 2, width, height, nullptr, nullptr,
+            nullptr, nullptr);
+        char shown[200] = {};
+        UpdateProgress progress = {};
+        for (;;) {
+            progress = Updater_PollDownload();
+            if (progress.state != UpdateProgress::Downloading) break;
+            char line[200];
+            if (progress.total)
+                snprintf(line, sizeof(line), "%s (%u%%)", progress.stage,
+                         static_cast<unsigned>(progress.downloaded * 100 / progress.total));
+            else
+                snprintf(line, sizeof(line), "%s", progress.stage);
+            if (status && strcmp(line, shown) != 0) {
+                snprintf(shown, sizeof(shown), "%s", line);
+                SetWindowTextA(status, shown);
+            }
+            MSG message;
+            while (PeekMessageA(&message, nullptr, 0, 0, PM_REMOVE)) {
+                TranslateMessage(&message);
+                DispatchMessageA(&message);
+            }
+            Sleep(50);
+        }
+        if (status) DestroyWindow(status);
+        if (progress.state == UpdateProgress::Ready) {
+            // The new build starts with a clean slate, not as a failed start.
+            DeleteFileA(g_startMarker.c_str());
+            InstallAndRestart(error, sizeof(error), true); // returns only on failure
+        } else {
+            snprintf(error, sizeof(error), "%s", progress.error);
+        }
+    } else {
+        snprintf(error, sizeof(error), "%s", Updater_PollDownload().error);
+    }
+    snprintf(text, sizeof(text),
+             "The update could not be installed:\n\n%s\n\n"
+             "The game will start with the installed version.", error);
+    MessageBoxA(nullptr, text, "Timestone update", MB_OK | style);
+}
+
+void BeginStartMarker(const Paths& paths)
+{
+    // Automated runs are started and killed by the test harness.
+    const char* commandLine = GetCommandLineA();
+    if (strstr(commandLine, "-autotest") || strstr(commandLine, "-training-cpus")) return;
+
+    g_startMarker = paths.asi + ".starting";
+    const LastStart last = ReadStartMarker(g_startMarker);
+    if (last == LastStart::StillRunning) return;
+    if (last == LastStart::Failed) OfferUpdateAfterFailedStart();
+    if (FILE* file = fopen(g_startMarker.c_str(), "w")) {
+        fprintf(file, "%lu\n", GetCurrentProcessId());
+        fclose(file);
+        g_startMarkerOwned.store(true);
+    }
+}
+
+} // namespace
+
+void Updater_StartCompleted()
+{
+    if (g_startMarkerOwned.exchange(false)) DeleteFileA(g_startMarker.c_str());
 }
