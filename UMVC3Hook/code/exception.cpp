@@ -24,6 +24,7 @@ extern void HookLog(const char* fmt, ...);
 extern void HookLogAppendFile(const char* filename, long offset);
 extern void HookLogWriteRecent(FILE* file);
 extern void HookLogTryFlush();
+extern void HookLogTryWriteFatal(const char* text);
 
 #ifndef UMVC3HOOK_GIT_COMMIT
 #define UMVC3HOOK_GIT_COMMIT "unknown"
@@ -1293,9 +1294,61 @@ void AbortSignalHandler(int signal)
     // touches neither.
 }
 
+// A memory fault inside somebody else's module (Windows, a driver, an
+// overlay) is not yet a crash when the vectored handler sees it: that code may
+// catch its own fault and carry on, as d3d9 did on 2026-12-05 after a graphics
+// change, when the report, the message box and the replay's crash mark all
+// came from a game that kept running. Such a fault is left to the unhandled
+// filter, which is reached only if nobody took it. A fault in the game or in
+// this plugin, or at an address in no module at all (a call through a dead
+// pointer), is still reported at once, since neither catches its own.
+bool IsFaultOthersMayCatch(const EXCEPTION_POINTERS* info)
+{
+    if (!info || !info->ExceptionRecord) return false;
+    const EXCEPTION_RECORD* exception = info->ExceptionRecord;
+    if (exception->ExceptionCode != EXCEPTION_ACCESS_VIOLATION &&
+        exception->ExceptionCode != EXCEPTION_IN_PAGE_ERROR)
+        return false;
+    if (exception->ExceptionFlags & EXCEPTION_NONCONTINUABLE) return false;
+    const DWORD flags = GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                        GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
+    HMODULE faulting = nullptr;
+    if (!GetModuleHandleExA(flags,
+            static_cast<LPCSTR>(exception->ExceptionAddress), &faulting) || !faulting)
+        return false;
+    HMODULE plugin = nullptr;
+    GetModuleHandleExA(flags, reinterpret_cast<LPCSTR>(&IsFaultOthersMayCatch), &plugin);
+    if (faulting == GetModuleHandleA(nullptr) || faulting == plugin) return false;
+
+    // One line for each, so a fault that was caught still shows in the log.
+    // Only the first few: some system code probes memory this way over and
+    // over. Written without waiting for the log's lock, which the faulting
+    // thread may itself hold; a line that cannot be written is dropped.
+    static volatile LONG logged = 0;
+    if (InterlockedIncrement(&logged) <= 8) {
+        char path[MAX_PATH] = {};
+        GetModuleFileNameA(faulting, path, MAX_PATH);
+        const uintptr_t address = reinterpret_cast<uintptr_t>(exception->ExceptionAddress);
+        const bool described = exception->NumberParameters >= 2;
+        const ULONG_PTR kind = described ? exception->ExceptionInformation[0] : 0;
+        char line[256] = {};
+        std::snprintf(line, sizeof(line),
+            "Exception: fault 0x%08lX at %s+0x%llX (%s 0x%016llX) thread=%lu left to "
+            "that module to catch; a crash report follows only if nothing does\n",
+            static_cast<unsigned long>(exception->ExceptionCode), BaseName(path),
+            static_cast<unsigned long long>(address - reinterpret_cast<uintptr_t>(faulting)),
+            !described ? "address unknown" : kind == 1 ? "write" : kind == 8 ? "execute" : "read",
+            static_cast<unsigned long long>(described ? exception->ExceptionInformation[1] : 0),
+            static_cast<unsigned long>(GetCurrentThreadId()));
+        HookLogTryWriteFatal(line);
+    }
+    return true;
+}
+
 LONG CALLBACK VectoredExceptionHandler(PEXCEPTION_POINTERS info)
 {
     if (ResumeGuardedCall(info)) return EXCEPTION_CONTINUE_EXECUTION;
+    if (IsFaultOthersMayCatch(info)) return EXCEPTION_CONTINUE_SEARCH;
     return HandleException(info, true);
 }
 
