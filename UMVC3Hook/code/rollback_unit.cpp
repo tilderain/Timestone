@@ -1183,15 +1183,49 @@ void CollectGraphGenerations()
     ReleaseSRWLockExclusive(&g_lock);
 }
 
+// ===========================================================================
+// TRIPWIRE (diagnostic, added 2026-12-07; remove once the crash is explained).
+// It changes nothing the function does: it only tells two failures apart.
+//
+// Crash reports from several players end in LeaseLinkedUnit with a small number
+// where a pointer belongs. In the 0.6.5 report the pointer to the identity was
+// 1 two instructions after it was copied from a register that held a valid
+// address, with nothing in between that writes it: the register changed, not
+// memory. Other reports cannot say which of the two it was.
+//
+// The linked object and the identity found for it are therefore also kept in
+// memory (volatile, so they really are stored and read back) and compared with
+// the values in use just before each use:
+//   - they differ: a register changed while memory stayed as written
+//     ("TRIPWIRE: ... register and memory copy differ");
+//   - they agree and the value still faults afterwards: the data was bad.
+// A changed instruction pointer (the 0.6.69 report) cannot be caught this way.
+// ===========================================================================
+[[noreturn]] __attribute__((noinline, cold)) void LeaseTripwireFailed(
+    const char* what, uintptr_t inUse, uintptr_t kept, void* owner, uint64_t ownerId, size_t offset)
+{
+    LIFE_FAIL(what, LIFE_VALUE(inUse), LIFE_VALUE(kept), LIFE_VALUE(owner), LIFE_VALUE(ownerId),
+        LIFE_VALUE(offset));
+}
+#define LEASE_TRIPWIRE(value, kept, what) do { \
+        const uintptr_t tripwireKept = uintptr_t(kept); \
+        if (uintptr_t(value) != tripwireKept) \
+            LeaseTripwireFailed(what, uintptr_t(value), tripwireKept, owner, ownerId, offset); \
+    } while (false)
+
 // Caller holds g_lock at the quiescent capture fence. These are typed borrowed
 // cUnit links, not ownership inferred by scanning address-looking byte values.
 void LeaseLinkedUnit(SnapshotManifest& manifest, void* object, void* owner,
                      uint64_t ownerId, size_t offset, uint32_t bit, bool requireUnit)
 {
+    void* volatile tripwireObject = object; // TRIPWIRE: memory copy, see above.
     RollbackUnitFailureScope failureScope("snapshot.unit_dependency", owner, ownerId, manifest.frame);
+    LEASE_TRIPWIRE(object, tripwireObject, "TRIPWIRE: linked object, register and memory copy differ at entry");
     Identity* identity = Find(object, false);
+    Identity* volatile tripwireIdentity = identity; // TRIPWIRE: memory copy, see above.
     if (!identity) {
         ReleaseSRWLockExclusive(&g_lock);
+        LEASE_TRIPWIRE(object, tripwireObject, "TRIPWIRE: linked object, register and memory copy differ before its class is read");
         const uint64_t dti = GetObjectDti(uintptr_t(object));
         bool unit = false, shot = false;
         uint64_t parent = dti;
@@ -1223,8 +1257,11 @@ void LeaseLinkedUnit(SnapshotManifest& manifest, void* object, void* owner,
         if (!identity) LIFE_FAIL("dependency adoption did not produce a recorded unit identity",
             LIFE_VALUE(object), LIFE_VALUE(owner), LIFE_VALUE(ownerId), LIFE_VALUE(offset), LIFE_VALUE(bit),
             LIFE_VALUE(dti), LIFE_VALUE(g_registryMisses));
+        tripwireIdentity = identity;
         if (shot) identity->shotLinked = linked;
     }
+    LEASE_TRIPWIRE(object, tripwireObject, "TRIPWIRE: linked object, register and memory copy differ before the lease");
+    LEASE_TRIPWIRE(identity, tripwireIdentity, "TRIPWIRE: identity, register and memory copy differ before the lease");
     const bool first = identity->dependencies == 0;
     identity->dependencies |= bit;
     if (!(identity->snapshots & bit)) {
@@ -1234,6 +1271,7 @@ void LeaseLinkedUnit(SnapshotManifest& manifest, void* object, void* owner,
     if (first) Push("snapshot_dependency", identity, object,
                     ownerId, offset, bit, identity->occupancy == Occupancy::Quarantined, false);
 }
+#undef LEASE_TRIPWIRE
 
 // Most typed link fields are null: reject those inline, before the call and its
 // failure scope (thread-local state is an emulated-TLS call in this toolchain).
@@ -1247,6 +1285,24 @@ void LeaseEffectDependencies(SnapshotManifest& manifest, const EffectState& effe
 {
     for (size_t offset : {size_t(0x40), size_t(0x138), size_t(0x1F0),
                           size_t(0x278), size_t(0x280), size_t(0x288)}) {
+        // A link that cannot be an address stops here with what tells the two
+        // possible causes apart: the live object holding the same value (the
+        // game's field is not a unit link for this effect) or holding another
+        // (this record was written over after the copy). In the crash of
+        // 2026-12-08 the link at +288 was the effect's own identity number,
+        // and all the report had was the read fault that followed.
+        const uintptr_t link = Read<uintptr_t>(effect.root, offset);
+        if (link && (link < 0x10000 || link >> 47)) {
+            RollbackUnitFailureScope failureScope("effect.link", effect.object, effect.id, manifest.frame);
+            const uintptr_t live = Read<uintptr_t>(effect.object, offset);
+            const uintptr_t vtable = Read<uintptr_t>(effect.object, 0);
+            const size_t index = size_t(&effect - manifest.effects.data());
+            LIFE_FAIL("saved effect link is not an address", LIFE_VALUE(offset), LIFE_VALUE(link),
+                LIFE_VALUE(live), LIFE_VALUE(vtable), LIFE_VALUE(effect.object), LIFE_VALUE(effect.id),
+                LIFE_VALUE(effect.revision), LIFE_VALUE(effect.generation), LIFE_VALUE(index),
+                LIFE_VALUE(manifest.effects.data()), LIFE_VALUE(manifest.effects.size()),
+                LIFE_VALUE(manifest.effects.capacity()), LIFE_VALUE(manifest.captureId), LIFE_VALUE(g_nextId));
+        }
         LeaseUnitDependency(manifest, Read<void*>(effect.root, offset), effect.object, effect.id, offset, bit, false);
     }
 }
