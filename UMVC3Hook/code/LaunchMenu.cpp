@@ -8,6 +8,7 @@
 #include "chr_colors.h"
 #include "controller.h"
 #include "discord_presence.h"
+#include "exception.h"
 #include "launch_music.h"
 #include "launchmenu_dark.h"
 #include "launchmenu_controls.h"
@@ -674,10 +675,39 @@ static volatile LONG g_exitCleanupStarted = 0;
 static volatile LONG g_returnToLaunchMenuArmed = 0;
 static volatile LONG g_returnToLaunchMenuStarted = 0;
 
+static DWORD WINAPI GoodbyeThread(LPVOID)
+{
+    Exception_RunGuarded([](void*) {
+        // The lobby first: it is one call, and the notice below waits for the
+        // netplay thread to send it.
+        SteamLobby_LeaveForExit();
+        Netplay_SendPlayerDisconnect(250);
+    }, nullptr);
+    return 0;
+}
+
+void SayGoodbyeOnExit()
+{
+    static volatile LONG started = 0;
+    if (InterlockedExchange(&started, 1) != 0)
+        return;
+    // Not on the calling thread: after a crash a lock Steam needs may be held
+    // by a thread that will never run again, and the exit must not wait on it.
+    HANDLE thread = CreateThread(nullptr, 0, GoodbyeThread, nullptr, 0, nullptr);
+    if (!thread)
+        return;
+    WaitForSingleObject(thread, 500);
+    CloseHandle(thread);
+}
+
 void CleanupNetworkOnExit()
 {
     if (InterlockedExchange(&g_exitCleanupStarted, 1) != 0)
         return;
+
+    // Before anything that waits. In a room match it is also the only thing
+    // that leaves the room: ending the match below keeps it.
+    SayGoodbyeOnExit();
 
     // Before the netplay early return: both exit paths clear the presence.
     DiscordPresence_Shutdown();

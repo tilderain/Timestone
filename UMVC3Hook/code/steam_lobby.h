@@ -18,6 +18,10 @@ void SteamLobby_SetName(const char* name);
 void SteamLobby_Create(SteamLobbyType type);
 void SteamLobby_Join(uint64_t lobbyId);
 void SteamLobby_Shutdown(bool preserveConnection);
+// Leaves the lobby and does nothing else: no state is cleared and nothing is
+// waited for, so it can be called from any thread while the process is going
+// down. Steam hands the lobby to another member if this one owned it.
+void SteamLobby_LeaveForExit();
 
 const char* SteamLobby_GetStatus();
 const char* SteamLobby_GetConnectionType();

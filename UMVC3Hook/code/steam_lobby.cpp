@@ -14,6 +14,7 @@
 #include <cstring>
 
 extern void HookLog(const char* fmt, ...);
+extern void HookLogTryWriteFatal(const char* text);
 
 #ifndef UMVC3HOOK_GIT_COMMIT
 #define UMVC3HOOK_GIT_COMMIT "unknown"
@@ -1828,6 +1829,15 @@ void SteamLobby_Shutdown(bool preserveConnection)
     g_nextResultPingRefresh = 0;
     g_resultPingRefreshDeadline = 0;
     if (leftLobby) SetStatus("Left Steam lobby");
+}
+
+void SteamLobby_LeaveForExit()
+{
+    if (LocalLobby_Enabled()) { LocalLobby_Leave(); return; }
+    const uint64_t lobby = g_lobbyId;
+    if (!g_matchmaking || !lobby || !g_api.LeaveLobby) return;
+    g_api.LeaveLobby(g_matchmaking, lobby);
+    HookLogTryWriteFatal("SteamLobby: left the lobby as the game is closing\n");
 }
 
 // ---------------------------------------------------------------------------

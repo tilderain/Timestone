@@ -1253,6 +1253,11 @@ LONG HandleException(PEXCEPTION_POINTERS info, bool catastrophicOnly, const char
         }, &crash);
     }
 
+    // Before the message box, which can stay up for as long as it likes: until
+    // the lobby is left this player keeps their seat, and the lobby if they
+    // own it, and the opponent is looking at a frozen game.
+    SayGoodbyeOnExit();
+
     if (!IsAutoTestProcess()) {
         char message[MAX_PATH + 96] = {};
         std::snprintf(message, sizeof(message),
@@ -1284,6 +1289,8 @@ void AbortSignalHandler(int signal)
     HandleException(&info, false, "SIGABRT (std::abort/CRT termination)");
     // Returning to abort still terminates. Do not run game/rollback teardown:
     // the failed invariant can hold locks or leave an incomplete transaction.
+    // The lobby was left and the opponent told in HandleException, which
+    // touches neither.
 }
 
 LONG CALLBACK VectoredExceptionHandler(PEXCEPTION_POINTERS info)

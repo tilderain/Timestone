@@ -96,6 +96,12 @@ void SaveRosterToIni(const int32_t chars[2][3],
 // Idempotently notify the peer, leave Steam, and close the active network session.
 void CleanupNetworkOnExit();
 
+// The part of leaving that others are waiting on, for an exit that may never
+// reach the cleanup above (a crash, an abort, a failed device): leaves the
+// lobby, which also hands it to another member, and tells the opponent.
+// Runs once, on its own thread, and is given half a second.
+void SayGoodbyeOnExit();
+
 // Arm a fresh launch-menu process after gameplay has been selected. Dual
 // training is intentionally excluded because its two processes exit independently.
 void EnableReturnToLaunchMenuOnExit();

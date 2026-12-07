@@ -135,7 +135,7 @@ std::atomic<uint32_t> g_gameFrameHeartbeat { 0 };
     const Phase failedPhase = g_phase.exchange(Phase::Failed);
     HookLog("D3D9: recovery stopped phase=%u HRESULT=0x%08X operation=%s\n",
         static_cast<unsigned>(failedPhase), (uint32_t)result, operation);
-    Netplay_SendPlayerDisconnect(100);
+    SayGoodbyeOnExit();
     HookLogFlush();
     char text[512];
     snprintf(text, sizeof(text),
