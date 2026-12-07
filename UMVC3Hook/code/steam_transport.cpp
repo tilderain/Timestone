@@ -487,8 +487,13 @@ void SteamTransport_Shutdown()
     }
     // The bridge thread has stopped, so nothing else is using the connection.
     LogDetailedStatus();
+    // Lingering: Steam delivers what was sent reliably before it closes. The
+    // last such message is the notice that this player left by choice, handed
+    // over a moment ago; closed outright, Steam threw it away unsent and the
+    // opponent saw only a closed connection, so a player who chose MAIN MENU
+    // or Return to Lobby was reported as a lost connection (2026-12-08).
     if (g_sockets && g_connection != k_HSteamNetConnection_Invalid)
-        g_sockets->CloseConnection(g_connection, 1000, "Timestone shutdown", false);
+        g_sockets->CloseConnection(g_connection, 1000, "Timestone shutdown", true);
     g_connection = k_HSteamNetConnection_Invalid;
     g_sockets = nullptr;
     g_bridgeThreadStarted = false;
