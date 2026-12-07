@@ -358,6 +358,28 @@ bool ValidRequest(const D3DPRESENT_PARAMETERS& p)
               (p.PresentationInterval & g_caps.PresentationIntervals))));
 }
 
+// What a real Reset does to the device's bindings, for a Reset that is skipped
+// because the request matches the device as it stands. By this point the game
+// and the plugin have released their resources, and anything still bound is
+// kept alive only by its binding; a real Reset drops those here, on the device
+// thread. Left bound, one was dropped by the game's own end-of-frame unbind on
+// the render thread instead, where d3d9 faulted taking it apart (2026-12-05,
+// fullscreen to borderless; which object it was is not known). Render target 0
+// stays: the native teardown has already put it where it wants it.
+void ClearBindings(IDirect3DDevice9* device)
+{
+    for (DWORD stage = 0; stage < 16; ++stage)
+        device->SetTexture(stage, nullptr);
+    for (DWORD sampler = D3DDMAPSAMPLER; sampler <= D3DVERTEXTEXTURESAMPLER3; ++sampler)
+        device->SetTexture(sampler, nullptr);
+    const UINT streams = g_caps.MaxStreams ? g_caps.MaxStreams : 16;
+    for (UINT stream = 0; stream < streams; ++stream)
+        device->SetStreamSource(stream, nullptr, 0, 0);
+    device->SetIndices(nullptr);
+    for (DWORD target = 1; target < g_caps.NumSimultaneousRTs; ++target)
+        device->SetRenderTarget(target, nullptr);
+}
+
 // Called only by the native UI dispatcher, after its current native job has
 // completed. Use the device's current vtable so other overlays retain their
 // Reset cleanup. Bypassing their hook by calling our trampoline here is unsafe.
@@ -380,6 +402,7 @@ void ServiceUIJob()
                 g_deviceOperational = false;
             ReleaseSRWLockExclusive(&g_deviceLock);
             if (redundant) {
+                ClearBindings(g_job.device);
                 g_job.skipped = true;
                 result = D3D_OK;
             } else if (!valid) {
