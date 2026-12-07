@@ -34,10 +34,15 @@ bool Install();
 // Once per game tick. `active` while the local game is a room match's battle;
 // `watching` for a spectator, whose pad then reaches nothing on the screen.
 // A new `generation` (a new game) forgets the choices of the one before.
-void Tick(bool active, int localTeam, bool watching, uint32_t generation);
+// `limitSeconds` is the time a player has to choose once the menu takes
+// input, 0 for no limit; the game's own TIME countdown is shown for it.
+void Tick(bool active, int localTeam, bool watching, uint32_t generation, uint32_t limitSeconds);
 
 // The menu is on screen and taking input.
 bool MenuUp();
+// The time ran out with the local player still on the menu. Each machine
+// decides this for its own player only.
+bool TimedOut();
 Choice LocalChoice();
 Choice RemoteChoice();
 

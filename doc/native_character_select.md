@@ -840,3 +840,52 @@ What was built:
 To be seen in game: the list over the arcade and training screens, a preset
 going in for the player and for the training dummy, backing out to the main
 menu with the list's units up, and the lobby reopening cleanly afterwards.
+
+## The time to choose on the result screen (built 2026-12-06, not run)
+
+Asked for by the user: 15 seconds (what the game's online board has: `mEndTime` 900 frames, set in `uBtResultScoreFree__ctor` `0x140305A70`) on the result menu of a room match; a
+player who has chosen nothing by then is out of the match, the seat and its
+queue, as with MAIN MENU. The other player keeps their seat.
+
+Read for it:
+
+- The game's own online result board, `uBtResultScoreFree`, has a countdown:
+  `mpTimeSdl` (`+0x948`), a layout of its own, `ui\res\res_sprite\res_time_a`
+  in `ui\game.arc` (so it is loaded in a battle), loaded in
+  `uBtResultScoreFree__setup` `0x140307F70` with
+  `ui__loadResourceAndAttachUiScheduler` `0x1403E9550` and its `+0x51`
+  cleared, killed in `uBtResultScoreFree__kill` `0x1403067A0`. The versus
+  board loads nothing of the kind.
+- The layout: a text unit `label` ("TIME", at 614, 59) and two sprites,
+  `time_num01` (tens, 622, 120) and `time_num00` (ones, 658, 120), 40 x 64,
+  cells of `res_time_BM_HQ_NOMIP` (512 x 64, `0.078125` of its width a digit).
+  Frames 0..12 fade it in, 13..89 are named "loop", 90..99 fade it out.
+- `0x140308820` drives it from the time left at `+0xA54` (frames): while
+  there is time, `uMenuSubBase__playSchedulerFrameRange` `0x1403F6DA0` with
+  {0, 12} (`0x140D54EE0`) and the two digits set with
+  `uBaseSprite__setSpriteUvRectangle` `0x140215B80`; at zero the range
+  {90, 99} (`0x140D54F28`). The frame range function runs the scheduler up to
+  the range's end and holds it there; its first argument is not read.
+
+What was built:
+
+- `native_result.cpp`: `Tick` takes the limit in seconds. The clock starts
+  when the menu first takes input (`menuOpen`), on the wall clock. After the
+  board's update the layout is loaded (once, while there is time and somebody
+  has yet to choose) and driven as above: shown while either player has not
+  chosen, faded out when both have or the time is over. The seconds shown are
+  rounded up (15 at the start; the game rounds down). It is killed with the screen. `TimedOut()` is
+  true when the time is over and the local player has chosen nothing.
+- `lobby_flow.cpp`: the limit is `kResultMenuSeconds` (15), and none for a
+  spectator or after the game that decided the set (the set end returns both
+  players by itself). `UpdateResultMenu` answers `TimedOut()` as it answers
+  MAIN MENU, with a notice for the player in the room afterwards.
+- Each machine times its own player only; nothing new is sent. Both menus
+  open on the same frame (the skips before them come from the input
+  timeline), so the two countdowns agree to within the connection's delay.
+  A client that never times itself out is not removed by the other one.
+
+To be seen in game: that the layout loads and shows on the versus board, that
+nothing of the board or the set score is under it at the top centre, the
+fade-out when both have chosen, and the return to the room for both players
+when one lets the time run out.

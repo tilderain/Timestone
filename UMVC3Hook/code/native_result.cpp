@@ -72,6 +72,24 @@ constexpr uint32_t kCueDecide = 9;
 constexpr size_t CUNIT_FLAGS = 0x10;
 constexpr size_t CUNIT_VT_KILL = 0x78;
 
+// The countdown the game's own online result board has
+// (uBtResultScoreFree, mpTimeSdl +0x948, driven by 0x140308820): a layout of
+// its own in the battle's UI archive, "TIME" over two digit sprites. Frames
+// 0..12 fade it in, 90..99 fade it out. The digits are cells of one strip.
+constexpr char kTimeLayout[] = "ui\\res\\res_sprite\\res_time_a";
+constexpr char kTimeOnes[] = "time_num00";
+constexpr char kTimeTens[] = "time_num01";
+constexpr float kTimeDigitCell = 0.078125f;
+constexpr float kTimeShowFrames[2] = {0.0f, 12.0f};
+constexpr float kTimeHideFrames[2] = {90.0f, 99.0f};
+constexpr uintptr_t UI_LOAD_SCHEDULER = 0x1403E9550;         // (-, path, uUiScheduler** out, move line)
+constexpr size_t SCHEDULER_ENABLED = 0x51;                   // cleared by the board on every layout it loads
+constexpr uintptr_t MENU_PLAY_FRAME_RANGE = 0x1403F6DA0;     // (-, scheduler, float[2]): runs it to the end and holds
+constexpr uintptr_t USCHEDULER_GET_UNIT_INDEX = 0x14050EE60; // (this, MtDTI*, name) -> index, below 0 for none
+constexpr uintptr_t USCHEDULER_GET_UNIT = 0x14050EE40;       // (this, index)
+constexpr uintptr_t UUIANMSPRITE_DTI = 0x140D53CF8;
+constexpr uintptr_t SPRITE_SET_UV_RECT = 0x140215B80;        // (sprite, float[4]: u0 v0 u1 v1)
+
 constexpr ULONGLONG kRepeatMs = 250;
 
 template <typename T> T& Field(void* object, size_t offset)
@@ -144,6 +162,13 @@ struct Session {
 
     ResultMenuPacket lastSent = {};
     ULONGLONG lastSentTick = 0;
+
+    // The time to choose in. Each player's own machine counts it for them.
+    uint32_t limitSeconds = 0;  // 0: none
+    ULONGLONG menuOpenTick = 0; // when the menu first took input
+    void* timeLayout = nullptr; // the countdown's scheduler
+    uint32_t timeFrame = 0;     // tick it was last seen alive on
+    bool timeLayoutFailed = false;
 };
 
 Session g;
@@ -249,6 +274,67 @@ void AfterScoreTick(void* score)
     }
 }
 
+// What is left of the time to choose, in milliseconds; 0 once it is over.
+ULONGLONG TimeLeftMs()
+{
+    const ULONGLONG limit = static_cast<ULONGLONG>(g.limitSeconds) * 1000;
+    const ULONGLONG spent = GetTickCount64() - g.menuOpenTick;
+    return spent < limit ? limit - spent : 0;
+}
+
+void RetireTimeLayout()
+{
+    // Not one last seen longer ago: it went with the screen.
+    if (g.timeLayout && g.frame - g.timeFrame <= 2 && UnitAlive(g.timeLayout))
+        KillUnit(g.timeLayout);
+    g.timeLayout = nullptr;
+}
+
+void SetTimeDigit(const char* name, int digit)
+{
+    using GetUnitIndex = int32_t(__fastcall*)(void*, void*, const char*);
+    using GetUnit = void*(__fastcall*)(void*, int32_t);
+    using SetUvRect = void(__fastcall*)(void*, const float*);
+    const int32_t index = Native<GetUnitIndex>(USCHEDULER_GET_UNIT_INDEX)(
+        g.timeLayout, reinterpret_cast<void*>(_addr(UUIANMSPRITE_DTI)), name);
+    if (index < 0) return; // the layout has not made its units yet
+    void* sprite = Native<GetUnit>(USCHEDULER_GET_UNIT)(g.timeLayout, index);
+    if (!sprite) return;
+    const float rect[4] = {digit * kTimeDigitCell, 0.0f, (digit + 1) * kTimeDigitCell, 1.0f};
+    Native<SetUvRect>(SPRITE_SET_UV_RECT)(sprite, rect);
+}
+
+// The countdown, shown the way the game's online board shows its own: up
+// while there is time and somebody has yet to choose, faded out after.
+void UpdateTimeLayout(void* score)
+{
+    if (!g.limitSeconds || !g.menuOpenTick) return;
+    if (g.timeLayout && !UnitAlive(g.timeLayout)) g.timeLayout = nullptr;
+    const ULONGLONG left = TimeLeftMs();
+    const bool waiting = !g.localChoice || !g.remoteChoice;
+    if (!g.timeLayout) {
+        if (g.timeLayoutFailed || !left || !waiting) return;
+        using LoadScheduler = bool(__fastcall*)(void*, const char*, void**, uint32_t);
+        void* layout = nullptr;
+        if (!Native<LoadScheduler>(UI_LOAD_SCHEDULER)(score, kTimeLayout, &layout, 0) || !layout) {
+            g.timeLayoutFailed = true;
+            HookLog("NativeResult: the countdown's layout (%s) could not be loaded; the time "
+                    "to choose runs without being shown\n", kTimeLayout);
+            return;
+        }
+        Field<uint8_t>(layout, SCHEDULER_ENABLED) = 0;
+        g.timeLayout = layout;
+    }
+    g.timeFrame = g.frame;
+    using PlayRange = bool(__fastcall*)(void*, void*, const float*);
+    Native<PlayRange>(MENU_PLAY_FRAME_RANGE)(score, g.timeLayout,
+                                             left && waiting ? kTimeShowFrames : kTimeHideFrames);
+    // A second that has begun is shown whole: 10 at the start, 0 at the end.
+    const int seconds = std::min(static_cast<int>((left + 999) / 1000), 99);
+    SetTimeDigit(kTimeOnes, seconds % 10);
+    SetTimeDigit(kTimeTens, seconds / 10);
+}
+
 void __fastcall Hook_ScoreTick(void* score, uint64_t a, uint64_t b, uint64_t c)
 {
     if (!g.active) {
@@ -272,6 +358,8 @@ void __fastcall Hook_ScoreTick(void* score, uint64_t a, uint64_t b, uint64_t c)
     g_originalScoreTick(score, a, b, c);
     g.inScoreTick = false;
     AfterScoreTick(score);
+    if (g.menuOpen && !g.menuOpenTick) g.menuOpenTick = GetTickCount64();
+    UpdateTimeLayout(score);
 }
 
 // MAIN MENU's "really?" pop-up. It looks its pad up from the player index it
@@ -358,6 +446,7 @@ template <typename Fn> bool Hook(uintptr_t address, Fn detour, Fn* original, con
 
 void Reset()
 {
+    RetireTimeLayout();
     const uint32_t frame = g.frame;
     g = Session{};
     g.frame = frame;
@@ -391,7 +480,7 @@ bool Install()
     return ok;
 }
 
-void Tick(bool active, int localTeam, bool watching, uint32_t generation)
+void Tick(bool active, int localTeam, bool watching, uint32_t generation, uint32_t limitSeconds)
 {
     ++g.frame;
     if (!g_installed) return;
@@ -407,11 +496,21 @@ void Tick(bool active, int localTeam, bool watching, uint32_t generation)
         g.watching = watching;
         g.generation = generation;
     }
+    g.limitSeconds = limitSeconds;
+    // The board stopped running (the screen is on its way out): the countdown
+    // goes with it.
+    if (g.timeLayout && g.frame - g.timeFrame == 2) RetireTimeLayout();
 }
 
 bool MenuUp()
 {
     return g.active && g.score && g.frame - g.scoreFrame <= 2;
+}
+
+bool TimedOut()
+{
+    return g.active && !g.watching && g.limitSeconds && g.menuOpenTick && !g.localChoice &&
+           MenuUp() && !TimeLeftMs();
 }
 
 Choice LocalChoice() { return g.active ? static_cast<Choice>(g.localChoice) : kNone; }
@@ -472,6 +571,7 @@ void OnPeerPacket(const ResultMenuPacket& packet)
 void KillScreen()
 {
     if (!g.active || !g.result || g.frame - g.resultFrame > 2) return;
+    RetireTimeLayout();
     if (UnitAlive(g.result)) KillUnit(g.result);
     g.result = nullptr;
     g.score = nullptr;

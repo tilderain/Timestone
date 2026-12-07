@@ -285,6 +285,9 @@ ULONGLONG g_selectResultTick = 0;  // spectator: when the players' next game bec
 ULONGLONG g_charSelStartTick = 0;
 int g_presetHoldFrames = 0;        // the list just closed: its last button press is not the screen's
 constexpr uint32_t kCharSelSeconds = 60;
+// On the result screen's menu (REMATCH / CHARACTER SELECT / MAIN MENU): a
+// player who has chosen nothing by then leaves the match and their seat.
+constexpr uint32_t kResultMenuSeconds = 15; // as the game's own online result board (900 frames)
 constexpr uint32_t kCharSelStageSeconds = 20;
 // Past both clocks plus this (loading, the versus sequence, the launch), a
 // match that still has not started is given up.
@@ -3853,6 +3856,18 @@ static void UpdateResultMenu()
         }
         return;
     }
+    if (resultmenu::TimedOut()) {
+        // As MAIN MENU: out of the match, the seat and its queue. The other
+        // player keeps theirs and whoever is next in line sits down.
+        if (!g_returnRequested.load(std::memory_order_relaxed)) {
+            HookLog("LobbyFlow: nothing chosen on the result screen in %u s; leaving the match "
+                    "and the seat\n", kResultMenuSeconds);
+            g_leaveSeatOnReturn.store(true, std::memory_order_release);
+            LobbyFlow_RequestReturnToLobby(
+                "You did not choose in time\nand were removed from the seat.");
+        }
+        return;
+    }
     if (!Netplay_IsHost() || !LobbyFlow_AllowResultRestart() ||
         FrameStepper_IsMatchRestartPending())
         return;
@@ -3874,8 +3889,10 @@ void LobbyFlow_GameTick()
     // below goes on under it.
     const bool matchSelect = g_charSelArea && g_charSelInMatch;
     // The result screen's menu is the players' while a battle is running.
+    // No time limit after the game that decided the set: nothing is chosen.
     resultmenu::Tick(g_phase == Phase::InMatch && !g_charSelArea && Netplay_IsActive(),
-                     MatchLocalTeam(), g_spectating, FrameStepper_GetBattleGeneration());
+                     MatchLocalTeam(), g_spectating, FrameStepper_GetBattleGeneration(),
+                     !g_spectating && LobbyFlow_AllowResultRestart() ? kResultMenuSeconds : 0);
     if (g_charSelArea && !matchSelect) {
         CharSelFrame();
         return;
