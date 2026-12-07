@@ -1319,6 +1319,8 @@ void AbortSignalHandler(int signal)
 // filter, which is reached only if nobody took it. A fault in the game or in
 // this plugin, or at an address in no module at all (a call through a dead
 // pointer), is still reported at once, since neither catches its own.
+LONG WINAPI UnhandledExceptionHandler(PEXCEPTION_POINTERS info);
+
 bool IsFaultOthersMayCatch(const EXCEPTION_POINTERS* info)
 {
     if (!info || !info->ExceptionRecord) return false;
@@ -1359,6 +1361,12 @@ bool IsFaultOthersMayCatch(const EXCEPTION_POINTERS* info)
             static_cast<unsigned long>(GetCurrentThreadId()));
         HookLogTryWriteFatal(line);
     }
+    // The filter this fault is being left to was set when the plugin loaded,
+    // before the game's own start-up code, which sets its own in its place
+    // (umvc3.exe imports SetUnhandledExceptionFilter); with theirs in place a
+    // fatal fault left here ended the game with no report at all. Ours is put
+    // back now, when it is about to be needed.
+    SetUnhandledExceptionFilter(UnhandledExceptionHandler);
     return true;
 }
 
