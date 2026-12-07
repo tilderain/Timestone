@@ -799,21 +799,12 @@ void WriteCrashObjectMemory(FILE* file, const CONTEXT* context)
     std::fprintf(file, "rollback state: resimulating=%d resim_frame=%d post_resim_frame=%d\n",
                  g_isResimulating ? 1 : 0, g_resimulateCurrentFrame, g_postResimFrame);
     std::fprintf(file, "register objects (memory and unit lifetime):\n");
-    for (size_t i = 0; i < sizeof(values) / sizeof(values[0]); ++i) {
-        const uintptr_t value = values[i].value;
-        if (value < 0x10000 || !IsReadableRange(value, sizeof(uintptr_t)))
-            continue;
-        bool duplicate = false;
-        for (size_t previous = 0; previous < i; ++previous)
-            duplicate |= values[previous].value == value;
-        if (duplicate)
-            continue;
-
-        RollbackUnit_DescribeAddress(file, values[i].name, value);
+    const auto describe = [&](const char* name, uintptr_t value) {
+        RollbackUnit_DescribeAddress(file, name, value);
         char dtiName[96] = {};
         if (!TryGetObjectDtiName(value, dtiName, sizeof(dtiName)))
-            continue;
-        std::fprintf(file, "  %s=0x%016llX dti=\"%s\"\n", values[i].name,
+            return;
+        std::fprintf(file, "  %s=0x%016llX dti=\"%s\"\n", name,
                      static_cast<unsigned long long>(value), dtiName);
         for (size_t offset = 0; offset < objectBytes; offset += rowBytes) {
             if (value > UINTPTR_MAX - offset - rowBytes ||
@@ -825,6 +816,32 @@ void WriteCrashObjectMemory(FILE* file, const CONTEXT* context)
                 std::fprintf(file, "%s%02X", byte % 8 == 0 ? " " : "", bytes[byte]);
             std::fprintf(file, "\n");
         }
+    };
+    for (size_t i = 0; i < sizeof(values) / sizeof(values[0]); ++i) {
+        const uintptr_t value = values[i].value;
+        if (value < 0x10000 || !IsReadableRange(value, sizeof(uintptr_t)))
+            continue;
+        bool duplicate = false;
+        for (size_t previous = 0; previous < i; ++previous)
+            duplicate |= values[previous].value == value;
+        if (duplicate)
+            continue;
+        describe(values[i].name, value);
+    }
+
+    // What the unit snapshot code was working on in this thread. The object is
+    // often in no general register by the time of the fault (2026-12-08: it
+    // was only in XMM6 while its request-unit field was being followed).
+    const char* phase = nullptr;
+    uintptr_t object = 0;
+    uint64_t id = 0;
+    int32_t frame = -1;
+    if (RollbackUnit_GetFailureScope(&phase, &object, &id, &frame)) {
+        std::fprintf(file, "unit snapshot work in this thread: phase=%s object=0x%016llX id=%llu frame=%d\n",
+                     phase, static_cast<unsigned long long>(object),
+                     static_cast<unsigned long long>(id), frame);
+        if (object >= 0x10000 && IsReadableRange(object, sizeof(uintptr_t)))
+            describe("scope object", object);
     }
 #else
     (void)context;

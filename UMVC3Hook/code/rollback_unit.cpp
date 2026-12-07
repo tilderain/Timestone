@@ -2467,6 +2467,17 @@ void RollbackUnit_WritePending(FILE* file)
     }
 }
 
+bool RollbackUnit_GetFailureScope(const char** phase, uintptr_t* object, uint64_t* id, int32_t* frame)
+{
+    const RollbackUnitFailureContext& context = g_failureContext;
+    if (!std::strcmp(context.phase, "none")) return false;
+    *phase = context.phase;
+    *object = uintptr_t(context.object);
+    *id = context.id;
+    *frame = context.targetFrame;
+    return true;
+}
+
 void RollbackUnit_DescribeAddress(FILE* file, const char* label, uintptr_t address)
 {
     if constexpr (!ROLLBACK_UNIT_ENABLED) return;

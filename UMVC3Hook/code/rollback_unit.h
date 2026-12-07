@@ -39,6 +39,9 @@ void RollbackUnit_WritePending(FILE* file);
 // unit's identity, and every graph generation and live snapshot whose saved
 // spans cover it (a restore of those writes there). Reads bookkeeping only.
 void RollbackUnit_DescribeAddress(FILE* file, const char* label, uintptr_t address);
+// The phase, object, identity and frame the calling thread's unit snapshot code
+// is working on; false when it is not inside any.
+bool RollbackUnit_GetFailureScope(const char** phase, uintptr_t* object, uint64_t* id, int32_t* frame);
 // Request final drain at main-tick entry; poll until retained objects and logs drain.
 bool RollbackUnit_FinishCapture();
 // Snapshot census, generation leases, and shared graph/scheduler restoration.
