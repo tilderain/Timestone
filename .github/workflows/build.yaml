@@ -53,6 +53,20 @@ jobs:
         cp -L result/Timestone.asi result/TimestoneInstall.exe result/dinput8.dll result/Timestone-THIRDPARTYNOTICES dist/
         cp -L result-linux/TimestoneInstall.sh dist/   # the Linux installer; a release file of its own
 
+    # Hashes of the build output before signing, published with the release so
+    # a rebuild from the same tag can be compared against it. Written outside
+    # dist/ first so the list does not hash itself.
+    - name: Hash unsigned build output
+      run: |
+        {
+          echo "# SHA-256 of the UNSIGNED Timestone.asi, TimestoneInstall.exe, TimestoneInstall.sh and dinput8.dll,"
+          echo "# so you can verify these are reproducible: rebuild from this release's tag and compare."
+          echo "# The released Timestone.asi and TimestoneInstall.exe are signed, so their hashes differ from these."
+          (cd dist && sha256sum Timestone.asi TimestoneInstall.exe TimestoneInstall.sh dinput8.dll)
+        } > SHA256SUMS.unsigned
+        mv SHA256SUMS.unsigned dist/
+        cat dist/SHA256SUMS.unsigned
+
     - name: Upload unsigned artifacts
       id: unsigned
       uses: actions/upload-artifact@v7
@@ -149,6 +163,7 @@ jobs:
         Compress-Archive -Path dist\dinput8.dll, dist\Timestone.asi, dist\TimestoneInstall.exe, dist\Timestone-THIRDPARTYNOTICES -DestinationPath out\Timestone.zip -CompressionLevel NoCompression
         Copy-Item dist\TimestoneInstall.exe out\ -Force   # also published beside the zip
         Copy-Item dist\TimestoneInstall.sh out\ -Force
+        Copy-Item dist\SHA256SUMS.unsigned out\ -Force   # hashes from before signing, published as they are
 
     # The installer is what a new player downloads and runs first, so the
     # copy that is published (and the one inside the zip) must be the signed one.
@@ -214,6 +229,7 @@ jobs:
           dist/Timestone.zip
           dist/TimestoneInstall.exe
           dist/TimestoneInstall.sh
+          dist/SHA256SUMS.unsigned
         body: |
           Please join the discord if you are going to test this!!!
           https://discord.gg/BvDNwPzwy4
@@ -229,6 +245,8 @@ jobs:
           easiest way is go to Steam, right click Marvel 3, and select Manage -> Browse Local Files.
           Unzip the contents of Timestone.zip in the marvel folder. You should have all of the Timestone files and the dinput8.dll files in the same area as the umvc3.exe.
           Have fun getting TAC infinited by dr doom
+
+          SHA256SUMS.unsigned is for the unsigned Timestone.asi, TimestoneInstall.exe, TimestoneInstall.sh and dinput8.dll, so you can verify these are reproducible. The Timestone.asi and TimestoneInstall.exe released here are signed, so their hashes will not match it.
 
           There might be an issue with BITDEFENDER. Bitdefender MAY crash your game, please add an exclusion for marvel folder / disable it
 
