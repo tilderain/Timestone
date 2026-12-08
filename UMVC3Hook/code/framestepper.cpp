@@ -76,7 +76,6 @@ extern void Netplay_SendRestartMatch(int32_t targetFrame, uint32_t roundSeed);
 extern "C" void Controller_SetDelayFrames(int32_t delay);
 extern "C" void Controller_ScheduleDelayFrames(int32_t delay, int32_t effectiveFrame);
 extern "C" void Controller_SetRollbackFrames(int32_t n);
-extern "C" void Controller_SetMultiResimEnabled(bool enabled);
 extern "C" void Controller_ResetBuffers();
 extern "C" void Controller_ResetFrameEpoch();
 
@@ -1063,11 +1062,6 @@ static void __fastcall HookedMove(void* sMvc3Main)
         while (Netplay_GetInboundRollback(remoteRollback, remoteRollbackFrame))
         {
             // The rollback window is fixed; a peer cannot change it.
-        }
-        bool remoteMultiResim = false;
-        while (Netplay_GetInboundMultiResim(remoteMultiResim)) {
-            if (FrameStepper_MidMatchChangesAllowed())
-                Controller_SetMultiResimEnabled(remoteMultiResim);
         }
 
         uint32_t remoteGeneration = 0;

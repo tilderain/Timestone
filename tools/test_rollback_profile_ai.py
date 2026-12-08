@@ -21,7 +21,6 @@ def rollback_entry(frame_count, total_ms, max_frame_ms=1.0):
         "total_ms": total_ms,
         "avg_frame_ms": total_ms / frame_count,
         "max_frame_ms": max_frame_ms,
-        "multi_resim_enabled": True,
         "phases_ms": {"native_tick": total_ms / 2, "native_tick_max": max_frame_ms},
         "headless_tick": {"total_ms": total_ms / 3, "max_ms": max_frame_ms},
         "snapshot": {

@@ -17,7 +17,7 @@ enum PacketType : uint32_t {
     PACKET_LAUNCH_TRAINING = 6, // LaunchTrainingPacket
     PACKET_DESYNC = 7,  // DesyncPacket
     PACKET_RESTART_MATCH = 8, // RestartMatchPacket
-    PACKET_MULTI_RESIM = 9, // MultiResimPacket
+    // 9 was PACKET_MULTI_RESIM: frames are always played again as corrections come.
     PACKET_SNAPDUMP = 10, // SnapDumpPacket
     PACKET_AUTOTEST_START = 11, // AutoTestStartPacket
     PACKET_AUTOTEST_FRAME = 12, // AutoTestFramePacket
@@ -260,11 +260,6 @@ enum RestartMatchKind : uint32_t {
     RESTART_CHARSEL = 2,
 };
 
-struct MultiResimPacket {
-    uint32_t type;               // PACKET_MULTI_RESIM
-    uint32_t enabled;            // 0 = disabled, 1 = enabled
-};
-
 struct SnapDumpPacket {
     uint32_t type;               // PACKET_SNAPDUMP
     int32_t  frame;              // final frame included in the rolling dump
@@ -459,10 +454,6 @@ bool Netplay_HasInboundRestartMatch();
 // The first uint32_t must be PACKET_EXTENSION or PACKET_BENCHMARK.
 bool Netplay_SendExtensionPacket(const void* data, size_t size, bool reliable = true);
 bool Netplay_GetExtensionPacket(void* data, size_t capacity, size_t& outSize);
-
-// Synchronize the multi-resimulation mode with the remote peer.
-void Netplay_SendMultiResim(bool enabled);
-bool Netplay_GetInboundMultiResim(bool& outEnabled);
 
 // Request a dual-training history dump using the requester's timestamp.
 void Netplay_SendSnapDump(int32_t frame, const char* timestamp);

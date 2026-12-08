@@ -21,7 +21,6 @@
 #include <cstring>
 
 extern void ChrSelImGui_HandleExtension(const void* data, size_t size);
-extern bool g_multiResimEnabled;
 
 namespace {
 constexpr uint32_t Magic = 0x314d424c; // LBM1
@@ -531,8 +530,8 @@ void LiveBenchmark_Update()
     LagDiagnosticScope diagnostic(LagMetric::BenchmarkUpdate);
     const bool connected = Netplay_IsActive();
     const uint32_t generation = FrameStepper_GetBattleGeneration();
-    const uint32_t flags = (g_multiResimEnabled ? 1u : 0u) |
-        (D3D9Reset_IsRenderingThreadEnabled() ? 2u : 0u) |
+    // Bit 0 was the multi-resimulation switch; it is no longer set.
+    const uint32_t flags = (D3D9Reset_IsRenderingThreadEnabled() ? 2u : 0u) |
         (IsGameSingleThreaded() ? 4u : 0u) |
         ((uint32_t)std::clamp(Controller_GetRollbackFrames(), 0, 16) << 8);
     if (connected != g_connected || generation != g_generation || flags != g_flags) {

@@ -316,9 +316,6 @@ static bool g_preRenderInputReady = false;
 // Newest received remote input; fallback when prediction finds no earlier confirmation.
 static int32_t   g_lastRemoteFrame = -1;
 static uint32_t  g_lastRemoteInput = 0;
-static int32_t   g_lastNonMultiCheckedFrame = -1;
-
-bool g_multiResimEnabled = true; // Multi-resimulation toggle
 
 // ---------------------------------------------------------------------------
 // Per-frame character checksums and desync status.
@@ -584,7 +581,6 @@ extern "C" void Controller_ResetBuffers()
     g_pendingRollbackEffectiveFrame = -1;
     g_lastRemoteFrame = -1;
     g_lastRemoteInput = 0;
-    g_lastNonMultiCheckedFrame = -1;
     g_remoteSuggestion = {};
     for (auto& suggestion : g_suggestionsToCheck) suggestion.target = -1;
     ResetDesyncDetection();
@@ -628,22 +624,6 @@ extern "C" uint32_t Controller_GetReceivedRemoteInput(int32_t frame)
     return g_receivedInput[(uint32_t)frame % RING_SIZE];
 }
 extern "C" bool    Controller_IsRollbackEnabled()   { return g_rollbackFrames > 0; }
-
-extern "C" void Controller_SetMultiResimEnabled(bool enabled)
-{
-    if (g_multiResimEnabled == enabled)
-        return;
-
-    g_multiResimEnabled = enabled;
-
-    // Do not revisit pre-transition frames whose snapshots may have expired.
-    int32_t transitionFrame = GetGameFrameCount();
-    if (transitionFrame >= 0)
-        g_lastNonMultiCheckedFrame = transitionFrame;
-
-    HookLog("RollbackNet: multi-resim %s at frame %d\n",
-            enabled ? "enabled" : "disabled", transitionFrame);
-}
 
 // Rollbacks of the last second, for the status display: when each happened
 // and how many frames it replayed.
@@ -951,7 +931,7 @@ static uint32_t PredictRemoteInput(int32_t frame, int32_t* sourceFrame,
         }
     }
     const RemoteSuggestion& suggestion = g_remoteSuggestion;
-    const bool useSuggestion = suggestion.valid && g_multiResimEnabled &&
+    const bool useSuggestion = suggestion.valid &&
         suggestion.target <= frame && suggestion.target > source;
     if (useSuggestion)
         prediction = suggestion.input;
@@ -1042,16 +1022,6 @@ extern "C" void Controller_ResolveRemoteInput(int32_t frame)
             HookLog("Netplay: refusing to predict unconfirmed frame %d with rollback disabled\n",
                     frame);
             return;
-        }
-
-        if (g_isResimulating && !g_multiResimEnabled)
-        {
-            HookLog("!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!\n"
-                    "!!! HORRIBLE WARNING: ReSim frame %d — remote input NOT YET     !!!\n"
-                    "!!! received! Injecting PREDICTED input instead. This means the !!!\n"
-                    "!!! rollback may produce INCORRECT results!                      !!!\n"
-                    "!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!\n",
-                    frame);
         }
 
         int32_t predictionSourceFrame = -1;
@@ -2373,37 +2343,17 @@ extern "C" void Controller_OnFrameStart()
                 }
             }
 
-        // Multi-resim scans the rolling window; non-multi checks new confirmations only.
-        bool shouldCheckRollback = g_netFrameCount > 0 &&
-            (g_multiResimEnabled || g_lastRemoteFrame > g_lastNonMultiCheckedFrame);
-        if (shouldCheckRollback)
+        // The whole rollback window is scanned every frame: a frame in it is
+        // played again as soon as its input is known to have been wrong, and
+        // again if a later packet corrects more of it.
+        if (g_netFrameCount > 0)
         {
             // Include the oldest frame covered by the prediction-budget wait.
-            int32_t checkStart;
-            if (g_multiResimEnabled)
-            {
-                checkStart = g_netFrameCount - predictionBudget;
-                if (checkStart < 0) checkStart = 0;
-            }
-            else
-            {
-                checkStart = g_lastNonMultiCheckedFrame + 1;
-            }
-            int32_t checkEnd = g_netFrameCount;
-            if (!g_multiResimEnabled && checkEnd > g_lastRemoteFrame + 1)
-                checkEnd = g_lastRemoteFrame + 1;
-            const int32_t earliestConflict = FindEarliestConflict(checkStart, checkEnd);
+            int32_t checkStart = g_netFrameCount - predictionBudget;
+            if (checkStart < 0) checkStart = 0;
+            const int32_t earliestConflict = FindEarliestConflict(checkStart, g_netFrameCount);
             if (earliestConflict >= 0)
             {
-                if (!g_multiResimEnabled)
-                {
-                    // Confirm the whole batch before replaying it once.
-                    if (!WaitForConfirmedFrame(g_netFrameCount,
-                                               "non-multi definitive batch"))
-                        return;
-                    checkEnd = g_netFrameCount;
-                }
-
                 // Placeholder for committing confirmed frames before the conflict.
                 for (int32_t f = checkStart; f < earliestConflict; f++)
                 {
@@ -2441,16 +2391,6 @@ extern "C" void Controller_OnFrameStart()
                     if (IsFrameConfirmed(f))
                     {
                     }
-                }
-            }
-
-            if (!g_multiResimEnabled)
-            {
-                // Stop at the first unconfirmed frame so it is checked later.
-                while (g_lastNonMultiCheckedFrame + 1 < checkEnd &&
-                       IsFrameConfirmed(g_lastNonMultiCheckedFrame + 1))
-                {
-                    g_lastNonMultiCheckedFrame++;
                 }
             }
             }
@@ -2507,9 +2447,7 @@ extern "C" void Controller_ResolveInputAtFrameStart()
         g_rollbackFrames <= 0 || g_netFrameCount < 0 ||
         !FrameStepper_IsBattleSynchronized() || FrameStepper_IsMatchRestartPending())
         return;
-    // Without multi-resimulation a correction waits for the whole batch to be
-    // confirmed (Controller_OnFrameStart), which is not for after the deadline.
-    const bool correct = g_multiResimEnabled && g_netFrameCount > 0 && IsPastIntroStep();
+    const bool correct = g_netFrameCount > 0 && IsPastIntroStep();
     const bool inputMissing = !IsFrameConfirmed(g_netFrameCount);
     if (!correct && !inputMissing) return;
     {

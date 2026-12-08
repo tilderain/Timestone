@@ -124,11 +124,6 @@ static bool                     g_outboundRestartNew = false;
 static RestartMatchPacket       g_inboundRestart = {};
 static bool                     g_inboundRestartNew = false;
 static CRITICAL_SECTION         g_restartCS;
-static MultiResimPacket         g_outboundMultiResim = {};
-static bool                     g_outboundMultiResimNew = false;
-static MultiResimPacket         g_inboundMultiResim = {};
-static bool                     g_inboundMultiResimNew = false;
-static CRITICAL_SECTION         g_multiResimCS;
 static SnapDumpPacket           g_outboundSnapDump = {};
 static bool                     g_outboundSnapDumpNew = false;
 static SnapDumpPacket           g_inboundSnapDump = {};
@@ -535,27 +530,6 @@ static DWORD WINAPI Netplay_ServiceThread(LPVOID)
             enet_host_flush(g_host);
         }
 
-        bool hasMultiResim = false;
-        MultiResimPacket multiResimPkt = {};
-        {
-            ScopedCS lock(g_multiResimCS);
-            if (g_outboundMultiResimNew)
-            {
-                multiResimPkt = g_outboundMultiResim;
-                hasMultiResim = true;
-                g_outboundMultiResimNew = false;
-            }
-        }
-        if (hasMultiResim && g_peer)
-        {
-            ENetPacket* packet = enet_packet_create(
-                &multiResimPkt, sizeof(MultiResimPacket), ENET_PACKET_FLAG_RELIABLE
-            );
-            if (enet_peer_send(g_peer, 0, packet) != 0)
-                enet_packet_destroy(packet);
-            enet_host_flush(g_host);
-        }
-
         bool hasSnapDump = false;
         SnapDumpPacket snapDumpPacket = {};
         {
@@ -823,20 +797,6 @@ static DWORD WINAPI Netplay_ServiceThread(LPVOID)
                                 }
                                 break;
 
-                            case PACKET_MULTI_RESIM:
-                                if (event.packet->dataLength >= sizeof(MultiResimPacket))
-                                {
-                                    const MultiResimPacket* mrp =
-                                        (const MultiResimPacket*)event.packet->data;
-                                    if (mrp->enabled <= 1)
-                                    {
-                                        ScopedCS lock(g_multiResimCS);
-                                        g_inboundMultiResim = *mrp;
-                                        g_inboundMultiResimNew = true;
-                                    }
-                                }
-                                break;
-
                             case PACKET_SNAPDUMP:
                                 if (DualTrainingControlPacketsAllowed() &&
                                     event.packet->dataLength >= sizeof(SnapDumpPacket))
@@ -987,7 +947,6 @@ static void InitializeQueues()
         InitializeCriticalSection(&g_launchTrainingCS);
         InitializeCriticalSection(&g_desyncCS);
         InitializeCriticalSection(&g_restartCS);
-        InitializeCriticalSection(&g_multiResimCS);
         InitializeCriticalSection(&g_snapDumpCS);
         InitializeCriticalSection(&g_autoTestStartCS);
         InitializeCriticalSection(&g_autoTestFrameCS);
@@ -1004,8 +963,6 @@ static void InitializeQueues()
         g_inboundDesyncNew = false;
         g_outboundRestartNew = false;
         g_inboundRestartNew = false;
-        g_outboundMultiResimNew = false;
-        g_inboundMultiResimNew = false;
         g_outboundSnapDumpNew = false;
         g_inboundSnapDumpNew = false;
         g_outboundAutoTestStartNew = false;
@@ -1343,24 +1300,6 @@ bool Netplay_GetInboundLaunchTrainingSettings(LaunchTrainingPacket& outPacket)
         return false;
     outPacket = g_inboundLaunchTraining;
     g_inboundLaunchTrainingNew = false;
-    return true;
-}
-
-void Netplay_SendMultiResim(bool enabled)
-{
-    ScopedCS lock(g_multiResimCS);
-    g_outboundMultiResim.type = PACKET_MULTI_RESIM;
-    g_outboundMultiResim.enabled = enabled ? 1u : 0u;
-    g_outboundMultiResimNew = true;
-}
-
-bool Netplay_GetInboundMultiResim(bool& outEnabled)
-{
-    ScopedCS lock(g_multiResimCS);
-    if (!g_inboundMultiResimNew)
-        return false;
-    outEnabled = g_inboundMultiResim.enabled != 0;
-    g_inboundMultiResimNew = false;
     return true;
 }
 
@@ -1883,7 +1822,6 @@ void Netplay_Shutdown()
         DeleteCriticalSection(&g_launchTrainingCS);
         DeleteCriticalSection(&g_desyncCS);
         DeleteCriticalSection(&g_restartCS);
-        DeleteCriticalSection(&g_multiResimCS);
         DeleteCriticalSection(&g_snapDumpCS);
         DeleteCriticalSection(&g_autoTestStartCS);
         DeleteCriticalSection(&g_autoTestFrameCS);

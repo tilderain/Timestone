@@ -251,7 +251,6 @@ extern "C" bool Controller_IsRollbackEnabled();
 extern "C" bool FrameStepper_IsBattleSynchronized();
 extern "C" bool FrameStepper_IsMatchRestartPending();
 extern "C" void Controller_ResolveRemoteInput(int32_t frame);
-extern bool g_multiResimEnabled;
 
 static void EnableHook(uintptr_t address, void* replacement, void** original,
                        const char* success, const char* failure)

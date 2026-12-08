@@ -29,7 +29,7 @@ frame-timing and ownership anchors were rechecked read-only in Marvel on Ghidra
 - Input packets are unsequenced. Control packets that change shared state are
   reliable.
 - Current controls include delay/rollback changes, readiness/round seeds/opening
-  members, launch/roster setup, desync/restart, multi-resimulation, autotest,
+  members, launch/roster setup, desync/restart, autotest,
   snapdump, disconnect, chat and feature/benchmark traffic. `netplay.h` is the
   packet-layout authority; old diagnostics/ground-truth descriptions are not an
   exhaustive current wire-protocol table.
@@ -124,8 +124,7 @@ frame-timing and ownership anchors were rechecked read-only in Marvel on Ghidra
   see [sunit_categories.md](sunit_categories.md).
 - Audio and other presentation-side callbacks have dedicated re-simulation
   guards where required; they are not rollback state authorities.
-- The implementation can replace replayed snapshot slots with corrected states
-  in multi-resimulation mode.
+- The implementation replaces replayed snapshot slots with corrected states.
 - After replay it restores controller history, resynchronizes live pacing,
   flushes deferred model bounds and reconciles active-character UI/visibility.
   Resource/reference topology remains subject to the specialized policies.

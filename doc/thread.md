@@ -150,8 +150,8 @@ rollback work executes from installed game/render hooks.
 
 The service thread and game thread exchange state through channel-specific
 `CRITICAL_SECTION` objects. Channels cover input, delay control, re-simulation
-diagnostics, ground truth, battle readiness, desync actions, restart, and
-multi-resimulation state. The service thread never invokes simulation or
+diagnostics, ground truth, battle readiness, desync actions and restart.
+The service thread never invokes simulation or
 mutates native game objects.
 
 ## Frame and Re-simulation Ownership

@@ -48,7 +48,7 @@ be reported as successful optimization runs.
 3. Do not deploy, copy, or inspect the installed ASI location. The project is
    already deployed through its existing setup.
 4. Use a release build. Debug timings are not representative.
-5. Do not change rollback depth, delay, multi-resim mode, roster, stage, CPU
+5. Do not change rollback depth, delay, roster, stage, CPU
    mode, or other test conditions between baseline and candidate runs.
 6. Optimize one independently measurable candidate at a time.
 7. Never accept a speedup that changes deterministic state or merely avoids
@@ -251,8 +251,7 @@ A profile is `profile_ready` only when all of the following are true:
 2. At least one side contains `rollback` entries.
 3. All analyzed entries have `frame_count > 0` and finite non-negative timing
    values.
-4. Baseline and candidate use the same `multi_resim_enabled` value.
-5. The combined evidence contains at least 30 rollback windows and 200 replayed
+4. The combined evidence contains at least 30 rollback windows and 200 replayed
    frames.
 
 The 30-window and 200-frame thresholds are minimums, not targets. Prefer 50 or
@@ -605,7 +604,7 @@ Profiling enabled:
 Roster:
 Stage:
 CPU mode:
-Rollback/delay/multi-resim settings:
+Rollback/delay settings:
 Target fighting frames:
 Host profile:
 Client profile:

@@ -196,8 +196,6 @@ def summarize_profile(entries, side):
         "p50_max_frame_ms": percentile(frame_max_values, 0.5),
         "p95_max_frame_ms": percentile(frame_max_values, 0.95),
         "maximum_frame_ms": max(frame_max_values, default=0.0),
-        "multi_resim_values": sorted({entry.get("multi_resim_enabled") for entry in rollback},
-                                      key=str),
         "phases_ms": phases,
         "headless_tick": headless,
         "snapshot": snapshot,
@@ -557,8 +555,6 @@ def compare_runs(baseline, candidate):
         if not before or not after:
             errors.append(f"{side} summary missing")
             continue
-        if before.get("multi_resim_values") != after.get("multi_resim_values"):
-            errors.append(f"{side} multi-resim settings differ")
         side_metrics = {name: compare_metric(before[name], after[name])
                         for name in metric_names}
         before_frames = before["replayed_frames"]

@@ -18,7 +18,6 @@
 #include "replay.h"
 
 extern void HookLog(const char* fmt, ...);
-extern bool g_multiResimEnabled;
 extern "C" bool FrameStepper_IsBattleSynchronized();
 extern "C" bool FrameStepper_IsMatchRestartPending();
 
@@ -208,7 +207,7 @@ void Rollback_ReSimulate(int32_t startFrame, int32_t endFrame)
         Controller_InjectRemoteInput(frame, remoteInput);
         timer.Add(&RollbackProfile::frameInput);
 
-        if (g_multiResimEnabled && (frame != startFrame || !reuseStartSnapshot)) {
+        if (frame != startFrame || !reuseStartSnapshot) {
             Rollback_SaveSnapshot(frame);
             Rollback_UpdateSnapshotInputs(frame, localInput, remoteInput);
         }
@@ -265,6 +264,6 @@ void Rollback_ReSimulate(int32_t startFrame, int32_t endFrame)
     Rollback_PatchDrawCalls(false);
     Profile_AddElapsed(&RollbackProfile::patchDisable, phaseStart);
     Profile_EndRollback(profile, profileStart);
-    Profile_Dump(profile, g_multiResimEnabled);
+    Profile_Dump(profile);
     LiveBenchmark_EndResim(benchmarkStart);
 }

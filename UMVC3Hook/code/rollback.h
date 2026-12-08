@@ -111,7 +111,7 @@ void Rollback_UpdateRemoteInput(int32_t frame, uint32_t input);
 void Rollback_RestoreSnapshot(int32_t frame);
 
 // Restore startFrame, then run headless ticks for [startFrame, endFrame).
-// Multi-resim refreshes corrected snapshots, reusing the start snapshot when valid.
+// Each replayed frame's snapshot is taken anew, reusing the start snapshot when valid.
 void Rollback_ReSimulate(int32_t startFrame, int32_t endFrame);
 // False until the first live tick after a reset has registered the game.
 bool Rollback_CanReSimulate();

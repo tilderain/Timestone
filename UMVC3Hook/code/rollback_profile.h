@@ -242,7 +242,7 @@ void Profile_RecordSnapshotEnabled(uint64_t profileStart, uint64_t buildRegionsE
                                    uint64_t allocationEnd, uint64_t copyRegionsEnd,
                                    uint64_t snapshotMetadataEnd, uint64_t collisionClonesEnd,
                                    uint64_t snapshotEnd, size_t bytes, uint32_t regions);
-void Profile_DumpEnabled(const RollbackProfile& profile, bool multiResimEnabled);
+void Profile_DumpEnabled(const RollbackProfile& profile);
 void Profile_DumpPostResimEnabled(int32_t frame, uint64_t resolveTicks,
                                    uint64_t saveSnapshotTicks,
                                    uint64_t totalTicks);
@@ -296,10 +296,10 @@ inline void Profile_RecordSnapshot(uint64_t profileStart, uint64_t buildRegionsE
     }
 }
 
-inline void Profile_Dump(const RollbackProfile& profile, bool multiResimEnabled)
+inline void Profile_Dump(const RollbackProfile& profile)
 {
     if constexpr (ROLLBACK_PROFILING_ENABLED)
-        Profile_DumpEnabled(profile, multiResimEnabled);
+        Profile_DumpEnabled(profile);
 }
 
 inline void Profile_DumpPostResim(int32_t frame, uint64_t resolveTicks,

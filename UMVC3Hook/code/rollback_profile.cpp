@@ -237,7 +237,7 @@ void Profile_RecordSnapshotEnabled(uint64_t profileStart, uint64_t buildRegionsE
     ++g_activeRollbackProfile->snapshotCount;
 }
 
-void Profile_DumpEnabled(const RollbackProfile& profile, bool multiResimEnabled)
+void Profile_DumpEnabled(const RollbackProfile& profile)
 {
     LagDiagnosticScope diagnostic(LagMetric::ProfileDump);
     const int frameCount = profile.endFrame - profile.startFrame;
@@ -267,7 +267,7 @@ void Profile_DumpEnabled(const RollbackProfile& profile, bool multiResimEnabled)
         fprintf(json,
                 "  {\"type\":\"rollback\",\"start_frame\":%d,\"end_frame\":%d,"
                 "\"frame_count\":%d,\"total_ms\":%.6f,\"avg_frame_ms\":%.6f,"
-                 "\"max_frame_ms\":%.6f,\"multi_resim_enabled\":%s,"
+                 "\"max_frame_ms\":%.6f,"
                  "\"phases_ms\":{\"patch_enable\":%.6f,\"input_history_save\":%.6f,"
                  "\"restore\":%.6f,\"frame_input\":%.6f,"
                  "\"frame_snapshot\":%.6f,\"native_tick\":%.6f,"
@@ -342,7 +342,6 @@ void Profile_DumpEnabled(const RollbackProfile& profile, bool multiResimEnabled)
                  "\"unit_categories\":[",
                 profile.startFrame, profile.endFrame, frameCount, Profile_Ms(profile.total),
                 Profile_Ms(profile.frameTotal) / frameDivisor, Profile_Ms(profile.frameTotalMax),
-                 multiResimEnabled ? "true" : "false",
                  Profile_Ms(profile.patchEnable), Profile_Ms(profile.inputHistorySave),
                  Profile_Ms(profile.restoreTotal), Profile_Ms(profile.frameInput),
                  Profile_Ms(profile.frameSnapshot),

@@ -127,7 +127,6 @@ bool steam = false;
 const char* localUsername = "", *peerUsername = "";
 const char* SteamLobby_GetLocalUsername() { return localUsername; }
 const char* SteamLobby_GetPeerUsername() { return peerUsername; }
-bool g_multiResimEnabled = true;
 uint32_t generation = 7;
 int32_t rollbackFrames = 7;
 extern "C" int32_t Controller_GetRollbackFrames() { return rollbackFrames; }
@@ -552,12 +551,10 @@ int main() {
     // Offline resets/settings changes must not erase the departed player's report.
     clockMs += 20000;
     ++generation;
-    g_multiResimEnabled = !g_multiResimEnabled;
     LiveBenchmark_Update();
     assert(g_peerTime == lastPeerTime && g_peer.sequence == departing.sequence);
     ImGui::text.clear(); LiveBenchmark_Draw();
     assert(HasText("Disconnected") && HasText("200 FPS"));
-    g_multiResimEnabled = !g_multiResimEnabled;
     connected = true; LiveBenchmark_Update();
     assert(g_peerTime == 0 && g_localTime == 0);
     assert(ReadPublished().peerTime == 0 && ReadPublished().connected);
