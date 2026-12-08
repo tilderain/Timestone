@@ -66,6 +66,17 @@ bool GetModuleHandleExA(int, LPCSTR, HMODULE*) { return true; }
 HANDLE CreateEventW(void*, bool, bool, void*) { return (void*)1; }
 HANDLE CreateThread(void*, size_t, DWORD(*)(void*), void*, DWORD, void*) { return nullptr; }
 bool CloseHandle(HANDLE) { return true; }
+using UINT = unsigned;
+constexpr DWORD RIM_TYPEMOUSE = 0, RIM_TYPEHID = 2;
+struct RAWINPUTDEVICELIST { HANDLE hDevice; DWORD dwType; };
+std::vector<RAWINPUTDEVICELIST> rawDevices{{(void*)0x10, RIM_TYPEMOUSE}, {(void*)0x20, RIM_TYPEHID}};
+int rawListCalls = 0;
+UINT GetRawInputDeviceList(RAWINPUTDEVICELIST* list, UINT* count, UINT) {
+    ++rawListCalls;
+    if (*count < rawDevices.size()) { *count = (UINT)rawDevices.size(); return (UINT)-1; }
+    for (size_t i = 0; i < rawDevices.size(); ++i) list[i] = rawDevices[i];
+    return (UINT)rawDevices.size();
+}
 '''
 
 CHECKS = r'''
@@ -88,8 +99,9 @@ DWORD NativeState(DWORD, XINPUT_STATE* state) {
     return nativeResult;
 }
 DWORD NativeCaps(DWORD, DWORD, XINPUT_CAPABILITIES*) { ++nativeCaps; return 17; }
+uint32_t expectedFlags = 0x18;
 uint8_t NativeDetect(uintptr_t, uint32_t, uint32_t flags) {
-    assert(flags == 0x18);
+    assert(flags == expectedFlags);
     ++nativeDetects;
     XINPUT_STATE state{};
     XINPUT_CAPABILITIES caps{};
@@ -177,6 +189,43 @@ int main() {
     duringProbe = [] { ++generations[0]; };
     runWorker();
     assert(!PrepareSnapshot(object) && cache[0].pending);
+    // A DirectInput pad pulled and plugged in again: the game cleared the
+    // DirectInput bit of every empty slot after its first empty search, and
+    // a change in the HID device list gives it back.
+    reset();
+    std::memset(pad, 0, sizeof(pad));
+    for (unsigned slot = 0; slot < 4; ++slot) pad[0x68 + slot * 0x2E0] = 0x08;
+    pad[0x60 + 0x2E0] = 1; pad[0x63 + 0x2E0] = 4; pad[0x70 + 0x2E0] = 1; // slot 1: XInput user 1
+    auto ready = [&] { if (!PrepareSnapshot(object)) runWorker(); assert(PrepareSnapshot(object)); };
+    now += 5000; ready();
+    int listCalls = rawListCalls;
+    expectedFlags = 0x08; // No change in the device list: the game's flags as they are.
+    assert(Redetect(object, 0, 0x08) == 42 && pad[0x68] == 0x08);
+    assert(rawListCalls == listCalls + 1);
+    assert(Redetect(object, 0, 0x08) == 42 && rawListCalls == listCalls + 1); // once a second
+    rawDevices.push_back({(void*)0x30, RIM_TYPEHID}); // plugged in
+    now += 1000; ready();
+    expectedFlags = 0x18;
+    assert(Redetect(object, 0, 0x08) == 42);
+    assert(pad[0x68] == 0x18 && pad[0x68 + 2 * 0x2E0] == 0x18 && pad[0x68 + 3 * 0x2E0] == 0x18);
+    assert(pad[0x68 + 0x2E0] == 0x08); // a slot with a device is left alone
+    // Native clears it again after an empty search; pulled and plugged with
+    // the same count of devices but a new handle.
+    for (unsigned slot = 0; slot < 4; ++slot) pad[0x68 + slot * 0x2E0] = 0x08;
+    rawDevices.back().hDevice = (void*)0x40;
+    now += 1000; ready();
+    assert(Redetect(object, 2, 0x08) == 42 && pad[0x68 + 2 * 0x2E0] == 0x18 && pad[0x68] == 0x18);
+    // Also while discovery waits for the worker: the bits are stored for later.
+    for (unsigned slot = 0; slot < 4; ++slot) pad[0x68 + slot * 0x2E0] = 0x08;
+    rawDevices.pop_back();
+    now += 1000;
+    assert(Redetect(object, 3, 0x08) == 0 && pad[0x68 + 3 * 0x2E0] == 0x18);
+    // More devices than the listing holds still counts as a change.
+    rawDevices.assign(200, {(void*)0x50, RIM_TYPEHID});
+    pad[0x68] = 0x08; now += 1000; ready();
+    assert(Redetect(object, 0, 0x08) == 42 && pad[0x68] == 0x18);
+    expectedFlags = 0x18;
+    std::memset(pad, 0, sizeof(pad));
     reset(); failLibrary = true; workerStatus = WorkerStatus::Starting;
     Worker(nullptr); assert(workerStatus == WorkerStatus::Failed && probes.empty());
     reset();
