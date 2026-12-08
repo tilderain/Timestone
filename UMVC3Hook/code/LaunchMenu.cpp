@@ -77,6 +77,13 @@ const StageEntry kStages[] = {
 };
 const int kStageCount = sizeof(kStages) / sizeof(kStages[0]);
 
+bool IsKnownStage(int32_t stageId)
+{
+    for (int i = 0; i < kStageCount; ++i)
+        if (kStages[i].id == stageId) return true;
+    return false;
+}
+
 // ---------------------------------------------------------------------------
 // Global state
 // ---------------------------------------------------------------------------
@@ -200,6 +207,9 @@ static bool IsValidTrainingLaunchPacket(const LaunchTrainingPacket& packet)
         packet.simpleMode[0] > 1 || packet.simpleMode[1] > 1 ||
         packet.autoJump[0] > 1 || packet.autoJump[1] > 1 ||
         packet.autoJumpValidMask > 3 || packet.voiceValidMask > 3)
+        return false;
+    // The other player's value goes to the game as it is: only a stage it has.
+    if (!IsKnownStage(packet.stageId))
         return false;
     if (!IsValidTeamSelection(packet.p1Chars, packet.p1Colors, packet.p1Assists) ||
         !IsValidTeamSelection(packet.p2Chars, packet.p2Colors, packet.p2Assists))

@@ -1,5 +1,6 @@
 #include "../pch.h"
 #include "spectate.h"
+#include "LaunchMenu.h"
 
 #include "netplay.h"
 #include "replay.h"
@@ -181,6 +182,7 @@ bool ConfigToBoot(const WireConfig& config, TrainingBootConfig& boot)
                 return false;
         }
     }
+    if (!IsKnownStage(config.stageId)) return false;
     for (int i = 0; i < 3; ++i) {
         boot.p1Chars[i] = config.chars[0][i];
         boot.p2Chars[i] = config.chars[1][i];
@@ -556,6 +558,20 @@ void OnSubscription(uint64_t from, const MsgSub& message)
             static_cast<unsigned long long>(from), message.game, message.nextFrame);
 }
 
+// A configuration from the feed. The feed is of a room match, where a team is
+// three different characters; a replay file may be of a launcher match, which
+// has no such rule, so this is not part of ConfigToBoot.
+bool FeedConfigToBoot(const WireConfig& config, TrainingBootConfig& boot)
+{
+    for (int team = 0; team < 2; ++team) {
+        if (config.chars[team][0] == config.chars[team][1] ||
+            config.chars[team][0] == config.chars[team][2] ||
+            config.chars[team][1] == config.chars[team][2])
+            return false;
+    }
+    return ConfigToBoot(config, boot);
+}
+
 void OnFeed(const uint8_t* data, int size)
 {
     const uint8_t type = data[0];
@@ -564,7 +580,7 @@ void OnFeed(const uint8_t* data, int size)
         memcpy(&message, data, sizeof(message));
         if (!message.game || FindGame(message.game)) return;
         TrainingBootConfig probe;
-        if (!ConfigToBoot(message.config, probe)) {
+        if (!FeedConfigToBoot(message.config, probe)) {
             HookLog("Spectate: ignored game %u with an invalid configuration\n", message.game);
             return;
         }
@@ -667,7 +683,7 @@ void OnFeed(const uint8_t* data, int size)
         if (!game || game->finish != FINISH_NONE) return;
         if (message.kind != FINISH_RESTART && message.kind != FINISH_END) return;
         TrainingBootConfig probe;
-        if (message.kind == FINISH_RESTART && !ConfigToBoot(message.next, probe)) return;
+        if (message.kind == FINISH_RESTART && !FeedConfigToBoot(message.next, probe)) return;
         game->finish = message.kind;
         game->finishSeed = message.seed;
         game->next = message.next;

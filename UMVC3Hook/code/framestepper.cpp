@@ -338,6 +338,25 @@ extern "C" bool FrameStepper_MidMatchChangesAllowed()
     return LocalLobby_Enabled() || !LobbyFlow_InRoomMatch();
 }
 
+// A restart the other player sent: the ones this player could have asked of
+// them in the same match, and no others.
+static bool RemoteRestartAllowed(uint32_t kind)
+{
+    // The training-button restart is the test suite's, between two games
+    // started for it; its button value is not checked for any other use.
+    if (kind == RESTART_TRAINING)
+        return GetLaunchOption() == LAUNCH_DUAL_TRAINING;
+    if (kind != RESTART_FULL_MATCH && kind != RESTART_CHARSEL)
+        return false;
+    if (FrameStepper_MidMatchChangesAllowed())
+        return true;
+    // The way out of a desync, as F11 is on the desync screen. Also once the
+    // screen has been dismissed here: the other player may still be on it.
+    if (kind == RESTART_FULL_MATCH && (g_desyncDetected || g_desyncSeen))
+        return true;
+    return LobbyFlow_AcceptsResultRestart(kind == RESTART_CHARSEL);
+}
+
 static void AdjustNetplayDelay(int32_t delta)
 {
     if (!FrameStepper_MidMatchChangesAllowed())
@@ -1025,6 +1044,13 @@ static void __fastcall HookedMove(void* sMvc3Main)
         int32_t remoteDelayFrame = -1;
         while (Netplay_GetInboundDelay(remoteDelay, remoteDelayFrame))
         {
+            // What this player may not do to the match, the other may not
+            // either: their keys are locked by the same rule.
+            if (!FrameStepper_MidMatchChangesAllowed()) {
+                HookLog("FrameStepper: ignored the other player's delay change to %d; "
+                        "the match does not allow one\n", remoteDelay);
+                continue;
+            }
             if (remoteDelay >= 0 && remoteDelay <= 15)
             {
                 if (remoteDelayFrame < Controller_GetNetFrameCount())
@@ -1039,8 +1065,10 @@ static void __fastcall HookedMove(void* sMvc3Main)
             // The rollback window is fixed; a peer cannot change it.
         }
         bool remoteMultiResim = false;
-        while (Netplay_GetInboundMultiResim(remoteMultiResim))
-            Controller_SetMultiResimEnabled(remoteMultiResim);
+        while (Netplay_GetInboundMultiResim(remoteMultiResim)) {
+            if (FrameStepper_MidMatchChangesAllowed())
+                Controller_SetMultiResimEnabled(remoteMultiResim);
+        }
 
         uint32_t remoteGeneration = 0;
         uint32_t remoteFlags = 0;
@@ -1960,17 +1988,18 @@ void FrameStepper_Process()
     if (IsPastIntroStep()) {
         while (Netplay_GetInboundRestartMatch(remoteRestartFrame, remoteRestartSeed,
                                                remoteRestartKind, remoteRestartButton)) {
+            if (!RemoteRestartAllowed(remoteRestartKind)) {
+                HookLog("FrameStepper: ignored the other player's restart kind=%u target=%d; "
+                        "the match does not allow it now\n",
+                        remoteRestartKind, remoteRestartFrame);
+                continue;
+            }
             AutoTest_PrepareForRestart();
             // Keep a delayed desync snapdump alive until the synchronized restart
             // actually executes. Clearing here cancels the client's capture as
             // soon as it receives the host's restart packet; execution clears the
             // same state at the target frame below.
             Rollback_ClearPendingReSimulation();
-            if (remoteRestartKind > RESTART_CHARSEL) {
-                HookLog("FrameStepper: ignored a restart of unknown kind %u\n",
-                        remoteRestartKind);
-                continue;
-            }
             g_restartTargetFrame = remoteRestartFrame;
             g_restartRoundSeed = remoteRestartSeed;
             g_restartKind = remoteRestartKind;

@@ -102,6 +102,9 @@ void LobbyFlow_OnResultPhase(int32_t winTeam);
 // False while a rematch must not be started from the result phase: the game
 // just finished has not been counted yet, or it decided the set.
 bool LobbyFlow_AllowResultRestart();
+// True for a restart the other player may ask of this one in a room match:
+// what the two choices on the result screen come to, and nothing else.
+bool LobbyFlow_AcceptsResultRestart(bool characterSelect);
 // A game of a room set is restarting with this configuration: draws the team
 // members that are random for every game again, the same on both players.
 struct TrainingBootConfig;

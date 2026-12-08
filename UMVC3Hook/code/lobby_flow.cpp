@@ -2226,6 +2226,19 @@ void BeginLaunch()
     EnvironmentLog_Controllers();
 }
 
+// A team a room match can be played with: three different characters of the
+// roster. The launch packet's own check is the launcher's, whose training
+// matches also allow an empty slot, the same character twice and Galactus.
+static bool IsRoomLaunchTeam(const int32_t chars[3])
+{
+    for (int i = 0; i < 3; ++i) {
+        if (chars[i] < 1 || chars[i] > 50) return false;
+        for (int j = 0; j < i; ++j)
+            if (chars[j] == chars[i]) return false;
+    }
+    return true;
+}
+
 // Services the fresh connection until the launch parameters are exchanged.
 // Returns true when the match can launch.
 bool PumpHandshake(bool bothReady)
@@ -2310,7 +2323,32 @@ bool PumpHandshake(bool bothReady)
             LaunchTrainingPacket packet;
             memcpy(&packet, event.packet->data, sizeof(packet));
             // Validates the rosters and installs the boot configuration.
-            launch = ApplyTrainingLaunchPacket(packet);
+            launch = IsRoomLaunchTeam(packet.p1Chars) && IsRoomLaunchTeam(packet.p2Chars) &&
+                     ApplyTrainingLaunchPacket(packet);
+            if (!launch)
+                HookLog("LobbyFlow: the launch names a team or a stage no room match has "
+                        "(P1 %d/%d/%d, P2 %d/%d/%d, stage %d)\n", packet.p1Chars[0],
+                        packet.p1Chars[1], packet.p1Chars[2], packet.p2Chars[0],
+                        packet.p2Chars[1], packet.p2Chars[2], packet.stageId);
+            // The other player's team is the one they locked in on the select
+            // screen, as this player's own is below.
+            if (launch && g_charSelUsed && charsel::RemoteLockedIn()) {
+                const Team theirs = charsel::RemoteTeam();
+                const bool p1 = g_pairing.localSide != 0; // the other player's side
+                for (int i = 0; i < 3; ++i) {
+                    const int32_t character = p1 ? packet.p1Chars[i] : packet.p2Chars[i];
+                    const int32_t color = p1 ? packet.p1Colors[i] : packet.p2Colors[i];
+                    const int32_t assist = p1 ? packet.p1Assists[i] : packet.p2Assists[i];
+                    if (character != theirs.chars[i] || color != theirs.colors[i] ||
+                        assist != theirs.assists[i]) {
+                        HookLog("LobbyFlow: the launch names a different team for the other "
+                                "player (member %d: %d/%d/%d, they picked %d/%d/%d)\n", i,
+                                character, color, assist, theirs.chars[i], theirs.colors[i],
+                                theirs.assists[i]);
+                        launch = false;
+                    }
+                }
+            }
             // A team picked on the select screen is this player's own: the
             // launch must carry exactly what they locked in.
             if (launch && g_charSelUsed && charsel::LocalLockedIn()) {
@@ -3546,6 +3584,17 @@ bool LobbyFlow_AllowResultRestart()
 {
     if (!g_enabled || g_phase != Phase::InMatch) return true;
     return g_gameCounted && !g_setOver;
+}
+
+// A restart the other player sent during a room match. Nothing restarts one
+// but the two choices on the result screen (UpdateResultMenu): player 1 asks,
+// so only player 2 is ever told; and a rematch only after choosing it too.
+// CHARACTER SELECT is either player's to choose alone.
+bool LobbyFlow_AcceptsResultRestart(bool characterSelect)
+{
+    if (!g_enabled || g_phase != Phase::InMatch || g_spectating) return false;
+    if (Netplay_IsHost() || !g_gameCounted || g_setOver) return false;
+    return characterSelect || resultmenu::LocalChoice() == resultmenu::kRematch;
 }
 
 // A game of a room set is restarting with `config`: the members a player left

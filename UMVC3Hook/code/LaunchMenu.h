@@ -24,6 +24,8 @@ struct StageEntry {
 
 extern const StageEntry kStages[];
 extern const int kStageCount;
+// True for a stage id in kStages: the only ones a launch or a feed may name.
+bool IsKnownStage(int32_t stageId);
 
 // Configuration from the launch dialog
 struct LaunchDialogConfig {
