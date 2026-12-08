@@ -6,6 +6,7 @@
 #include <XInput.h>
 #include <atomic>
 #include <cstdio>
+#include <iterator>
 
 extern void HookLog(const char* fmt, ...);
 
@@ -195,8 +196,90 @@ DWORD WINAPI ReadCaps(DWORD user, DWORD flags, XINPUT_CAPABILITIES* caps)
     return originalCaps(user, flags, caps);
 }
 
+// A PlayStation pad without Steam Input is a DirectInput device, and the game
+// stops looking for those the first time it finds none. sPad::redetectSlot
+// clears the DirectInput bit (0x10) of the flags it was given when
+// sPad::initJoyPad finds nothing (0x140514AC8) and stores them back in the
+// slot (slot+0x10, sPad+0x68+index*0x2E0, at 0x140514AD5); readPad passes
+// the stored flags to the next attempt. The constructor starts every slot
+// with 0x18, so the empty slots drop the bit at startup, and the slot of a pad
+// that is pulled drops it on its first search after: from then on only XInput
+// is looked for, and a DirectInput pad comes back only with a restart.
+// initJoyPad enumerates attached devices afresh each time and the close
+// releases the old device, so all that is missing is the attempt. When the
+// list of HID devices changes, the empty slots get the bit back: the next
+// native attempt (at most a second later) searches DirectInput once, and
+// clears it again if the new device is not a DirectInput pad.
+constexpr uint32_t SlotFlagsOffset = 0x68;
+constexpr uint32_t SearchDirectInput = 0x10;
+
+bool HidDevicesChanged()
+{
+    static ULONGLONG lastCheck = 0;
+    static bool known = false;
+    static uint64_t lastSignature = 0;
+    const ULONGLONG now = GetTickCount64();
+    if (known && now - lastCheck < 1000)
+        return false;
+    lastCheck = now;
+    static RAWINPUTDEVICELIST devices[128];
+    UINT count = static_cast<UINT>(std::size(devices));
+    UINT listed = GetRawInputDeviceList(devices, &count, sizeof(RAWINPUTDEVICELIST));
+    uint64_t signature;
+    if (listed == static_cast<UINT>(-1)) {
+        // More than fit: count now holds how many there are.
+        signature = 0xFFFF0000ull | count;
+    } else {
+        signature = 0;
+        for (UINT i = 0; i < listed; ++i) {
+            if (devices[i].dwType != RIM_TYPEHID) continue;
+            // Handles are not reused at once, so a pad pulled and put back
+            // changes the signature even when the count is the same.
+            signature = signature * 0x100000001B3ull ^
+                        reinterpret_cast<uintptr_t>(devices[i].hDevice);
+        }
+    }
+    if (!known) {
+        known = true;
+        lastSignature = signature;
+        return false;
+    }
+    if (signature == lastSignature)
+        return false;
+    lastSignature = signature;
+    return true;
+}
+
+void SearchDirectInputAgain(uintptr_t pad, uint32_t slot, uint32_t& flags)
+{
+    if (!HidDevicesChanged())
+        return;
+    unsigned restored = 0;
+    for (unsigned other = 0; other < XUSER_MAX_COUNT; ++other) {
+        const uintptr_t slotBase = pad + other * 0x2E0;
+        if (*reinterpret_cast<const uint8_t*>(slotBase + 0x63) != 0)
+            continue; // Has a device.
+        auto& slotFlags = *reinterpret_cast<uint32_t*>(slotBase + SlotFlagsOffset);
+        if (!(slotFlags & SearchDirectInput)) {
+            slotFlags |= SearchDirectInput;
+            ++restored;
+        }
+    }
+    flags |= SearchDirectInput;
+    static int logged = 0;
+    if (restored && logged < 16) {
+        ++logged;
+        HookLog("Input: controllers were plugged or pulled; %u empty pad slot%s look for "
+                "DirectInput pads again (slot %u first)\n", restored, restored == 1 ? "" : "s",
+                slot);
+    }
+}
+
 uint8_t __fastcall Redetect(uintptr_t pad, uint32_t slot, uint32_t flags)
 {
+    if (GameplayHooks_IsActive() && slot < XUSER_MAX_COUNT &&
+        *reinterpret_cast<const uint8_t*>(pad + 0x63 + slot * 0x2E0) == 0)
+        SearchDirectInputAgain(pad, slot, flags);
     const auto status = workerStatus.load();
     if (GameplayHooks_IsActive() && slot < XUSER_MAX_COUNT &&
         *reinterpret_cast<const uint8_t*>(pad + 0x63 + slot * 0x2E0) == 0 &&

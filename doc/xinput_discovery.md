@@ -90,6 +90,33 @@ logged with what all four slots hold (`Input: a pad slot asked for XInput user
 ...`). Capability reads are left alone: native detection asks for user 4
 whenever it found no controller, every second, without harm.
 
+## DirectInput pads that are pulled and plugged in again (2026-12-08)
+
+Reported: a PS4 pad that disconnects is not found again until the game is
+restarted. Without Steam Input a DualShock 4 is a DirectInput device (no `IG_`).
+
+`sPad::redetectSlot` searches DirectInput only while bit `0x10` is in the flags
+it is given, and when `sPad::initJoyPad` finds nothing it clears that bit
+(`0x140514AC8`) and stores the flags back in the slot (`slot+0x10`, i.e.
+`sPad+0x68+index*0x2E0`, at `0x140514AD5`). `sPad::Pad::readPad` passes the
+stored flags to the next attempt (`0x140514D03`). The constructor starts every
+slot with `0x18` (`0x14050FD10`), so empty slots lose the bit at startup, and a
+DirectInput pad's slot loses it on the first search after the pad is pulled.
+From then on only XInput is looked for. The rest works: the close
+(`0x1405106A0`) releases the device and clears its `sPad+0xBF0` entry, and
+`initJoyPad` calls `EnumDevices(DI8DEVCLASS_GAMECTRL, DIEDFL_ATTACHEDONLY)`
+every time. The vanilla game behaves the same, and Normal Launch is unchanged.
+
+The redetection hook now lists the HID devices (`GetRawInputDeviceList`) at
+most once a second. When the list changes it puts `0x10` back into the stored
+flags of every slot without a device, and into the call's own flags. The next
+native attempt on each slot searches DirectInput once and clears the bit again
+if nothing is found, so an unchanged device list costs no DirectInput work. A
+search can run the uncached WMI check of `0x140510220` once per empty slot for
+each XInput controller that is attached, so a plug or unplug can cost a frame.
+The log says `Input: controllers were plugged or pulled; N empty pad slots look
+for DirectInput pads again` (first 16 times).
+
 ## Diagnostics And Validation
 
 With `LAG_BACKEND_TIMING_ENABLED`:
