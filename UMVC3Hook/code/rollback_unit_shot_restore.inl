@@ -89,16 +89,32 @@ void RollbackUnit_RestoreShots(int32_t frame)
         ReleaseSRWLockExclusive(&g_lock);
         return;
     }
+    // Everything below writes saved bytes to saved addresses. Each address must
+    // still hold the unit it was saved from, kept by this snapshot: checked
+    // here, before the first write.
+    LIFE_REQUIRE(saved->thread == GetCurrentThreadId() &&
+        shotFence.manager && saved->shotManager == shotFence.manager);
     for (const auto& shot : saved->shots) {
         const auto member = std::find_if(saved->members.begin(), saved->members.end(),
             [&](const Identity& member) { return member.kind == Kind::Shot && member.id == shot.id; });
+        LIFE_REQUIRE(member != saved->members.end());
         Identity* owner = Find(member->object, false);
+        LIFE_REQUIRE(owner && owner->id == shot.id && owner->kind == Kind::Shot && (owner->snapshots & bit) &&
+            !(owner->occupancy != Occupancy::Live && owner->occupancy != Occupancy::Quarantined));
         const ShotSpan& body = ShotBodySpan(shot, owner->object);
+        LIFE_REQUIRE(body.memory.size == owner->extent);
         work.push_back({owner, &shot, shot.payload.data() + body.memory.offset});
     }
     // Ascending: each shot finds its inline ones by range. Used under this lock only.
     const std::vector<void*>& constraints = SortedConstraints();
-    for (const auto& node : saved->constraints) savedConstraints.insert(node.object);
+    for (const auto& node : saved->constraints) {
+        // The same construction that was saved, with the class and parent it had.
+        const auto current = g_constructedConstraints.find(node.object);
+        LIFE_REQUIRE(current != g_constructedConstraints.end() && current->second == node.construction &&
+            Read<uintptr_t>(node.object, 0) == Read<uintptr_t>(node.image, 0) &&
+            Read<uintptr_t>(node.object, 0x40) == Read<uintptr_t>(node.image, 0x40) &&
+            savedConstraints.insert(node.object));
+    }
     // Per shot: unit-header holes for saved inline constraints, whole-object holes
     // for ones initialized after the snapshot (the execution stage withdraws them).
     // Inner hole lists keep their storage too: clear, never shrink the outer.

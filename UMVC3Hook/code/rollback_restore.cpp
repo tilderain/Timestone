@@ -841,6 +841,19 @@ void Rollback_RestoreSnapshot(int32_t frame)
                         payloadSize);
         } else if (!ownerStillMatches[i] || !objectStillMatches) {
             // Skip regions whose owner pointer or vtable no longer matches.
+            // An object with no owning pointer (a character, weapon, helper or
+            // the side camera) is not expected to be replaced inside the
+            // rollback window: say so the first few times, since the bytes
+            // saved for it would otherwise have gone over its successor.
+            static int replacedObjectLines = 0;
+            if (!slot.regions[i].ownerSlot && slot.regions[i].dependentRegion < 0 &&
+                !objectStillMatches && replacedObjectLines < 16) {
+                ++replacedObjectLines;
+                HookLog("Rollback: region %d at 0x%llX size=0x%zX of frame %d not restored: "
+                        "saved vtable 0x%llX, now 0x%llX\n",
+                        i, (uint64_t)slot.regions[i].ptr, slot.regions[i].size, slot.frame,
+                        slot.regions[i].expectedVtable, *(uint64_t*)slot.regions[i].ptr);
+            }
         } else if (slot.regions[i].collisionWrapper) {
             Rollback_RestoreExternalAnimBlock(slot.regions[i].ptr,
                                      slot.data + offset,

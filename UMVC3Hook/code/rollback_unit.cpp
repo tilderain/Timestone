@@ -2199,6 +2199,12 @@ void RollbackUnit_RestoreEffects(int32_t frame)
     for (size_t i = 0; i < spaces.size(); ++i) {
         const auto& saved = manifest.attackSpaces[i];
         Identity* current = Find(saved.object, false);
+        // The saved state goes to this address: it must still be the unit that
+        // was saved, held by this snapshot, as for the effects above.
+        LIFE_REQUIRE(current && current->id == saved.id && (current->snapshots & (uint32_t(1) << slot)) &&
+            !(current->occupancy != Occupancy::Live && current->occupancy != Occupancy::Quarantined) &&
+            Read<uintptr_t>(saved.object, 0) == saved.vtable && manifest.action &&
+            Read<void*>((void*)_addr(0x140D47E68), 0) == manifest.action);
         spaces[i] = current;
         current->restoreTag = tag;
     }
@@ -2206,6 +2212,9 @@ void RollbackUnit_RestoreEffects(int32_t frame)
     for (size_t i = 0; i < models.size(); ++i) {
         const auto& saved = manifest.models[i];
         Identity* current = Find(saved.object, false);
+        LIFE_REQUIRE(current && current->id == saved.id && (current->snapshots & (uint32_t(1) << slot)) &&
+            !(current->occupancy != Occupancy::Live && current->occupancy != Occupancy::Quarantined) &&
+            Read<uintptr_t>(saved.object, 0) == saved.vtable && current->extent == saved.extent);
         models[i] = current;
         current->restoreTag = tag;
         current->abandonedModel = false;

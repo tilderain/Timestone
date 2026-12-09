@@ -626,13 +626,17 @@ static void TraverseAndAddDynamicList(uint64_t listHead, size_t nextOffset,
     {
         if (camUnit &&
             GetObjectDti(camUnit) == (uint64_t)_addr(DTI_UACTION_SIDE_CAMERA)) {
-            read.operator()<uint64_t>(camUnit);
+            const uint64_t camVtable = read.operator()<uint64_t>(camUnit);
             uint64_t dtiPtr  = GetObjectDti(camUnit);
             uint32_t camSize = DecodeDtiSize(dtiPtr);
             if (camSize < 0x100 || camSize > 0x2000) {
                 camSize = 0x590; // known DTI size for uActionSideCamera
             }
-            add((void*)camUnit, camSize, 0, 0, false
+            // Saved with its vtable, so a restore leaves the address alone once
+            // another object is there. Without it, a camera that was no longer
+            // the viewport's at restore missed the field-specific path and had
+            // its whole saved image copied to this address, whatever held it.
+            add((void*)camUnit, camSize, 0, camVtable, false
 #if ROLLBACK_SNAPDUMP_ENABLED
                 , "uActionSideCamera"
 #endif
