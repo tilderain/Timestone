@@ -26,6 +26,15 @@ extern void HookLogWriteRecent(FILE* file);
 extern void HookLogTryFlush();
 extern void HookLogTryWriteFatal(const char* text);
 
+// MinHook (kiero/minhook/src/hook.c), kept for the crash report.
+extern "C" {
+extern volatile LONG g_mhDiagFreezeCount;
+extern volatile ULONGLONG g_mhDiagLastFreezeTick;
+extern volatile LONG g_mhDiagContextRewriteCount;
+extern volatile ULONGLONG g_mhDiagLastContextRewriteTick;
+extern volatile DWORD g_mhDiagLastContextRewriteThread;
+}
+
 #ifndef UMVC3HOOK_GIT_COMMIT
 #define UMVC3HOOK_GIT_COMMIT "unknown"
 #endif
@@ -43,6 +52,58 @@ using SignalHandler = void (*)(int);
 SignalHandler g_previousAbortHandler = SIG_DFL;
 bool g_abortHandlerInstalled = false;
 volatile LONG g_crashInFlight = 0;
+
+// Every exception this handler was shown, fatal or not, for the crash report.
+// A fault that reads as impossible (2026-12-09: a field read as 0 that held its
+// value before and after) can follow an earlier exception some other handler
+// resumed with a changed context; those never reach a report of their own.
+// Fixed storage and interlocked writes only: this runs on every first-chance
+// exception of every thread, and thread_local here allocates.
+enum class SeenOutcome : LONG { PassedOn, ResumedGuardedCall, LeftToItsModule };
+struct SeenException {
+    volatile LONG sequence; // 0 while never written.
+    DWORD thread;
+    DWORD code;
+    uintptr_t address;
+    ULONGLONG tick;
+    volatile LONG outcome;
+};
+constexpr LONG kSeenExceptionRing = 32;
+SeenException g_seenExceptions[kSeenExceptionRing] = {};
+volatile LONG g_seenExceptionCount = 0;
+struct SeenThread {
+    volatile LONG thread;
+    volatile LONG count;
+};
+constexpr size_t kSeenThreads = 64;
+SeenThread g_seenThreads[kSeenThreads] = {};
+
+SeenException* RecordSeenException(PEXCEPTION_POINTERS info)
+{
+    if (!info || !info->ExceptionRecord) return nullptr;
+    const LONG sequence = InterlockedIncrement(&g_seenExceptionCount);
+    const LONG thread = static_cast<LONG>(GetCurrentThreadId());
+    for (SeenThread& slot : g_seenThreads) {
+        const LONG owner = InterlockedCompareExchange(&slot.thread, thread, 0);
+        if (owner == 0 || owner == thread) {
+            InterlockedIncrement(&slot.count);
+            break;
+        }
+    }
+    SeenException& entry = g_seenExceptions[(sequence - 1) % kSeenExceptionRing];
+    entry.thread = static_cast<DWORD>(thread);
+    entry.code = info->ExceptionRecord->ExceptionCode;
+    entry.address = reinterpret_cast<uintptr_t>(info->ExceptionRecord->ExceptionAddress);
+    entry.tick = GetTickCount64();
+    entry.outcome = static_cast<LONG>(SeenOutcome::PassedOn);
+    entry.sequence = sequence;
+    return &entry;
+}
+
+void MarkSeenException(SeenException* entry, SeenOutcome outcome)
+{
+    if (entry) entry->outcome = static_cast<LONG>(outcome);
+}
 
 // Exception_RunGuarded: the slot holds the running thread's jump buffer while
 // a guarded call is in progress. A plain TLS slot, not thread_local: the
@@ -180,6 +241,27 @@ void WriteRawThreadState(FILE* file, const CONTEXT* context)
 #if defined(_M_X64) || defined(__x86_64__)
     std::fprintf(file, "EFlags=0x%08lX\n",
                  static_cast<unsigned long>(context->EFlags));
+    // A hardware breakpoint on this thread means something else is watching
+    // it and can resume it from its own handler.
+    const auto writeDebugRegisters = [file](const char* label, const CONTEXT& from) {
+        std::fprintf(file,
+            "%s: DR0=0x%016llX DR1=0x%016llX DR2=0x%016llX DR3=0x%016llX DR6=0x%016llX DR7=0x%016llX\n",
+            label, static_cast<unsigned long long>(from.Dr0), static_cast<unsigned long long>(from.Dr1),
+            static_cast<unsigned long long>(from.Dr2), static_cast<unsigned long long>(from.Dr3),
+            static_cast<unsigned long long>(from.Dr6), static_cast<unsigned long long>(from.Dr7));
+    };
+    std::fprintf(file, "ContextFlags=0x%08lX\n", static_cast<unsigned long>(context->ContextFlags));
+    if ((context->ContextFlags & CONTEXT_DEBUG_REGISTERS) == CONTEXT_DEBUG_REGISTERS)
+        writeDebugRegisters("debug registers (exception context)", *context);
+    else
+        std::fprintf(file, "debug registers (exception context): <not captured>\n");
+    CONTEXT live{};
+    live.ContextFlags = CONTEXT_DEBUG_REGISTERS;
+    if (GetThreadContext(GetCurrentThread(), &live))
+        writeDebugRegisters("debug registers (this thread, read now)", live);
+    else
+        std::fprintf(file, "debug registers (this thread, read now): <unavailable, error %lu>\n",
+                     static_cast<unsigned long>(GetLastError()));
     if ((context->ContextFlags & CONTEXT_FLOATING_POINT) == CONTEXT_FLOATING_POINT) {
         std::fprintf(file, "MXCSR=0x%08lX\n",
                      static_cast<unsigned long>(context->MxCsr));
@@ -772,6 +854,59 @@ void WriteCrashObjectCandidates(FILE* file, const CONTEXT* context,
 #endif
 }
 
+// What could have stopped and resumed the crashing thread before it faulted:
+// exceptions seen earlier (any of them may have been resumed by a handler that
+// is not ours), and the plugin's own hook changes, which suspend every thread
+// and can move one to another instruction.
+void WriteThreadInterference(FILE* file, const EXCEPTION_RECORD* exception)
+{
+    const DWORD thread = GetCurrentThreadId();
+    const ULONGLONG now = GetTickCount64();
+    const LONG total = g_seenExceptionCount;
+    LONG onThisThread = 0;
+    for (const SeenThread& slot : g_seenThreads)
+        if (slot.thread == static_cast<LONG>(thread)) onThisThread = slot.count;
+    std::fprintf(file,
+        "exceptions seen by this handler since load: total=%ld on_this_thread=%ld "
+        "(both count the one reported here, if it came as an exception; last %ld listed, newest first)\n",
+        static_cast<long>(total), static_cast<long>(onThisThread),
+        static_cast<long>(total < kSeenExceptionRing ? total : kSeenExceptionRing));
+    const uintptr_t faultAddress = reinterpret_cast<uintptr_t>(exception->ExceptionAddress);
+    bool faultMarked = false;
+    for (LONG back = 0; back < kSeenExceptionRing && back < total; ++back) {
+        const LONG sequence = total - back;
+        const SeenException& entry = g_seenExceptions[(sequence - 1) % kSeenExceptionRing];
+        if (entry.sequence != sequence) continue; // Overwritten, or still being written.
+        const bool thisFault = !faultMarked && entry.thread == thread &&
+            entry.code == exception->ExceptionCode && entry.address == faultAddress;
+        faultMarked |= thisFault;
+        const char* outcome = thisFault ? "this report"
+            : entry.outcome == static_cast<LONG>(SeenOutcome::ResumedGuardedCall) ? "resumed by the plugin's guarded call"
+            : entry.outcome == static_cast<LONG>(SeenOutcome::LeftToItsModule) ? "left to its module"
+            : "passed on";
+        char tag[160] = {};
+        std::snprintf(tag, sizeof(tag), "  #%ld thread=%lu%s code=0x%08lX %llu ms earlier, %s, at ",
+            static_cast<long>(sequence), static_cast<unsigned long>(entry.thread),
+            entry.thread == thread ? " (this thread)" : "", static_cast<unsigned long>(entry.code),
+            static_cast<unsigned long long>(now - entry.tick), outcome);
+        ResolveAddress(file, tag, entry.address);
+    }
+
+    const LONG freezes = g_mhDiagFreezeCount;
+    const LONG rewrites = g_mhDiagContextRewriteCount;
+    std::fprintf(file, "hook changes (all other threads suspended): count=%ld", static_cast<long>(freezes));
+    if (freezes)
+        std::fprintf(file, " last=%llu ms earlier",
+                     static_cast<unsigned long long>(now - g_mhDiagLastFreezeTick));
+    std::fprintf(file, "; threads resumed at a moved instruction: count=%ld", static_cast<long>(rewrites));
+    if (rewrites)
+        std::fprintf(file, " last=%llu ms earlier thread=%lu%s",
+                     static_cast<unsigned long long>(now - g_mhDiagLastContextRewriteTick),
+                     static_cast<unsigned long>(g_mhDiagLastContextRewriteThread),
+                     g_mhDiagLastContextRewriteThread == thread ? " (this thread)" : "");
+    std::fprintf(file, "\n");
+}
+
 // The bytes of each named object a register points at, and what the unit
 // lifetime system holds for every register address. A fault on a field that no
 // native path leaves in that state (crash of 2026-12-04: a particle generator's
@@ -794,6 +929,12 @@ void WriteCrashObjectMemory(FILE* file, const CONTEXT* context)
         {"R14", context->R14}, {"R15", context->R15},
     };
     constexpr size_t objectBytes = 0x2C0; // A uGameEffect; a particle generator is 0x240.
+    // Around an address that is no named object, and before one that is: what
+    // was written over a block, and where the writing began, is what tells a
+    // neighbour's overrun from a stale copy (crash of 2026-12-09: RCX pointed
+    // at a table whose first field read as 0, and the report had none of it).
+    constexpr size_t plainBytes = 0xC0;
+    constexpr size_t leadBytes = 0x40;
     constexpr size_t rowBytes = 32;
 
     std::fprintf(file, "rollback state: resimulating=%d resim_frame=%d post_resim_frame=%d\n",
@@ -802,20 +943,29 @@ void WriteCrashObjectMemory(FILE* file, const CONTEXT* context)
     const auto describe = [&](const char* name, uintptr_t value) {
         RollbackUnit_DescribeAddress(file, name, value);
         char dtiName[96] = {};
-        if (!TryGetObjectDtiName(value, dtiName, sizeof(dtiName)))
-            return;
-        std::fprintf(file, "  %s=0x%016llX dti=\"%s\"\n", name,
-                     static_cast<unsigned long long>(value), dtiName);
-        for (size_t offset = 0; offset < objectBytes; offset += rowBytes) {
-            if (value > UINTPTR_MAX - offset - rowBytes ||
-                !IsReadableRange(value + offset, rowBytes))
-                break;
-            const auto* bytes = reinterpret_cast<const unsigned char*>(value + offset);
-            std::fprintf(file, "    +0x%03llX:", static_cast<unsigned long long>(offset));
+        const bool named = TryGetObjectDtiName(value, dtiName, sizeof(dtiName));
+        if (named)
+            std::fprintf(file, "  %s=0x%016llX dti=\"%s\"\n", name,
+                         static_cast<unsigned long long>(value), dtiName);
+        else
+            std::fprintf(file, "  %s=0x%016llX (no class name)\n", name,
+                         static_cast<unsigned long long>(value));
+        const auto row = [&](uintptr_t address, char sign, size_t offset) {
+            if (address > UINTPTR_MAX - rowBytes || !IsReadableRange(address, rowBytes))
+                return false;
+            const auto* bytes = reinterpret_cast<const unsigned char*>(address);
+            std::fprintf(file, "    %c0x%03llX:", sign, static_cast<unsigned long long>(offset));
             for (size_t byte = 0; byte < rowBytes; ++byte)
                 std::fprintf(file, "%s%02X", byte % 8 == 0 ? " " : "", bytes[byte]);
             std::fprintf(file, "\n");
-        }
+            return true;
+        };
+        for (size_t before = leadBytes; before >= rowBytes; before -= rowBytes)
+            if (value >= before) row(value - before, '-', before);
+        const size_t bytesAfter = named ? objectBytes : plainBytes;
+        for (size_t offset = 0; offset < bytesAfter; offset += rowBytes)
+            if (value > UINTPTR_MAX - offset || !row(value + offset, '+', offset))
+                break;
     };
     for (size_t i = 0; i < sizeof(values) / sizeof(values[0]); ++i) {
         const uintptr_t value = values[i].value;
@@ -1244,6 +1394,7 @@ LONG HandleException(PEXCEPTION_POINTERS info, bool catastrophicOnly, const char
         WriteRawThreadState(file, context);
         WriteRealStackWhenPivoted(file, context);
         WriteOwnCodeIntegrity(file);
+        WriteThreadInterference(file, exception);
         HookLogWriteRecent(file);
         // After everything a report already had: this reads object memory and
         // the lifetime tables, so a fault in here costs none of the above.
@@ -1372,8 +1523,15 @@ bool IsFaultOthersMayCatch(const EXCEPTION_POINTERS* info)
 
 LONG CALLBACK VectoredExceptionHandler(PEXCEPTION_POINTERS info)
 {
-    if (ResumeGuardedCall(info)) return EXCEPTION_CONTINUE_EXECUTION;
-    if (IsFaultOthersMayCatch(info)) return EXCEPTION_CONTINUE_SEARCH;
+    SeenException* seen = RecordSeenException(info);
+    if (ResumeGuardedCall(info)) {
+        MarkSeenException(seen, SeenOutcome::ResumedGuardedCall);
+        return EXCEPTION_CONTINUE_EXECUTION;
+    }
+    if (IsFaultOthersMayCatch(info)) {
+        MarkSeenException(seen, SeenOutcome::LeftToItsModule);
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
     return HandleException(info, true);
 }
 

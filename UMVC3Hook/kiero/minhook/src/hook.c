@@ -196,6 +196,16 @@ static DWORD_PTR FindNewIP(PHOOK_ENTRY pHook, DWORD_PTR ip)
 }
 
 //-------------------------------------------------------------------------
+// Timestone: read by the crash report. When every other thread was last
+// suspended for a hook change, and when one was last resumed at a different
+// instruction (the only place the plugin writes another thread's context).
+volatile LONG g_mhDiagFreezeCount = 0;
+volatile ULONGLONG g_mhDiagLastFreezeTick = 0;
+volatile LONG g_mhDiagContextRewriteCount = 0;
+volatile ULONGLONG g_mhDiagLastContextRewriteTick = 0;
+volatile DWORD g_mhDiagLastContextRewriteThread = 0;
+
+//-------------------------------------------------------------------------
 static void ProcessThreadIPs(HANDLE hThread, UINT pos, UINT action)
 {
     // If the thread suspended in the overwritten area,
@@ -255,6 +265,9 @@ static void ProcessThreadIPs(HANDLE hThread, UINT pos, UINT action)
         {
             *pIP = ip;
             SetThreadContext(hThread, &c);
+            InterlockedIncrement(&g_mhDiagContextRewriteCount);
+            g_mhDiagLastContextRewriteTick = GetTickCount64();
+            g_mhDiagLastContextRewriteThread = GetThreadId(hThread);
         }
     }
 }
@@ -310,6 +323,8 @@ static VOID Freeze(PFROZEN_THREADS pThreads, UINT pos, UINT action)
     pThreads->capacity = 0;
     pThreads->size     = 0;
     EnumerateThreads(pThreads);
+    InterlockedIncrement(&g_mhDiagFreezeCount);
+    g_mhDiagLastFreezeTick = GetTickCount64();
 
     if (pThreads->pItems != NULL)
     {
