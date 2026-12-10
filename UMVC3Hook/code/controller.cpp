@@ -2227,6 +2227,13 @@ static bool IsPastIntroStep()
 // since replaced; -1 if there is none.
 static int32_t FindEarliestConflict(int32_t checkStart, int32_t checkEnd)
 {
+    // The intro's frames are played on neutral input and no replay begins in
+    // them (Controller_FirstRollbackFrame). A guess of theirs that proved
+    // wrong is no conflict: it was found again at every look until it left
+    // the window, counted as a rollback each time and never played, and once
+    // the intro was over the frames after it were played again for nothing.
+    const int32_t firstFrame = Controller_FirstRollbackFrame();
+    if (checkStart < firstFrame) checkStart = firstFrame;
     for (int32_t f = checkStart; f < checkEnd; f++)
     {
         if (IsFrameConfirmed(f))
