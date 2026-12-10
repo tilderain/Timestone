@@ -323,10 +323,16 @@ void* NativeBufferDestroy(void* object, uint64_t) {
     ++destroyed;
     return object;
 }
+bool failLock = false;
+int otherKind = 0;
 HRESULT MockLock(void* buffer, UINT offset, UINT size, void** out, DWORD flags) {
+    if (failLock) return D3DERR_INVALIDCALL;
     return static_cast<FakeBuffer*>(buffer)->Lock(offset, size, out, flags);
 }
 HRESULT MockUnlock(void* buffer) { return static_cast<FakeBuffer*>(buffer)->Unlock(); }
+// The other kind of buffer's Lock and Unlock: never right for this buffer.
+HRESULT OtherLock(void*, UINT, UINT, void**, DWORD) { ++otherKind; return D3DERR_INVALIDCALL; }
+HRESULT OtherUnlock(void*) { ++otherKind; return D3DERR_INVALIDCALL; }
 void BufferCases() {
     const char bytes[8] = {1, 2, 3, 4, 5, 6, 7, 8};
     for (bool index : {false, true}) {
@@ -391,9 +397,15 @@ void BufferCases() {
         {
             auto* buffer = Field<FakeBuffer*>(object.data(), 0x30);
             assert(buffer->pool == D3DPOOL_DEFAULT && buffer->shadow && shadowCount == 1);
+            // Entered through the vertex hooks for both kinds, as when an
+            // implementation shares a function between them: the copy up
+            // still goes through the buffer's own kind of Lock and Unlock.
             using Locks = ShadowLock<0>;
-            Locks::originalLock = MockLock;
-            Locks::originalUnlock = MockUnlock;
+            ShadowLock<0>::originalLock = index ? OtherLock : MockLock;
+            ShadowLock<0>::originalUnlock = index ? OtherUnlock : MockUnlock;
+            ShadowLock<1>::originalLock = index ? MockLock : OtherLock;
+            ShadowLock<1>::originalUnlock = index ? MockUnlock : OtherUnlock;
+            otherKind = 0;
             void* first = nullptr;
             void* second = nullptr;
             assert(Locks::Lock(buffer, 4, 4, &first, 0) == D3D_OK);
@@ -415,6 +427,19 @@ void BufferCases() {
             memset(first, 7, 16);
             assert(Locks::Unlock(buffer) == D3D_OK && buffer->data[0] == 7 && buffer->data[15] == 7);
             assert(Locks::Lock(buffer, 17, 0, &first, 0) == D3DERR_INVALIDCALL);
+            // The GPU buffer cannot be locked: the unlock fails, the range
+            // stays written, and the next unlock (here of a read) sends it.
+            assert(Locks::Lock(buffer, 2, 2, &first, 0) == D3D_OK);
+            memcpy(first, bytes, 2);
+            failLock = true;
+            assert(Locks::Unlock(buffer) == D3DERR_INVALIDCALL && buffer->data[2] == 7 && !buffer->locks);
+            failLock = false;
+            assert(Locks::Lock(buffer, 0, 0, &first, D3DLOCK_READONLY) == D3D_OK);
+            assert(Locks::Unlock(buffer) == D3D_OK && !buffer->locks);
+            assert(buffer->data[2] == 1 && buffer->data[3] == 2 && buffer->data[1] == 7 && buffer->data[4] == 7);
+            assert(otherKind == 0);
+            Locks::originalLock = MockLock;
+            Locks::originalUnlock = MockUnlock;
             // A buffer without a copy goes straight through.
             FakeBuffer* plain = nullptr;
             originalVertexCreate(&device, 8, 0, 0, D3DPOOL_DEFAULT, &plain, nullptr);

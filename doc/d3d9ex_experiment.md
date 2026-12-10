@@ -285,7 +285,11 @@ a memory copy instead, and so does this backend now: a managed vertex or index
 buffer that becomes a default-pool one gets a zeroed memory copy of its size in
 its private data (freed with the buffer); `Lock` returns the copy and records
 the range written (not for `D3DLOCK_READONLY`); the last `Unlock` locks the GPU
-buffer for that range and copies it up in one sequential write. Buffers without
+buffer for that range and copies it up in one sequential write; when that lock
+fails the range stays recorded and the next unlock sends it. The copy up uses
+the Lock and Unlock of the buffer's own kind (vertex or index), and each
+distinct function is hooked once, so an implementation that shares one of the
+two between the kinds and not the other still works. Buffers without
 a copy (dynamic, render, the staged ones) are untouched. Measured with it on the
 same machine: the stage archive decoded in 78 ms (was about 900), and no
 character archive took 50 ms or more (was 110-330). `[Graphics] D3D9ExShadowBuffers=0` turns it

@@ -679,10 +679,24 @@ struct Shadow final : IUnknown {
     void* buffer = nullptr;
     uint8_t* data = nullptr;
     UINT size = 0;
+    bool index = false;      // an index buffer: its Lock and Unlock may be other functions
     SRWLOCK lock = SRWLOCK_INIT;
     int depth = 0;           // locks not yet unlocked
     bool dirty = false;      // written since the last upload
     UINT from = 0, to = 0;   // the range written
+
+    // With lock held: start..end is still to be copied to the GPU buffer.
+    void Mark(UINT start, UINT end)
+    {
+        if (!dirty) {
+            from = start;
+            to = end;
+            dirty = true;
+        } else {
+            if (start < from) from = start;
+            if (end > to) to = end;
+        }
+    }
 
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id, void** out) override
     {
@@ -725,7 +739,7 @@ Shadow* FindShadow(void* buffer)
 }
 
 template<typename Buffer>
-void AttachShadow(Buffer* buffer, UINT size)
+void AttachShadow(Buffer* buffer, UINT size, bool index)
 {
     if (!shadowBuffers || !buffer || !size) return;
     auto* shadow = new (std::nothrow) Shadow;
@@ -734,6 +748,7 @@ void AttachShadow(Buffer* buffer, UINT size)
     if (!shadow->data) { delete shadow; return; }
     shadow->buffer = buffer;
     shadow->size = size;
+    shadow->index = index;
     AcquireSRWLockExclusive(&shadowMapLock);
     shadowMap[buffer] = shadow;
     shadowCount.store(static_cast<unsigned>(shadowMap.size()), std::memory_order_relaxed);
@@ -768,16 +783,7 @@ struct ShadowLock {
         UINT end = size ? offset + size : shadow->size;
         if (end > shadow->size || end < offset) end = shadow->size;
         AcquireSRWLockExclusive(&shadow->lock);
-        if (!(flags & D3DLOCK_READONLY) && end > offset) {
-            if (!shadow->dirty) {
-                shadow->from = offset;
-                shadow->to = end;
-                shadow->dirty = true;
-            } else {
-                if (offset < shadow->from) shadow->from = offset;
-                if (end > shadow->to) shadow->to = end;
-            }
-        }
+        if (!(flags & D3DLOCK_READONLY) && end > offset) shadow->Mark(offset, end);
         ++shadow->depth;
         ReleaseSRWLockExclusive(&shadow->lock);
         *data = shadow->data + offset;
@@ -798,12 +804,23 @@ struct ShadowLock {
         if (upload) shadow->dirty = false;
         ReleaseSRWLockExclusive(&shadow->lock);
         if (!upload) return D3D_OK;
+        // The buffer's own kind of Lock and Unlock, which need not be the pair
+        // this was entered through: an implementation may share one of the two
+        // between vertex and index buffers and not the other.
+        const LockFn lock = shadow->index ? ShadowLock<1>::originalLock : ShadowLock<0>::originalLock;
+        const UnlockFn unlock = shadow->index ? ShadowLock<1>::originalUnlock : ShadowLock<0>::originalUnlock;
         const double start = NowMs();
         void* gpu = nullptr;
-        HRESULT result = originalLock(buffer, from, to - from, &gpu, 0);
-        if (FAILED(result)) return result;
+        HRESULT result = lock(buffer, from, to - from, &gpu, 0);
+        if (FAILED(result)) {
+            // Not copied: the range stays written, and the next unlock sends it.
+            AcquireSRWLockExclusive(&shadow->lock);
+            shadow->Mark(from, to);
+            ReleaseSRWLockExclusive(&shadow->lock);
+            return result;
+        }
         memcpy(gpu, shadow->data + from, to - from);
-        result = originalUnlock(buffer);
+        result = unlock(buffer);
         AddStat(bufferStats.uploads, bufferStats.uploadUs, NowMs() - start);
         return result;
     }
@@ -830,7 +847,7 @@ HRESULT WINAPI CreateVertex(IDirect3DDevice9* device, UINT size, DWORD usage, DW
         return originalVertexCreate(device, size, usage, fvf, pool, output, shared);
     const double start = NowMs();
     const HRESULT result = originalVertexCreate(device, size, usage, fvf, pool, output, shared);
-    if (SUCCEEDED(result) && output) AttachShadow(*output, size);
+    if (SUCCEEDED(result) && output) AttachShadow(*output, size, false);
     AddStat(bufferStats.direct, bufferStats.directUs, NowMs() - start);
     return result;
 }
@@ -844,7 +861,7 @@ HRESULT WINAPI CreateIndex(IDirect3DDevice9* device, UINT size, DWORD usage, D3D
         return originalIndexCreate(device, size, usage, format, pool, output, shared);
     const double start = NowMs();
     const HRESULT result = originalIndexCreate(device, size, usage, format, pool, output, shared);
-    if (SUCCEEDED(result) && output) AttachShadow(*output, size);
+    if (SUCCEEDED(result) && output) AttachShadow(*output, size, true);
     AddStat(bufferStats.direct, bufferStats.directUs, NowMs() - start);
     return result;
 }
@@ -1377,14 +1394,23 @@ HRESULT D3D9Ex_Create(UINT adapter, D3DDEVTYPE type, HWND window, DWORD behavior
                 D3DPOOL_DEFAULT, &indices, nullptr))) {
             auto** vb = *reinterpret_cast<void***>(vertices);
             auto** ib = *reinterpret_cast<void***>(indices);
-            const Hook locks[] = {
+            // Each function is hooked once: an implementation may use one
+            // Lock, one Unlock or both for the two kinds of buffer, and a
+            // shared one is entered through the vertex hook for both.
+            const bool oneLock = ib[11] == vb[11], oneUnlock = ib[12] == vb[12];
+            Hook locks[4] = {
                 {vb[11], (void*)ShadowLock<0>::Lock, (void**)&ShadowLock<0>::originalLock},
                 {vb[12], (void*)ShadowLock<0>::Unlock, (void**)&ShadowLock<0>::originalUnlock},
-                {ib[11], (void*)ShadowLock<1>::Lock, (void**)&ShadowLock<1>::originalLock},
-                {ib[12], (void*)ShadowLock<1>::Unlock, (void**)&ShadowLock<1>::originalUnlock},
             };
-            // One class for both kinds of buffer would share Lock and Unlock.
-            hooked = Install(locks, ib[11] == vb[11] || ib[12] == vb[12] ? 2 : 4);
+            size_t count = 2;
+            if (!oneLock)
+                locks[count++] = {ib[11], (void*)ShadowLock<1>::Lock, (void**)&ShadowLock<1>::originalLock};
+            if (!oneUnlock)
+                locks[count++] = {ib[12], (void*)ShadowLock<1>::Unlock, (void**)&ShadowLock<1>::originalUnlock};
+            hooked = Install(locks, count);
+            // The copy up at unlock calls an index buffer's originals by kind.
+            if (hooked && oneLock) ShadowLock<1>::originalLock = ShadowLock<0>::originalLock;
+            if (hooked && oneUnlock) ShadowLock<1>::originalUnlock = ShadowLock<0>::originalUnlock;
         }
         if (vertices) vertices->Release();
         if (indices) indices->Release();
