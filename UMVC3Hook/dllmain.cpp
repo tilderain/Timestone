@@ -2016,6 +2016,27 @@ static void InitializeGameplayHooks()
 	BootTimer_Stamp("Gameplay/rollback hooks initialized");
 }
 
+// The Heroes & Heralds card table. aTitleLogo__advanceLogoScheduler
+// (0x140217AF0) reads boot\spclist into sGameConfig's cSPCData as the logos
+// end (cSPCData__loadSpcRecordsAndMarkTimedEffects, 0x140243D20), and nothing
+// else ever does. The lobby and training boots leave the logo sequence before
+// that, so the table stayed empty: every card showed as the same one and none
+// had an effect in battle. Call once the common archives are resident, as the
+// native call is.
+static void LoadCardTableSkippedWithLogos()
+{
+	static bool loaded = false;
+	if (loaded) return;
+	loaded = true;
+	using GetGameConfig = uintptr_t(__fastcall*)();
+	using GetSPCData = uintptr_t(__fastcall*)(uintptr_t);
+	using LoadSpcRecords = uint64_t(__fastcall*)(uintptr_t);
+	const uintptr_t gameConfig = ((GetGameConfig)_addr(0x140001AB0))();
+	const uintptr_t spcData = gameConfig ? ((GetSPCData)_addr(0x1400049F0))(gameConfig) : 0;
+	if (!spcData || !((LoadSpcRecords)_addr(0x140243D20))(spcData))
+		HookLog("UMVC3Hook: the Heroes & Heralds card table could not be loaded\n");
+}
+
 void __fastcall Hook_titleLogoUpdate(uintptr_t param_1)
 {
 	static bool firstCall = true;
@@ -2069,8 +2090,10 @@ void __fastcall Hook_titleLogoUpdate(uintptr_t param_1)
 		typedef uintptr_t(__fastcall* GetManager_t)();
 		typedef bool(__fastcall* AreArchivesLoaded_t)(uintptr_t, int32_t);
 		const uintptr_t manager = ((GetManager_t)_addr(0x140001AF0))();
-		if (manager && ((AreArchivesLoaded_t)_addr(0x14025AC60))(manager, -1))
+		if (manager && ((AreArchivesLoaded_t)_addr(0x14025AC60))(manager, -1)) {
+			LoadCardTableSkippedWithLogos();
 			LobbyFlow_EnterTitleFromLogo();
+		}
 		return;
 	}
 	if (trainingBoot && parentState == 1) {
@@ -2083,6 +2106,7 @@ void __fastcall Hook_titleLogoUpdate(uintptr_t param_1)
 			((GetManager_t)_addr(0x140001AF0))();
 		if (manager &&
 			((AreArchivesLoaded_t)_addr(0x14025AC60))(manager, -1)) {
+			LoadCardTableSkippedWithLogos();
 			BootIntoTraining();
 		}
 		return;
