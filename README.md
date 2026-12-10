@@ -68,6 +68,8 @@ Vevota- Playtesting and harassment
 
 Jasongamedev- Playtesting
 
+Yaysian- TNS and development support
+
 //FIXMESTEVE: : Standby support
 
 John2143- "Sponsorship", build help and signing, discord bot
