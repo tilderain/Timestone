@@ -107,15 +107,42 @@ From then on only XInput is looked for. The rest works: the close
 `initJoyPad` calls `EnumDevices(DI8DEVCLASS_GAMECTRL, DIEDFL_ATTACHEDONLY)`
 every time. The vanilla game behaves the same, and Normal Launch is unchanged.
 
-The redetection hook now lists the HID devices (`GetRawInputDeviceList`) at
-most once a second. When the list changes it puts `0x10` back into the stored
-flags of every slot without a device, and into the call's own flags. The next
-native attempt on each slot searches DirectInput once and clears the bit again
-if nothing is found, so an unchanged device list costs no DirectInput work. A
-search can run the uncached WMI check of `0x140510220` once per empty slot for
-each XInput controller that is attached, so a plug or unplug can cost a frame.
-The log says `Input: controllers were plugged or pulled; N empty pad slots look
-for DirectInput pads again` (first 16 times).
+`sPad::Pad::readPad` (`0x140514B90`) redetects an empty slot only when every
+slot below it has a device, so one slot searches at a time: the lowest empty
+one. A search is dear. `initJoyPad` enumerates twice (flags `0x101`, then `1`
+when the first pass chose nothing), and the callback (`0x140510070`) runs the
+uncached WMI check of `0x140510220` for every controller each pass lists while
+`sPad.mXInput` is set, all on the game thread.
+
+So the bit is given back only when a joystick or gamepad was plugged or pulled,
+and only to the slot that searches (changed 2026-12-10; the first version
+listed on the game thread, counted every HID device and set the bit on every
+empty slot, which left bits behind that fired a search later, when a higher
+slot became the lowest empty one):
+
+- The redetection hook, called for the lowest empty slot, asks the discovery
+  worker at most once a second to list the raw input devices. The worker hashes
+  the handles of the HID devices whose usage is generic desktop joystick (page
+  1, usage 4) or gamepad (usage 5) and raises a flag when the hash differs from
+  the last one. A headset, a mouse receiver or a keyboard changes nothing. The
+  listing is not on the game thread because Wine's `GetRawInputDeviceList`
+  closes and reopens every mouse, keyboard and HID device when more than two
+  seconds have passed (`win32u/rawinput.c`, `rawinput_update_device_list`, read
+  in Proton 10).
+- The next hook call takes the flag and puts `0x10` into the stored flags of
+  the asking slot and into the call's own flags. Native searches DirectInput
+  once and clears the bit again if nothing is found.
+- When a search with the bit ends with the slot holding a DirectInput device
+  (kind 2), the slot that is now the lowest empty one gets the bit as well, for
+  a second pad plugged at the same moment. That search finds nothing and ends
+  the chain.
+
+An XInput controller is a gamepad to raw input too, so plugging one can cost a
+DirectInput search when the XInput snapshot does not show it yet. With the
+worker unavailable (XInput backend failed to load) nothing lists and the
+behaviour is the vanilla one. The log says `Input: a joystick or gamepad was
+plugged or pulled; pad slot N looks for DirectInput pads again` (first 16
+times). Mock-tested; not run with a controller.
 
 ## Diagnostics And Validation
 
