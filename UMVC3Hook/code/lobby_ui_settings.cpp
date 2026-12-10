@@ -86,7 +86,7 @@ void DrawSpectatorPreview(const Painter& p, int level)
     if (level <= 0) return;
     if (level == 2) {
         p.Text("2 - 1", kScreenW * 0.5f, 20.0f, 0.68f, A_MC);
-        p.Text("SPECTATING", kScreenW * 0.5f, 41.0f, 0.5f, A_MC, Color{0.47f, 0.86f, 1.0f, 1.0f});
+        p.Text("SPECTATING", kScreenW * 0.5f, 38.0f, 0.5f, A_MC, Color{0.47f, 0.86f, 1.0f, 1.0f});
     }
     DrawNamePlate(p, "Gamer", 218.0f, A_ML, Color{1.0f, 1.0f, 0.2f, 1.0f},
                   Color{0.2f, 0.094f, 0.0f, 0.749f});

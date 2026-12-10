@@ -198,7 +198,7 @@ static void DrawTopText(uint64_t score)
     }
     constexpr uint32_t kWhite = 0xFFFFFFFF, kCyan = 0xFFFFDC78, kRed = 0xFF5A6EFF; // A B G R
     SetOverlayLine(*(uint64_t*)(score + 0xC0), line, 20.0f, 0.68f, kWhite);
-    SetOverlayLine(*(uint64_t*)(score + 0xE8), note, 41.0f, 0.5f, desynced ? kRed : kCyan);
+    SetOverlayLine(*(uint64_t*)(score + 0xE8), note, 38.0f, 0.5f, desynced ? kRed : kCyan);
     // A player's set format ("FT3"), apart from the score: in the top right,
     // where Font_Listen is laid out (it ends at x 1050).
     SetOverlayLine(*(uint64_t*)(score + 0x100), format, 20.0f, 0.68f, kWhite, 1050.0f,

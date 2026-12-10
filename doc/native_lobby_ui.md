@@ -350,7 +350,7 @@ any value.
 
 In a battle the top-centre text is drawn by the battle HUD itself, as the
 preview has it (body font, centred, the score at size 0.68 with its
-middle at y 20, the feed's state at 0.5 and y 41, cyan, red for DESYNCED):
+middle at y 20, the feed's state at 0.5 and y 38, cyan, red for DESYNCED):
 `hkBtScoreUpdate` puts the two lines on `Font_Press_1P` (`uBtScore+0xC0`) and
 `Font_Press_2P` (`+0xE8`), text units of `ga_pos05` that a netplay battle
 never shows (`uBtScore__updatePlayerNamesAndScore` hides all eleven of its
