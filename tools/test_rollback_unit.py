@@ -29,10 +29,22 @@ MOCKS = r'''
 enum class LagMetric {
     SaveUnitMembers, SaveUnitLists, SaveUnitEffects, SaveUnitEffectCheck, SaveUnitEffectLeases,
     SaveUnitShotLeases, SaveUnitWorld, SaveUnitShotCopy, SaveUnitGenerations, SaveUnitConstraints,
+    RestoreShotPrepare, RestoreShotStorage, RestoreShotFields, RestoreShotLinks, RestoreShotManager,
+    RestoreShotExecution,
 };
+enum class LagEvent : unsigned { ShotPayloadBytes, ModelPayloadBytes, EffectPayloadBytes };
+inline std::atomic<bool> g_lagDiagnosticsMayBeEnabled{false};
+inline void LagDiagnostics_Count(LagEvent, uint64_t) {}
+// Effects a stage object owns; the tests name theirs here.
+inline std::vector<uint64_t> stageOwnedEffects;
+inline bool IsStageOwnedEffect(uint64_t effect) {
+    for (uint64_t owned : stageOwnedEffects) if (owned == effect) return true;
+    return false;
+}
+inline void Rollback_ForgetSoundTarget(const void*) {}
 // Off unless the benchmark turns it on: then each stage's time accumulates here.
 inline bool g_stageTiming = false;
-inline double g_stageUs[10]{};
+inline double g_stageUs[16]{};
 struct LagDiagnosticScope {
     int stage = -1; double start = 0;
     static double Now() {
@@ -73,6 +85,8 @@ void LeaveCriticalSection(LPCRITICAL_SECTION) {
 }
 void AcquireSRWLockExclusive(SRWLOCK* lock) { assert(!locked); lock->lock(); locked = true; }
 void ReleaseSRWLockExclusive(SRWLOCK* lock) { assert(locked); locked = false; lock->unlock(); }
+void AcquireSRWLockShared(SRWLOCK* lock) { lock->lock(); }
+void ReleaseSRWLockShared(SRWLOCK* lock) { lock->unlock(); }
 bool TryAcquireSRWLockExclusive(SRWLOCK* lock) {
     if (locked || !lock->try_lock()) return false;
     locked = true; return true;
@@ -199,6 +213,13 @@ uintptr_t _addr(uintptr_t address) {
 '''
 
 CHECKS = r'''
+// Distinct native deleting destructors behind the patched vtables.
+size_t deleteTargets() {
+    std::vector<Deleting> targets;
+    for (const auto& entry : g_unitDeleteVtables)
+        if (std::find(targets.begin(), targets.end(), entry.second) == targets.end()) targets.push_back(entry.second);
+    return targets.size();
+}
 void reset() {
     g_constructedConstraints.clear();
     for (auto& bucket : g_constraintBuckets) bucket = 0;
@@ -241,8 +262,6 @@ void reset() {
     g_quarantined = 0;
     g_reportedQuarantined = 0;
     g_retentionOpen = false;
-    g_unitDeleteHookCount = 0;
-    for (auto& hook : g_unitDeleteHooks) hook = {};
     g_unitDeleteVtables.clear();
     for (auto it = mockPatches.rbegin(); it != mockPatches.rend(); ++it) *it->first = it->second;
     mockPatches.clear(); patches = 0; failPatch = false;
@@ -478,6 +497,47 @@ void releasePayloadFixture(const PayloadFixture& fixture) {
     std::free(fixture.shot); std::free(fixture.other); std::free(fixture.root);
 }
 '''
+
+# One uGameEffect with an ordinary generator, a joint record and one active
+# particle: a graph a snapshot can own (OwnedEffectGraph).
+GRAPH_FIXTURE = r'''alignas(16) uint8_t manager[0x1860]{};
+constexpr uint32_t category = 13;
+void* line() { return manager + 0x50 + 0x30 * category; }
+struct Graph {
+    alignas(16) uint8_t owner[0x2C0]{}, node[0x250]{}, storage[0x290]{};
+    alignas(16) uint8_t resource[0xC0]{}, generator[0x80]{}, particle[0x50]{}, move[8]{};
+    alignas(16) uint8_t info[0x78]{}, jointParam[0x70]{}, jointExtra[0x20]{};
+    void* pool() { return storage + 0x150; }
+    Graph() {
+        Write(owner, 0, uintptr_t(_addr(0x140A8E180)));
+        Write(owner, 0x10, uint32_t(2 | (category << 3)));
+        Write(owner, 0x108, (void*)resource); Write(owner, 0x130, uint32_t(0x01000000));
+        Write(resource, 0x4C, uint32_t(1));
+        Write(owner, 0x204, uint16_t(1)); Write(owner, 0x208, uint16_t(1));
+        Write(owner, 0x218, (void*)node); Write(owner, 0x220, (void*)storage);
+        Write(node, 0, uintptr_t(_addr(0x140BC4CB0))); Write(node, 0x10, (void*)owner);
+        Write(node, 0x28, (void*)storage); Write(node, 0x34, uint32_t(0x120));
+        Write(node, 0x38, pool()); Write(node, 0x40, (void*)info);
+        Write(node, 0x50, (void*)generator); Write(node, 0x58, (void*)particle);
+        Write(node, 0x68, (void*)move); Write(node, 0x70, uint32_t(0x1000));
+        Write(node, 0xD4, int32_t(-1)); Write(node, 0xE0, pool());
+        Write(node, 0xE8, pool()); Write(node, 0x110, uint16_t(1));
+        Write(node, 0x114, uint16_t(0xD0)); Write(node, 0x116, uint16_t(0xD0));
+        Write(node, 0x1D0, (void*)(particle + 0x48)); Write(node, 0x1E8, (void*)(particle + 0x20));
+        Write(storage, 0x100, (void*)owner); Write(storage, 0x108, (void*)jointParam);
+        Write(storage, 0x128, uint32_t(sizeof(jointExtra)));
+        Write(storage, 0x130, (void*)jointExtra); Write(storage, 0x138, (void*)jointExtra);
+        Birth(owner, Kind::Effect);
+    }
+    void tick() {
+        Write(owner, 0x120, Read<uint32_t>(owner, 0x120) + 1);
+        Write(node, 0x78, Read<uint32_t>(node, 0x78) * 1664525u + 1013904223u);
+        Write(pool(), 0x20, Read<uint32_t>(pool(), 0x20) + Read<uint32_t>(node, 0x78));
+        ++jointExtra[0];
+    }
+};
+'''
+
 
 class RollbackUnitTests(unittest.TestCase):
     BRIDGE = r'''
@@ -1159,6 +1219,70 @@ int main() {
 }
 """)
 
+    def test_restore_withdraws_every_effect_born_after_the_frame(self):
+        self.compile_run(True, CHECKS[:CHECKS.index("int main() {")] + GRAPH_FIXTURE + r"""
+void chain(std::initializer_list<void*> objects) {
+    void* previous = nullptr;
+    Write(line(), 0, (void*)nullptr);
+    for (void* p : objects) {
+        Write(p, 0x20, previous); Write(p, 0x18, (void*)nullptr);
+        if (previous) Write(previous, 0x18, p); else Write(line(), 0, p);
+        previous = p;
+    }
+    Write(line(), 8, previous);
+}
+int main() {
+    reset(); unitManager = manager; Write(manager, 0xC38, uint32_t(32));
+    alignas(16) static uint8_t light[0x40]{};
+    // Before the frame: one a snapshot can rewind, and one whose particle has a
+    // child (a hit mark's light), which no snapshot captures.
+    Graph kept, flash;
+    Write(flash.pool(), 0x60, (void*)light);
+    chain({kept.owner, flash.owner});
+    assert(OwnedEffectGraph(kept.owner) && !OwnedEffectGraph(flash.owner));
+    RollbackUnit_SaveSnapshot(0);
+    assert(TestManifest(0).effectCount() == 1 && TestManifest(0).effects[0].object == kept.owner);
+
+    // After it, on the branch a rollback abandons: a hit mark with its light, a
+    // plain effect, one of another class, and one a stage object owns.
+    Graph mark, plain, other, stage;
+    Write(mark.pool(), 0x60, (void*)light);
+    Write(other.owner, 0, uintptr_t(0xCAFE)); Write(other.pool(), 0x60, (void*)light);
+    Write(stage.pool(), 0x60, (void*)light);
+    stageOwnedEffects = {uint64_t(uintptr_t(stage.owner))};
+    assert(!OwnedEffectGraph(mark.owner) && OwnedEffectGraph(plain.owner) && !Find(mark.owner, false)->restoreOwned);
+    chain({kept.owner, flash.owner, mark.owner, plain.owner, other.owner, stage.owner});
+    static int deletes = 0;
+    oEffectDtor = [](void*) { assert(!locked); };
+    oDeleteEffect = [](void* p, uint32_t) -> void* { assert(!locked); ++deletes; EffectDtor(p); return p; };
+    RollbackUnit_RestoreEffects(0);
+
+    // Both effects of the branch are gone, with or without a graph a snapshot
+    // could rewind, and the light is retired with its hit mark.
+    for (Graph* gone : {&mark, &plain}) {
+        assert(Find(gone->owner, false)->occupancy == Occupancy::Quarantined);
+        assert((Read<uint32_t>(gone->owner, 0x10) & 0x3FF) == 0x3F8 && !Read<uint64_t>(gone->owner, 0x30));
+        assert(!Read<void*>(gone->owner, 0x18) && !Read<void*>(gone->owner, 0x20));
+    }
+    assert(g_quarantined == 2 && !deletes);
+    assert(retiredChildren == std::vector<void*>{mark.pool()} && !Read<void*>(mark.pool(), 0x60));
+    // What was there at the frame stays, rewound or not; so does a class
+    // collection could not destroy, and what the stage owns.
+    for (Graph* live : {&kept, &flash, &other, &stage})
+        assert(Find(live->owner, false)->occupancy == Occupancy::Live && (Read<uint32_t>(live->owner, 0x10) & 7) == 2);
+    assert(Read<void*>(flash.pool(), 0x60) == light && Read<void*>(other.pool(), 0x60) == light);
+    assert(Read<void*>(line(), 0) == kept.owner && Read<void*>(kept.owner, 0x18) == flash.owner);
+    assert(Read<void*>(flash.owner, 0x18) == other.owner && Read<void*>(other.owner, 0x18) == stage.owner);
+    assert(Read<void*>(line(), 8) == stage.owner && !Read<void*>(stage.owner, 0x18));
+
+    // No snapshot holds them: they are destroyed at the next collection.
+    CollectQuarantine();
+    assert(deletes == 2 && !g_quarantined);
+    stageOwnedEffects.clear();
+    RollbackUnit_ClearSnapshots();
+}
+""")
+
     def test_quarantine_disabled(self):
         self.compile_run(True, r'''
 int main() {
@@ -1294,7 +1418,7 @@ int main(int argc, char** argv) {
     oShotDtor = nativeBase;
 
     void* p = makeShot(7);
-    assert(patches == 1 && g_unitDeleteHookCount == 1 && !creates && !queues && !applies);
+    assert(patches == 1 && deleteTargets() == 1 && !creates && !queues && !applies);
     assert(Find(p, false)->deleting == nativeDerived && Find(p, false)->shotLinked);
     RollbackUnit_SaveSnapshot(0); RollbackUnit_SaveSnapshot(1);
     dispatch(p, 1);
@@ -1312,7 +1436,7 @@ int main(int argc, char** argv) {
     // each vtable's slot is redirected to the same detour.
     // Both the native ID and list slot are reused before old model GC.
     void* q = makeShot(7, vtableAlias);
-    assert(patches == 2 && g_unitDeleteHookCount == 1 && !applies);
+    assert(patches == 2 && deleteTargets() == 1 && !applies);
     assert(Read<void*>(vtableAlias, 0) == Read<void*>(Read<void*>(p, 0), 0));
     const uint32_t qPalette = Read<uint32_t>(q, 0x116C);
     RollbackUnit_DropSnapshot(1); CollectQuarantine();
@@ -1337,7 +1461,7 @@ int main(int argc, char** argv) {
     // Nested unleased shot destruction must still release its own ID/list/model.
     p = makeShot(9); RollbackUnit_SaveSnapshot(4);
     q = makeShot(10, vtableB);
-    assert(patches == 3 && g_unitDeleteHookCount == 2 && !applies);
+    assert(patches == 3 && deleteTargets() == 2 && !applies);
     nestedParent = p; nestedChild = q;
     dispatch(p, 1);
     const int beforeIds = idReleases, beforeUnlinks = unlinks;
@@ -1707,43 +1831,7 @@ int main() {
 
     def test_shared_graph_transaction(self):
         self.compile_run(True, CHECKS[:CHECKS.index("int main() {")] + r'''
-alignas(16) uint8_t manager[0x1860]{};
-constexpr uint32_t category = 13;
-void* line() { return manager + 0x50 + 0x30 * category; }
-struct Graph {
-    alignas(16) uint8_t owner[0x2C0]{}, node[0x250]{}, storage[0x290]{};
-    alignas(16) uint8_t resource[0xC0]{}, generator[0x80]{}, particle[0x50]{}, move[8]{};
-    alignas(16) uint8_t info[0x78]{}, jointParam[0x70]{}, jointExtra[0x20]{};
-    void* pool() { return storage + 0x150; }
-    Graph() {
-        Write(owner, 0, uintptr_t(_addr(0x140A8E180)));
-        Write(owner, 0x10, uint32_t(2 | (category << 3)));
-        Write(owner, 0x108, (void*)resource); Write(owner, 0x130, uint32_t(0x01000000));
-        Write(resource, 0x4C, uint32_t(1));
-        Write(owner, 0x204, uint16_t(1)); Write(owner, 0x208, uint16_t(1));
-        Write(owner, 0x218, (void*)node); Write(owner, 0x220, (void*)storage);
-        Write(node, 0, uintptr_t(_addr(0x140BC4CB0))); Write(node, 0x10, (void*)owner);
-        Write(node, 0x28, (void*)storage); Write(node, 0x34, uint32_t(0x120));
-        Write(node, 0x38, pool()); Write(node, 0x40, (void*)info);
-        Write(node, 0x50, (void*)generator); Write(node, 0x58, (void*)particle);
-        Write(node, 0x68, (void*)move); Write(node, 0x70, uint32_t(0x1000));
-        Write(node, 0xD4, int32_t(-1)); Write(node, 0xE0, pool());
-        Write(node, 0xE8, pool()); Write(node, 0x110, uint16_t(1));
-        Write(node, 0x114, uint16_t(0xD0)); Write(node, 0x116, uint16_t(0xD0));
-        Write(node, 0x1D0, (void*)(particle + 0x48)); Write(node, 0x1E8, (void*)(particle + 0x20));
-        Write(storage, 0x100, (void*)owner); Write(storage, 0x108, (void*)jointParam);
-        Write(storage, 0x128, uint32_t(sizeof(jointExtra)));
-        Write(storage, 0x130, (void*)jointExtra); Write(storage, 0x138, (void*)jointExtra);
-        Birth(owner, Kind::Effect);
-    }
-    void tick() {
-        Write(owner, 0x120, Read<uint32_t>(owner, 0x120) + 1);
-        Write(node, 0x78, Read<uint32_t>(node, 0x78) * 1664525u + 1013904223u);
-        Write(pool(), 0x20, Read<uint32_t>(pool(), 0x20) + Read<uint32_t>(node, 0x78));
-        ++jointExtra[0];
-    }
-};
-Graph* replacement = nullptr;
+''' + GRAPH_FIXTURE + r'''Graph* replacement = nullptr;
 std::vector<void*> disposedGraphs;
 void NativeGraphRelease(void* owner) {
     assert(!locked);

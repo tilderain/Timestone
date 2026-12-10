@@ -489,6 +489,27 @@ lease and restore them. The empty-target snapshot case also performs this
 reconciliation. Non-effect managers, GPU context membership, and shot ownership
 are not restored by the effect transaction.
 
+Since 2026-12-10 "future-only" no longer depends on the graph. A restore
+withdraws every effect of the exact `uGameEffect` class (vtable `0x140A8E180`)
+born after the target frame, and retires the child units of its particles
+(`AppendParticlesWithChildren`, `RetireHeldParticleChildren`) as native deletion
+would. Before, one whose graph `OwnedEffectGraph` rejects was left running, and
+that is every effect with a live particle that has a child unit. Hit marks are
+such effects: `sGameEffect` queues them (`0x140130FA0`), `uGameEffectPreProcess`
+spawns them the same frame (`0x140131070`, lane 7, final pass) from
+`eft\cmn\efl\0005`, and three of that list's four groups have a Light
+generator, whose particle keeps a `uSynchroPointLight` or `uSynchroSpotLight`
+in its child slot `+0x60` (`0x1408D78A0`). `sUnit__moveAfterLine`
+(`0x14051B6F0`) sets a new unit up and moves it in the pass it was added in, so
+the graph exists before the first snapshot that could have captured it empty.
+Reported: after a rollback from a predicted hit to a block, the hit mark played
+on beside the block mark. Not withdrawn: effects of derived classes (collection
+destroys through `uGameEffect`'s deleting destructor), unless a withdrawn shot
+drives them, and stage-owned effects. An effect that was there at the target
+frame but could not be captured is still neither rewound nor removed.
+`test_restore_withdraws_every_effect_born_after_the_frame` covers it; not run
+in a match.
+
 The membership change passes the 34-test suite, including ASan/UBSan production
 extraction tests for reordered lists, category relocation, missing foreign
 neighbours, future-only removal, empty targets, newer-frame resurrection, and

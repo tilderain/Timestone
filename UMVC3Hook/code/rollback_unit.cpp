@@ -1475,10 +1475,10 @@ void CaptureAttackSpaces(SnapshotManifest& manifest, uint32_t bit)
 void (__fastcall* retireParticleChild)(void*) = nullptr;
 
 // Caller holds g_lock. Active particles of the effect's ordinary generators that
-// name a child unit.
-std::vector<void*> ParticlesWithChildren(void* effect)
+// name a child unit, added to `particles` (a restore reuses one list for every
+// effect it withdraws, so nothing is allocated per effect).
+void AppendParticlesWithChildren(void* effect, std::vector<void*>& particles)
 {
-    std::vector<void*> particles;
     void* node = Read<void*>(effect, 0x218);
     for (size_t nodes = 0; node && nodes < 32; ++nodes, node = Read<void*>(node, 0x18)) {
         const auto* layout = GeneratorLayoutFor(node);
@@ -1487,6 +1487,12 @@ std::vector<void*> ParticlesWithChildren(void* effect)
         for (size_t guard = 0; particle && guard < 65536; ++guard, particle = Read<void*>(particle, 8))
             if (Read<void*>(particle, 0x60)) particles.push_back(particle);
     }
+}
+
+std::vector<void*> ParticlesWithChildren(void* effect)
+{
+    std::vector<void*> particles;
+    AppendParticlesWithChildren(effect, particles);
     return particles;
 }
 
@@ -2247,18 +2253,21 @@ void RollbackUnit_RestoreEffects(int32_t frame)
         const bool futureSpace = identity.kind == Kind::Unit && (identity.abandonedModel ||
             (identity.id > manifest.birthWatermark &&
              (IsAttackSpace(identity.object) || IsKirigakureScreen(identity.object))));
-        // An effect driven by a shot withdrawn in this restore, whatever its graph.
-        const bool shotEffect = identity.kind == Kind::Effect && identity.abandonedModel &&
-            identity.id > manifest.birthWatermark;
+        // An effect born after this snapshot belongs to the abandoned branch as
+        // well, whatever its graph: the replay creates its own. Whether a
+        // snapshot could rewind the graph does not matter for one that is only
+        // removed, and asking that left every effect with a light, a model or
+        // another child unit on screen (a hit mark has a light: after a
+        // mispredicted hit it played on next to the block mark of the replay).
+        // The exact uGameEffect class, which collection destroys through that
+        // class's deleting destructor, or one driven by a shot withdrawn here.
+        const bool futureEffect = identity.kind == Kind::Effect && identity.id > manifest.birthWatermark &&
+            (identity.abandonedModel || Read<uintptr_t>(identity.object, 0) == uintptr_t(_addr(0x140A8E180)));
         identity.abandonedModel = false;
-        if (!futureSpace && !shotEffect && (identity.kind != Kind::Effect ||
-            (!identity.restoreOwned &&
-             (identity.id <= manifest.birthWatermark || !OwnedEffectGraph(identity.object))))) continue;
-        if (shotEffect) {
-            // It is destroyed at collection, after its particles' children are gone.
-            const auto children = ParticlesWithChildren(identity.object);
-            abandonedChildren.insert(abandonedChildren.end(), children.begin(), children.end());
-        }
+        if (!futureSpace && !futureEffect && (identity.kind != Kind::Effect || !identity.restoreOwned)) continue;
+        // It is destroyed at collection, after its particles' children are gone:
+        // they are retired below, as native deletion would do now.
+        if (identity.kind == Kind::Effect) AppendParticlesWithChildren(identity.object, abandonedChildren);
         affectedGroups |= Read<uint64_t>(identity.object, 0x30);
         identity.occupancy = Occupancy::Quarantined;
         ++g_quarantined;
