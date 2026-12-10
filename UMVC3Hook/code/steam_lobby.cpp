@@ -598,10 +598,80 @@ void PumpQueuedJoinRequest()
     SteamLobby_Join(lobbyId);
 }
 
+// Steam networking's own warnings, in the log as "SteamNet: ..." (2026-12-10).
+// Its library times its one networking lock and says which call waited for it
+// or held it too long ("Waited 406.0ms for SteamNetworkingSockets lock [tag]",
+// "SteamNetworkingSockets lock held for ...ms"; GameNetworkingSockets,
+// steamnetworkingsockets_lowlevel_misc.cpp). That is the evidence for a hold
+// like the two in Tong's log of 2026-12-10, which followed a spectator's
+// connection and where the log could only say that a Steam call had blocked.
+// Whether the Steam client's build says the same as the public source is not
+// known until one is seen.
+//
+// Steam calls SteamNetDebugOutput on the thread that has the message, its own
+// service thread included, and possibly with that lock held: it only copies
+// the text. The callback pump writes it out, at most kSteamNetLogPerSecond
+// lines a second, with a count of what a flood left out.
+constexpr int kSteamNetLogSlots = 32;
+constexpr int kSteamNetLogPerSecond = 20;
+struct SteamNetLogLine { int type; char text[232]; };
+SRWLOCK g_steamNetLogLock = SRWLOCK_INIT;
+SteamNetLogLine g_steamNetLogLines[kSteamNetLogSlots];
+int g_steamNetLogCount = 0;
+unsigned g_steamNetLogDropped = 0;
+
+void SteamNetDebugOutput(int type, const char* message)
+{
+    if (!message) return;
+    AcquireSRWLockExclusive(&g_steamNetLogLock);
+    if (g_steamNetLogCount < kSteamNetLogSlots) {
+        SteamNetLogLine& line = g_steamNetLogLines[g_steamNetLogCount++];
+        line.type = type;
+        size_t length = strnlen(message, sizeof(line.text) - 1);
+        while (length && (message[length - 1] == '\n' || message[length - 1] == '\r')) --length;
+        memcpy(line.text, message, length);
+        line.text[length] = 0;
+    } else {
+        ++g_steamNetLogDropped;
+    }
+    ReleaseSRWLockExclusive(&g_steamNetLogLock);
+}
+
+void WriteSteamNetLog()
+{
+    static SteamNetLogLine lines[kSteamNetLogSlots];
+    AcquireSRWLockExclusive(&g_steamNetLogLock);
+    const int count = g_steamNetLogCount;
+    unsigned dropped = g_steamNetLogDropped;
+    if (count) memcpy(lines, g_steamNetLogLines, sizeof(SteamNetLogLine) * count);
+    g_steamNetLogCount = 0;
+    g_steamNetLogDropped = 0;
+    ReleaseSRWLockExclusive(&g_steamNetLogLock);
+    if (!count && !dropped) return;
+
+    static ULONGLONG secondStart = 0;
+    static int writtenThisSecond = 0;
+    static unsigned leftOut = 0;
+    const ULONGLONG now = GetTickCount64();
+    if (now - secondStart >= 1000) {
+        if (leftOut) HookLog("SteamNet: %u more messages not written\n", leftOut);
+        leftOut = 0;
+        secondStart = now;
+        writtenThisSecond = 0;
+    }
+    for (int i = 0; i < count; ++i) {
+        if (writtenThisSecond >= kSteamNetLogPerSecond) { ++leftOut; continue; }
+        ++writtenThisSecond;
+        HookLog("SteamNet: (%d) %s\n", lines[i].type, lines[i].text);
+    }
+    leftOut += dropped;
+}
+
 DWORD WINAPI CallbackPumpThread(LPVOID)
 {
     while (InterlockedCompareExchange(&g_stopCallbackThread, 0, 0) == 0) {
         g_api.RunCallbacks();
+        WriteSteamNetLog();
         Sleep(10);
     }
     return 0;
@@ -1457,6 +1527,9 @@ bool SteamLobby_Initialize()
         SetStatus("Steam ready; ping estimates unavailable");
         return true;
     }
+    // Warnings and worse (4); see SteamNetDebugOutput.
+    g_networkingUtils->SetDebugOutputFunction(4, SteamNetDebugOutput);
+    HookLog("SteamLobby: Steam networking warnings go to this log (SteamNet)\n");
     g_networkingUtils->InitRelayNetworkAccess();
     StartCallbackPump();
     SetStatus("Steam ready");
@@ -1527,7 +1600,10 @@ void SteamLobby_Pump()
 {
     if (LocalLobby_Enabled()) { LocalLobby_Pump(); return; }
     if (!g_matchmaking || !g_utils) return;
-    if (g_callbacksOnUiThread) g_api.RunCallbacks();
+    if (g_callbacksOnUiThread) {
+        g_api.RunCallbacks();
+        WriteSteamNetLog();
+    }
     SteamTransport_Pump();
 
     if (g_pendingCall == PendingCall::Search) {
@@ -2505,13 +2581,31 @@ void CloseSpecConnection(SpecLink& link, const char* reason)
     link.connection = k_HSteamNetConnection_Invalid;
 }
 
+// The match's options with direct connections (ICE) off: a spectator link goes
+// through Steam's relays only (2026-12-10). With ICE on, Steam builds a WebRTC
+// session inside AcceptConnection / ConnectP2P while it holds its one
+// networking lock (GameNetworkingSockets: CheckInitICE,
+// CConnectionTransportP2PICE_WebRTC::Init), and the match connection's packets
+// wait behind that. Tong's log of 2026-12-10 has the game held 484 ms and
+// 437 ms for the opponent's input right after a spectator's connection was
+// accepted, the second with the bridge thread 406 ms inside a Steam call; that
+// the ICE setup was what held the lock is read from the source, not measured.
+// A spectator watches behind the game, so the relay's longer route costs it
+// nothing. Each end decides this for itself: an older build at the other end
+// still asks for ICE and the link comes up on the relay all the same.
+void SpectatorConnectionOptions(SteamNetworkingConfigValue_t (&options)[4])
+{
+    ConnectionOptions(options);
+    options[1].m_val.m_int32 = 0; // k_ESteamNetworkingConfig_P2P_Transport_ICE_Enable
+}
+
 // Symmetric connect, as for the match: both ends dial and Steam pairs the two
 // attempts into one connection.
 void EnsureSpecListenSocket()
 {
     if (g_specListen != k_HSteamListenSocket_Invalid || !g_sockets) return;
     SteamNetworkingConfigValue_t options[4];
-    ConnectionOptions(options);
+    SpectatorConnectionOptions(options);
     g_specListen = g_sockets->CreateListenSocketP2P(kSpecVirtualPort, 4, options);
     if (g_specListen == k_HSteamListenSocket_Invalid)
         HookLog("SteamLobby: could not create the spectator listen socket\n");
@@ -2520,7 +2614,7 @@ void EnsureSpecListenSocket()
 void DialSpecLink(SpecLink& link)
 {
     SteamNetworkingConfigValue_t options[4];
-    ConnectionOptions(options);
+    SpectatorConnectionOptions(options);
     EnsureSpecListenSocket();
     if (g_specListen == k_HSteamListenSocket_Invalid) {
         link.nextAttempt = GetTickCount64() + 1000;

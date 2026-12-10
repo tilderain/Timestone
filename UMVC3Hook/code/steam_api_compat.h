@@ -180,6 +180,16 @@ public:
     virtual void ConvertPingLocationToString(const SteamNetworkPingLocation_t&, char*, int) = 0;
     virtual bool ParsePingLocationString(const char*, SteamNetworkPingLocation_t&) = 0;
     virtual bool CheckPingDataUpToDate(float) = 0;
+    virtual int GetPingToDataCenter(uint32_t, uint32_t*) = 0;
+    virtual int GetDirectPingToPOP(uint32_t) = 0;
+    virtual int GetPOPCount() = 0;
+    virtual int GetPOPList(uint32_t*, int) = 0;
+    virtual int64_t GetLocalTimestamp() = 0;
+    // detailLevel: 4 is warnings and worse (ESteamNetworkingSocketsDebugOutputType).
+    // The function is called on whichever thread has something to say, Steam's
+    // own included, and possibly while Steam holds its networking lock.
+    virtual void SetDebugOutputFunction(int detailLevel,
+                                        void (*function)(int type, const char* message)) = 0;
 
     void InitRelayNetworkAccess() { CheckPingDataUpToDate(1.0e10f); }
 };
