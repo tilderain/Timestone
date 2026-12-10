@@ -44,6 +44,13 @@ extern void HookLog(const char* fmt, ...);
 // later, and a character's lines all share one group of size 1 with
 // priorities 30 to 70. With the stop held the old line was still counted and
 // the new one was refused, so the move came out with no voice.
+//
+// A stop by sound cookie is never held. The cookie is the game's only handle
+// on a looping sound (an ability's, a shot's, an install's), its holder gives
+// it up in the same call, and the restore leaves cookies as they are. A replay
+// of that frame therefore cannot make the stop again: held, it was dropped as
+// a stop of the abandoned future and the loop played on with nothing left to
+// end it (Viewtiful Joe's Slow ticking for the rest of the match).
 // ---------------------------------------------------------------------------
 
 namespace {
@@ -67,6 +74,7 @@ constexpr uintptr_t FN_GET_GSOUND           = 0x140259270;
 constexpr uintptr_t FN_SE_REQUEST_FIND      = 0x140688A50; // rSoundRequest::findEntryById
 constexpr uintptr_t FN_STREAM_REQUEST_FIND  = 0x1406898E0; // rSoundStreamRequest::findEntryById
 constexpr uintptr_t FN_SE_START_RESULT      = 0x1405BF230; // told how every SE start ended
+constexpr uintptr_t FN_STOP_SOUND_BY_COOKIE = 0x1402AA590; // cGSound::stopSoundByCookie
 constexpr uintptr_t PTR_SSOUND              = 0x140E18520;
 
 // sSound
@@ -180,6 +188,7 @@ struct Command {
     uint8_t link, kind;
     bool forward, isNew, cancelled;
     bool restore;             // issued by the restore, before the first replayed frame
+    bool byCookie;            // a stop by sound cookie: applied at once, never held
 };
 
 SRWLOCK g_lock = SRWLOCK_INIT;
@@ -206,6 +215,7 @@ struct Stats {
     uint32_t heldConfirmed;  // held stops applied when their frame was settled
     uint32_t heldForStart;   // held stops applied ahead of a start in their group
     uint32_t heldDropped;    // held stops the corrected timeline did not make
+    uint32_t cookieStops;    // stops by sound cookie, applied at once
     uint32_t sePlayed, seGroupFull, seInInterval, seNoVoice, seNoSource;
 };
 Stats g_stats{};
@@ -230,6 +240,7 @@ bool EventLine()
 
 std::atomic<int> g_simDepth{0};
 thread_local bool t_presentation = false;
+thread_local int t_cookieStop = 0; // inside cGSound::stopSoundByCookie
 
 // Which frame queued each narration entry, and whether gameplay did.
 struct NarrationTag { int32_t frame = NO_FRAME; bool sim = false; };
@@ -453,6 +464,7 @@ void __fastcall hkSetEntry(uint64_t sound, uint64_t request, uint32_t id, uint64
         Lock lock;
         command.frame = CommandFrame();
         command.restore = !g_resimLoopSeen;
+        command.byCookie = type == CMD_STOP && t_cookieStop > 0;
         g_resim.push_back(command);
         return;
     }
@@ -470,7 +482,9 @@ void __fastcall hkSetEntry(uint64_t sound, uint64_t request, uint32_t id, uint64
             }
         } else if (type == CMD_STOP) {
             Lock lock;
-            if (LiveStop((uint8_t)Kind, request, id, owner, sim, frame)) return;
+            const bool byCookie = t_cookieStop > 0;
+            if (byCookie) ++g_stats.cookieStops;
+            if (LiveStop((uint8_t)Kind, request, id, owner, sim && !byCookie, frame)) return;
         }
     }
     oSetEntry[Kind](sound, request, id, owner, args, link, type, sub, p9, p10, p11);
@@ -588,6 +602,16 @@ void __fastcall hkSeStartResult(uint64_t sound, uint64_t context, uint32_t reaso
     case START_NO_SOURCE_B: ++g_stats.seNoSource; break;
     }
     oSeStartResult(sound, context, reason);
+}
+
+using StopByCookieFn = void(__fastcall*)(uint64_t, uint64_t);
+StopByCookieFn oStopSoundByCookie = nullptr;
+
+void __fastcall hkStopSoundByCookie(uint64_t gsound, uint64_t cookie)
+{
+    ++t_cookieStop;
+    oStopSoundByCookie(gsound, cookie);
+    --t_cookieStop;
 }
 
 // The argument of a command that names the unit a voice follows, if any.
@@ -713,14 +737,19 @@ Entry* FindReplayedStart(const Command& command)
 // A replayed stop lands on the voices the corrected timeline has at that
 // point: earlier live voices it keeps, and its own new starts. It is never
 // forwarded as a wildcard, which would also hit voices started after it.
-void ReplayStop(size_t index)
+void ReplayStop(uint64_t sound, size_t index)
 {
     Command& stop = g_resim[index];
+    if (stop.byCookie) ++g_stats.cookieStops;
     for (Entry& entry : g_ledger) {
         if (entry.kind != stop.kind || !entry.alive ||
             (entry.frame >= g_resimStart && !entry.matched) ||
             !PatternMatches(stop.request, stop.id, stop.owner, entry.request, entry.id, entry.owner))
             continue;
+        if (stop.byCookie) {
+            KillEntry(sound, entry);
+            continue;
+        }
         if (entry.heldStop == NO_FRAME) {
             entry.heldStop = stop.frame;
             entry.heldByRestore = stop.restore;
@@ -857,7 +886,7 @@ void Rollback_EndSoundResim()
                 ++g_stats.late;
             }
         } else if (command.type == CMD_STOP) {
-            ReplayStop(i);
+            ReplayStop(sound, i);
         } else {
             command.forward = TargetsNewStart(i);
         }
@@ -937,11 +966,11 @@ void Rollback_LogSoundSummary(bool log)
     HookLog("Rollback sound: game summary: %u gameplay starts | replays: %u found their sound "
             "playing (%u under another SE serial), %u played late (%u more were stopped again in the same replay), %u sounds "
             "of a replaced future stopped | stops held on %u voices: %u applied once settled, %u ahead of a "
-            "start in their limit group, %u dropped | SE starts in the engine: %u played, refused "
+            "start in their limit group, %u dropped | %u stops by sound cookie, never held | SE starts in the engine: %u played, refused "
             "%u by a full limit group, %u inside a re-trigger interval, %u for no free voice, %u "
             "for no source\n",
             s.tracked, s.matched, s.renumbered, s.late - s.cancelled, s.cancelled, s.futureOnly, s.held,
-            s.heldConfirmed, s.heldForStart, s.heldDropped, s.sePlayed, s.seGroupFull,
+            s.heldConfirmed, s.heldForStart, s.heldDropped, s.cookieStops, s.sePlayed, s.seGroupFull,
             s.seInInterval, s.seNoVoice, s.seNoSource);
 }
 
@@ -1022,6 +1051,7 @@ void Rollback_InitSoundHooks()
         {FN_QUEUE_GROUP4_VOICE, (void*)&hkQueueVoice<0>, (void**)&oQueueVoice[0], "sGSound::queueGroup4Voice"},
         {FN_QUEUE_GROUP5_VOICE, (void*)&hkQueueVoice<1>, (void**)&oQueueVoice[1], "sGSound::queueGroup5Voice"},
         {FN_SE_START_RESULT, (void*)&hkSeStartResult, (void**)&oSeStartResult, "SE start result"},
+        {FN_STOP_SOUND_BY_COOKIE, (void*)&hkStopSoundByCookie, (void**)&oStopSoundByCookie, "cGSound::stopSoundByCookie"},
     };
     for (const Hook& hook : hooks) {
         MH_STATUS status = GameplayHooks_Create((LPVOID)_addr(hook.address), hook.detour, (LPVOID*)hook.original);

@@ -292,6 +292,63 @@ Now:
   for an entry whose voice exists: one still waiting in the ring is stopped
   and started again as before.
 
+### A stop by sound cookie is never held (2026-12-10)
+
+Reported: Viewtiful Joe's Slow ticking never ends. Read in Ghidra 8192 and in
+the restore code; the fix is built and not yet run in a match.
+
+A looping sound is started through `sGSound__createStructuredVoice
+0x1402A21F0`, which takes one of 64 `VoiceRequest` slots (flags and parameters
+`+0x30..+0xBF`, cue `+0x3C`, active `+0x18`) and returns a
+cookie: `slot address << 8 | counter`, the counter one byte at `0x140D5336C`
+(`sGSound__allocVoiceId 0x1402A1A00`). The start itself is issued in the same
+call (voice data vtable `0x140B11E00` `+0x58`, the dispatcher `0x1402A5E80`),
+so it is a gameplay start like any other and is in the ledger.
+
+The cookie is the only way the game ends the loop:
+`cGSound__stopSoundByCookie 0x1402AA590` -> `sGSound__stopVoiceByCookie
+0x1402A1930` finds the slot (`0x1402A15A0`), and the voice data's `+0x168`
+(`0x1402A42D0`) sends `sSound__keyOffSe` (ring type 3, sub 1) for the slot's
+request, cue and owner key. The slot itself is freed by
+`sGSound__processVoiceList 0x1402A3530` once sSound reports the voice gone.
+Callers: `cChrAbility__Prim__reset 0x140024BC0` (cookie at `Prim+0x78`; Slow
+is such an ability, ended by `cChrAbility__Prim__updateAndExpire 0x140024E90`
+when its count runs out), `cChr__updateActionSoundHandle 0x140058470`
+(install loops, e.g. Vergil `+0x6940`), `uShot__stopSoundCookieSlot
+0x1401CE040` and the destructors of Fire Carpet, Ankihou, Jamming Bomb, Light
+Wall, Healing Field, TK Bind, Barrier and Shocking Pink.
+
+The holder writes `0xFFFFFFFF` over its cookie in the same call, and the
+restore leaves cookies as they are (`Prim+0x08..+0x77` is rewound, `+0x78`
+is not; shots keep their sound cRefs and flag `0x10000000` live). So:
+
+1. Frame T, live: the ability expires, the key-off is issued and was held.
+   The cookie is gone.
+2. A rollback restarts at or before T. The ability is active again, without
+   a cookie.
+3. The replay reaches T, the ability expires again, there is no cookie and no
+   stop is issued.
+4. The held stop was dropped as "a stop of the abandoned future". Nothing can
+   stop the loop any more.
+
+Now `cGSound__stopSoundByCookie` is hooked only to mark the stops issued
+inside it. Live, such a stop is not held: it goes to sSound on its frame and
+its entries are marked stopped. In a replay it stops the matching entries when
+the replay ends instead of holding them. The game summary counts them.
+
+Cost: a cookie stop that only the abandoned future made still ends the sound.
+With the cookie already given up there is no later stop to wait for, so the
+alternative was the loop that never ends. `sGSound__stopCharacterVoicesByGroup
+0x1402AC150` also calls `sGSound__stopVoiceByCookie`, but with the cookie it
+reads from each slot it walks, and a slot stays while its voice sounds: a
+replay makes that stop again. It is not marked, so voice lines keep their
+cut-off protection.
+
+Not done: rewinding `Prim+0x78` instead. The cookie carries its slot and a
+counter, so an old one cannot name another sound within the rollback window,
+and the hold would then work for abilities as it does elsewhere. Shots keep
+their cookies in per-class fields, so this would not cover them.
+
 ## 3. Sim-Side Sound Queues
 
 1. Raw snapshot regions on `sGSound`: the 6 × `0x30` delayed records at

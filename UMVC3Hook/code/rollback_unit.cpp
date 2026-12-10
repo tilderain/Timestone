@@ -52,6 +52,7 @@ struct GeneratorLayout {
     uintptr_t vtable = 0;
     uint32_t size = 0;
     bool ordinary = false;
+    bool generator = false; // Any cParticleGenerator class, child-unit ones included.
 };
 GeneratorLayout g_generatorLayouts[64];
 size_t g_generatorLayoutCount = 0;
@@ -952,7 +953,7 @@ void RegisterGeneratorLayouts(void* effect)
         uint64_t parent = dti;
         for (unsigned depth = 0; parent && depth < 128; ++depth) {
             aggregate |= parent == _addr(0x140E1E168); // Child-unit generator, not an ordinary pool.
-            if (parent == _addr(0x140E1E120)) { layout.ordinary = !aggregate; break; }
+            if (parent == _addr(0x140E1E120)) { layout.generator = true; layout.ordinary = !aggregate; break; }
             parent = Read<uint64_t>((void*)parent, 0x20);
         }
         AcquireSRWLockExclusive(&g_lock);
@@ -1474,15 +1475,22 @@ void CaptureAttackSpaces(SnapshotManifest& manifest, uint32_t bit)
 // left in the slot.
 void (__fastcall* retireParticleChild)(void*) = nullptr;
 
-// Caller holds g_lock. Active particles of the effect's ordinary generators that
-// name a child unit, added to `particles` (a restore reuses one list for every
-// effect it withdraws, so nothing is allocated per effect).
+// Caller holds g_lock. Active particles of the effect's generators that name a
+// child unit, added to `particles` (a restore reuses one list for every effect
+// it withdraws, so nothing is allocated per effect). Every generator of the
+// list is visited, as the destructor does (uEffect__releaseGenerator follows
+// the links, whatever the count): an effect held here is any effect, not only
+// one a snapshot owns, and those have up to 32 generators. Stopping at 32 left
+// the child of generator 41 in its slot, freed by the time the effect was
+// collected (crash of 2026-12-10, 0x140972809). A child-unit generator is
+// included when the destructor would retire its children (flag 0x400).
 void AppendParticlesWithChildren(void* effect, std::vector<void*>& particles)
 {
     void* node = Read<void*>(effect, 0x218);
-    for (size_t nodes = 0; node && nodes < 32; ++nodes, node = Read<void*>(node, 0x18)) {
+    for (size_t nodes = 0; node && nodes < 65536; ++nodes, node = Read<void*>(node, 0x18)) {
         const auto* layout = GeneratorLayoutFor(node);
-        if (!layout || !layout->ordinary) continue;
+        if (!layout || !(layout->ordinary ||
+            (layout->generator && (Read<uint32_t>(node, 0x12C) & 0x400u)))) continue;
         void* particle = Read<void*>(node, 0xE0);
         for (size_t guard = 0; particle && guard < 65536; ++guard, particle = Read<void*>(particle, 8))
             if (Read<void*>(particle, 0x60)) particles.push_back(particle);

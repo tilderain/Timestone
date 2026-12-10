@@ -510,6 +510,23 @@ frame but could not be captured is still neither rewound nor removed.
 `test_restore_withdraws_every_effect_born_after_the_frame` covers it; not run
 in a match.
 
+That change crashed 0.6.96 (2026-12-10, read at `0x140972809`,
+`ParticleRecord__requestChildRetirement`, called from `CollectQuarantine`
+through `cParticleGenerator__closeParticleAll`). The walk that finds particles
+with children stopped after 32 generators. That was the limit of a graph a
+snapshot owns, and until then nearly every held effect was one of those; an
+effect withdrawn by the rule above has any number. The report shows a
+`cParticleGeneratorModel` with `mManagerNo` 41 (`uEffect__createParticleManager`
+`0x1405E2860` appends in that order), flag `0x400` set, and one active particle
+whose slot `+0x60` named a freed `uSynchroModel`: its memory held vertex data
+of another allocation. `uSynchroModel__moveAfter` (`0x14097AC00`) kills the
+model once its owner is no longer active, and a held effect is not. The walk
+now visits every generator of the list, as `uEffect__releaseGenerator`
+(`0x1405E6890`) does, and includes a child-unit generator
+(`cEffectUnitGenerator`) when its flag `0x400` says the destructor will retire
+its children. The same unit test covers a 42-generator effect; not run in a
+match.
+
 The membership change passes the 34-test suite, including ASan/UBSan production
 extraction tests for reordered lists, category relocation, missing foreign
 neighbours, future-only removal, empty targets, newer-frame resurrection, and

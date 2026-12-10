@@ -1246,6 +1246,20 @@ int main() {
     // After it, on the branch a rollback abandons: a hit mark with its light, a
     // plain effect, one of another class, and one a stage object owns.
     Graph mark, plain, other, stage;
+    // The hit mark has 42 generators. The last one's particle has a child too,
+    // and so has one of a child-unit generator whose destructor retires it
+    // (flag 0x400); one without the flag is left as it is.
+    static uint8_t nodes[41][0x250]{}, particles[3][0x70]{};
+    g_generatorLayouts[g_generatorLayoutCount++] = {0xA66, 0x240, false, true};
+    for (size_t i = 0; i < 41; ++i) {
+        Write(nodes[i], 0, uintptr_t(i == 38 || i == 39 ? 0xA66 : _addr(0x140BC4CB0)));
+        Write(i ? (void*)nodes[i - 1] : (void*)mark.node, 0x18, (void*)nodes[i]);
+    }
+    Write(nodes[39], 0x12C, uint32_t(0x400));
+    for (size_t i = 0; i < 3; ++i) {
+        Write(nodes[38 + i], 0xE0, (void*)particles[i]);
+        Write(particles[i], 0x60, (void*)light);
+    }
     Write(mark.pool(), 0x60, (void*)light);
     Write(other.owner, 0, uintptr_t(0xCAFE)); Write(other.pool(), 0x60, (void*)light);
     Write(stage.pool(), 0x60, (void*)light);
@@ -1265,7 +1279,9 @@ int main() {
         assert(!Read<void*>(gone->owner, 0x18) && !Read<void*>(gone->owner, 0x20));
     }
     assert(g_quarantined == 2 && !deletes);
-    assert(retiredChildren == std::vector<void*>{mark.pool()} && !Read<void*>(mark.pool(), 0x60));
+    assert((retiredChildren == std::vector<void*>{mark.pool(), particles[1], particles[2]}));
+    assert(!Read<void*>(mark.pool(), 0x60) && !Read<void*>(particles[1], 0x60) && !Read<void*>(particles[2], 0x60));
+    assert(Read<void*>(particles[0], 0x60) == light);
     // What was there at the frame stays, rewound or not; so does a class
     // collection could not destroy, and what the stage owns.
     for (Graph* live : {&kept, &flash, &other, &stage})
