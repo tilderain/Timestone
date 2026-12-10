@@ -5,6 +5,7 @@
 #include "lag_diagnostics.h"
 #include "frame_pacing.h"
 #include "environment_log.h"
+#include "sprite_write_patch.h"
 #include "../IniSafe.h"
 #include "../kiero/minhook/include/MinHook.h"
 #include <atomic>
@@ -1300,6 +1301,31 @@ bool Install(const Hook* hooks, size_t count)
     HookLog("D3D9Ex: hook installation failed status=%d\n", (int)status);
     return false;
 }
+
+// See sprite_write_patch.h. Only over the bytes it was written against: a
+// game build that differs there keeps its own code, reads and all.
+void PatchSpriteWrites()
+{
+    unsigned done = 0;
+    for (const SpriteWritePatch& patch : kSpriteWritePatches) {
+        void* target = (void*)_addr(patch.address);
+        if (memcmp(target, patch.original, patch.size) != 0) {
+            HookLog("D3D9Ex: sprite fill at %p is not the code expected; left as it is\n", target);
+            continue;
+        }
+        DWORD protection = 0;
+        if (!VirtualProtect(target, patch.size, PAGE_EXECUTE_READWRITE, &protection)) {
+            HookLog("D3D9Ex: sprite fill at %p could not be made writable (%lu)\n", target, GetLastError());
+            continue;
+        }
+        memcpy(target, patch.replacement, patch.size);
+        VirtualProtect(target, patch.size, protection, &protection);
+        FlushInstructionCache(GetCurrentProcess(), target, patch.size);
+        ++done;
+    }
+    HookLog("D3D9Ex: UI sprite fills no longer read the vertex buffer (%u of %u patched)\n", done,
+            static_cast<unsigned>(sizeof(kSpriteWritePatches) / sizeof(kSpriteWritePatches[0])));
+}
 } // namespace
 
 bool D3D9Ex_Initialize()
@@ -1334,7 +1360,9 @@ bool D3D9Ex_Initialize()
             plainPresent ? "one ordinary Present a frame" : "DONOTWAIT / FORCEIMMEDIATE presents",
             deferTextures ? "at first use" : "as they are created",
             stageBuffers ? "staged in memory" : "created on the GPU directly");
-    return Install(hooks, sizeof(hooks) / sizeof(hooks[0]));
+    if (!Install(hooks, sizeof(hooks) / sizeof(hooks[0]))) return false;
+    PatchSpriteWrites();
+    return true;
 }
 
 bool D3D9Ex_Enabled() { return enabled; }

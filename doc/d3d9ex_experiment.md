@@ -318,8 +318,20 @@ unchanged. `[Graphics] D3D9ExShadowBuffers=2` makes no copies and times the
 driver's own Lock and Unlock of the same buffers, for comparing the two on one
 machine.
 
-Run under DXVK only, where a lock returns ordinary memory: the copies going is
-confirmed there; what it saves on a Windows driver is not measured.
+Whether the game reads those buffers back was checked in Ghidra for every caller
+of the two functions (41 calls of `drawUP`, 6 of `drawIndexedUP`). Two read:
+`cPrim__drawSprite` (`0x14078B200`) and `cPrim__drawSprite4G` (`0x14078AFA0`),
+the UI's sprites, nine loads a sprite for a bitfield whose result does not
+depend on what the buffer held. Those instructions are replaced at start-up by
+plain stores of the same values (`sprite_write_patch.h`; `tools/
+test_sprite_patch.py` runs the original and the replacement on the same random
+memory and compares). The rest only write. Eleven of the calls were judged
+without all of their instructions being read, and about a dozen have no
+function body in Ghidra and were read as raw instructions.
+
+Run under DXVK only, where a lock returns ordinary memory: the copies going and
+the UI looking right are confirmed there; what either saves on a Windows
+driver is not measured.
 
 ## Presents timed against the refresh (2026-12-10)
 
