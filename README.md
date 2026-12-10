@@ -26,6 +26,26 @@ You need a MinGW-w64 toolchain (gcc, g++, windres, binutils) make and zip. Try W
 NixOS:    nix develop -c make release       (or: nix build .#timestone)
 Windows:  in an MSYS2 MINGW64 shell, first `pacman -S mingw-w64-x86_64-toolchain make zip`, then `make release`.
 
+# Reproducing a release build
+
+In the age of AI and getting MrBeasted, it's important to be able to trust the software you run. Timestone runs code on your computer, so you should be able to check that a release was built from the source in this repository and nothing else. You can: building a release's tag with [Nix](https://nixos.org/download/) gives exactly the same files, and each release lists their hashes in `SHA256SUMS.unsigned` to compare against.
+
+    git clone https://github.com/tilderain/Timestone && cd Timestone
+    git checkout v0.6.96
+    nix --extra-experimental-features 'nix-command flakes' build .#timestone
+    nix --extra-experimental-features 'nix-command flakes' build .#timestone-install-linux --out-link result-linux
+    sha256sum result/Timestone.asi result/TimestoneInstall.exe result-linux/TimestoneInstall.sh result/dinput8.dll
+
+The released `Timestone.asi` and `TimestoneInstall.exe` are signed, so remove the signature before hashing them, with [osslsigncode](https://github.com/mtrojnar/osslsigncode):
+
+    osslsigncode remove-signature -in Timestone.asi -out Timestone-unsigned.asi
+    osslsigncode remove-signature -in TimestoneInstall.exe -out TimestoneInstall-unsigned.exe
+
+or with Microsoft's SignTool, on a copy, with `Timestone.asi` renamed to `Timestone.dll`:
+
+    signtool remove /s Timestone.dll
+    signtool remove /s TimestoneInstall.exe
+
 # Command line options
 
 Use `-five-bars` with a training launch to start both teams with five hyper bars
