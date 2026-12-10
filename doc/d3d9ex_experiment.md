@@ -260,6 +260,38 @@ screen, never while it is minimized. Whether the overlap is what refused the
 Present is inferred, not measured; the second change covers the case where it
 is not. Neither has been run on the machines that reported it.
 
+## A memory copy for buffers filled after creation (2026-12-10)
+
+Measured on an AMD RX 6900 XT, VSync on, 165 Hz: character archives decoded in
+110-330 ms on this backend against 17-50 ms on plain Direct3D 9 (the stage
+archive about 900 ms against 74 ms); boot was the same. Raising the frame queue
+to three frames while loading made no difference and was dropped. Timing every
+Direct3D call the loader makes (texture creates and fills, buffer
+Lock/Unlock, shader creates) accounted for about a fifth of a decode.
+
+A stack sampler on every game thread during a decode showed nothing busy in
+Direct3D: the decode (`0x1405181F0`) reads the archive in 128 KB pieces into a
+ring and polls with `Sleep(1)` (`0x14051844E`) until its three decoder threads
+(`0x140517F40`) have finished every entry; the decoders in turn wait with
+`Sleep(1)` (`0x140519A79`) for data, and spent their working samples in the
+game's own code (`0x140997A20` and near it), not in a Direct3D call.
+
+The buffers a model is built into are created empty in the managed pool and
+filled by `rModel__convert` through the lock wrappers, which works on the
+vertices in place. Without a managed pool these were default-pool buffers, and
+their Lock returned GPU memory (uncached, write-combined; with resizable BAR the
+video memory itself), which is very slow to read back. The managed pool locked
+a memory copy instead, and so does this backend now: a managed vertex or index
+buffer that becomes a default-pool one gets a zeroed memory copy of its size in
+its private data (freed with the buffer); `Lock` returns the copy and records
+the range written (not for `D3DLOCK_READONLY`); the last `Unlock` locks the GPU
+buffer for that range and copies it up in one sequential write. Buffers without
+a copy (dynamic, render, the staged ones) are untouched. Measured with it on the
+same machine: the stage archive decoded in 78 ms (was about 900), and no
+character archive took 50 ms or more (was 110-330). `[Graphics] D3D9ExShadowBuffers=0` turns it
+off. The `D3D9Ex: buffers ...` line now counts buffers given a copy and the
+copies made at unlock.
+
 ## Verification
 
 - `python3 tools/test_d3d9ex.py`: runs production adapter functions with COM
