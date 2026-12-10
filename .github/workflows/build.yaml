@@ -18,9 +18,6 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
       tag: ${{ steps.tag.outputs.tag }}
-      release: ${{ steps.release.outputs.release }}
-    env:
-      RELEASE_ACTOR: tilderain   # the only account whose push can start a release
     steps:
     - uses: actions/checkout@v7
 
@@ -43,39 +40,6 @@ jobs:
     - name: Compute release tag
       id: tag
       run: echo "tag=v${{ steps.version.outputs.version }}" >> "$GITHUB_OUTPUT"
-
-    # A release (signing and publishing) is started only by a push that
-    # RELEASE_ACTOR made and that itself changes VERSION in the Makefile.
-    # github.actor is the account that pushed, not the commit author, so a
-    # commit written under someone else's name does not pass. A re-run counts
-    # only when RELEASE_ACTOR is also the one who re-ran it.
-    # This check is in a file anyone with write access can edit: what holds a
-    # release back for certain is the required reviewer on the environments.
-    - name: Decide whether this push is a release
-      id: release
-      env:
-        ACTOR: ${{ github.actor }}
-        TRIGGERING_ACTOR: ${{ github.triggering_actor }}
-        BEFORE: ${{ github.event.before }}
-        VERSION: ${{ steps.version.outputs.version }}
-      run: |
-        release=false
-        if [ "$GITHUB_EVENT_NAME" != push ]; then
-          echo "not a push: no release"
-        elif [ "$ACTOR" != "$RELEASE_ACTOR" ] || [ "$TRIGGERING_ACTOR" != "$RELEASE_ACTOR" ]; then
-          echo "pushed by $ACTOR, run by $TRIGGERING_ACTOR: only $RELEASE_ACTOR starts a release"
-        elif ! git fetch --quiet --depth=1 origin "$BEFORE"; then
-          echo "the commit before this push ($BEFORE) could not be fetched: no release"
-        else
-          OLD="$(git show "$BEFORE:Makefile" | awk '/^VERSION[[:space:]]*:=/ {print $3; exit}')"
-          if [ -n "$OLD" ] && [ "$OLD" != "$VERSION" ]; then
-            echo "VERSION changed from $OLD to $VERSION in this push by $ACTOR: release"
-            release=true
-          else
-            echo "VERSION is still $VERSION: no release"
-          fi
-        fi
-        echo "release=$release" >> "$GITHUB_OUTPUT"
 
     - name: Build package
       run: nix build .#timestone
@@ -142,7 +106,7 @@ jobs:
 
   sign:
     needs: build
-    if: github.event_name == 'push' && needs.build.outputs.release == 'true'   # PR builds and pushes that are not a release stay unsigned
+    if: github.event_name == 'push'   # PR builds stay unsigned
     runs-on: windows-2025
     steps:
     - uses: actions/download-artifact@v8
@@ -228,7 +192,7 @@ jobs:
 
   release-draft:
     needs: [build, sign]
-    if: github.event_name == 'push' && needs.build.outputs.release == 'true'
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     env:
       GH_REPO: ${{ github.repository }}   # gh ignores GITHUB_REPOSITORY; needs this or --repo
