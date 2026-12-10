@@ -25,6 +25,7 @@
 #include "savedata.h"
 #include "spectate.h"
 #include "replay.h"
+#include "rollback.h"
 #include "gameui.h"
 #include "escmenu_imgui.h"
 #include "steam_lobby.h"
@@ -778,6 +779,7 @@ bool SettingGet(lobby::Setting setting)
     case lobby::Setting::ScoreDisplay: return LobbyFlow_GetScoreDisplay();
     case lobby::Setting::DiscordPresence: return DiscordPresence_IsEnabled();
     case lobby::Setting::TextFilter: return TextFilter_GetMode() == TextFilterMode::Auto;
+    case lobby::Setting::PainVoiceFix: return PainVoice_IsEnabled();
     default: return false;
     }
 }
@@ -787,15 +789,12 @@ bool SettingSet(lobby::Setting setting, bool on)
     switch (setting) {
     case lobby::Setting::Fullscreen: return D3D9Reset_SetFullscreen(on);
     case lobby::Setting::Vsync: return D3D9Reset_SetVsync(on);
-    case lobby::Setting::RelayOnly: {
-        char path[MAX_PATH] = {};
-        SettingsPath(path, sizeof(path));
-        return IniSafe_WriteString("Network", "SteamRelayOnly", on ? "1" : "0", path);
-    }
+    case lobby::Setting::RelayOnly: return SteamLobby_SetRelayOnly(on);
     case lobby::Setting::ScoreDisplay: return LobbyFlow_SetScoreDisplay(on);
     case lobby::Setting::TextFilter:
         return TextFilter_SetMode(on ? TextFilterMode::Auto : TextFilterMode::Off);
     case lobby::Setting::DiscordPresence: return DiscordPresence_SetEnabled(on);
+    case lobby::Setting::PainVoiceFix: return PainVoice_SetEnabled(on);
     default: return false;
     }
 }

@@ -8,6 +8,7 @@
 #include "umvc3.h"
 #include <Windows.h>
 #include <shellapi.h>
+#include "../IniSafe.h"
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
@@ -1177,11 +1178,29 @@ void PumpConnection()
 
 } // namespace
 
+// [Network] SteamRelayOnly, read from Timestone.ini once: the settings screen
+// asks every frame it draws the row.
+static std::atomic<int> g_relayOnly{-1}; // -1 until Timestone.ini has been read
+
 bool SteamLobby_IsRelayOnly()
+{
+    const int cached = g_relayOnly.load(std::memory_order_acquire);
+    if (cached >= 0) return cached != 0;
+    char path[MAX_PATH] = {};
+    LaunchMenuUtils::GetSettingsPath(path, sizeof(path));
+    const int value = GetPrivateProfileIntA("Network", "SteamRelayOnly", 0, path) != 0 ? 1 : 0;
+    int expected = -1;
+    g_relayOnly.compare_exchange_strong(expected, value);
+    return g_relayOnly.load(std::memory_order_acquire) != 0;
+}
+
+bool SteamLobby_SetRelayOnly(bool relayOnly)
 {
     char path[MAX_PATH] = {};
     LaunchMenuUtils::GetSettingsPath(path, sizeof(path));
-    return GetPrivateProfileIntA("Network", "SteamRelayOnly", 0, path) != 0;
+    if (!IniSafe_WriteString("Network", "SteamRelayOnly", relayOnly ? "1" : "0", path)) return false;
+    g_relayOnly.store(relayOnly ? 1 : 0, std::memory_order_release);
+    return true;
 }
 
 bool SteamLobby_Initialize()

@@ -563,7 +563,8 @@ const int kFakeModes[][2] = {{640, 480}, {800, 600}, {1024, 768}, {1280, 720}, {
                              {1360, 768}, {1600, 900}, {1680, 1050}, {1920, 1080}, {1920, 1200},
                              {2560, 1440}, {3840, 2160}};
 int g_fakeMode = 8;
-bool g_fakeSwitches[static_cast<int>(Setting::Count)] = {false, false, false, true, false, true};
+bool g_fakeSwitches[static_cast<int>(Setting::Count)] = {false, false, false, true, false, true,
+                                                          true};
 int g_fakeLevels[static_cast<int>(Level::Count)] = {1, 2};
 // A few saved replays: an ordinary one each way round, a desync, a crash, one
 // from another build.
@@ -1014,7 +1015,7 @@ int main(int argc, char** argv)
         FakeService service;
         LobbyUi ui(service, kRoster, DefaultPrefs(), kFakeSettings);
         Settle(ui);
-        for (int i = 0; i < 4; ++i) ui.Update(Press(&Input::down));
+        for (int i = 0; i < 3; ++i) ui.Update(Press(&Input::down));
         Settle(ui, 2);
         ok &= Capture(ui, directory, "top_settings");
         ui.Update(Press(&Input::confirm));
@@ -1047,6 +1048,9 @@ int main(int argc, char** argv)
         ui.Update(Press(&Input::right));
         Settle(ui, 2);
         ok &= Capture(ui, directory, "settings_spectator_none");
+        for (int i = 0; i < 4; ++i) ui.Update(Press(&Input::down)); // the last row, scrolled to
+        Settle(ui, 12);
+        ok &= Capture(ui, directory, "settings_scrolled");
     }
     {   // Team setup.
         FakeService service;

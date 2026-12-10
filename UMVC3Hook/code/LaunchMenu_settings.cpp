@@ -201,8 +201,7 @@ bool SaveSettings(HWND window)
     if (IsWindowEnabled(GetDlgItem(window, ID_STEAM_ROUTING))) {
         const bool relayOnly = SendMessageA(GetDlgItem(window, ID_STEAM_ROUTING),
                                             CB_GETCURSEL, 0, 0) != 0;
-        if (!IniSafe_WriteString("Network", "SteamRelayOnly",
-                                 relayOnly ? "1" : "0", path)) {
+        if (!SteamLobby_SetRelayOnly(relayOnly)) {
             MessageBoxA(window, "Could not save the Steam routing setting.",
                         "Settings", MB_OK | MB_ICONERROR);
             return false;

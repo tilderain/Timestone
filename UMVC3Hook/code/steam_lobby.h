@@ -12,6 +12,7 @@ enum class SteamLobbyType : int {
 
 bool SteamLobby_Initialize();
 bool SteamLobby_IsRelayOnly();
+bool SteamLobby_SetRelayOnly(bool relayOnly); // false when Timestone.ini could not be written
 void SteamLobby_Pump();
 void SteamLobby_Search();
 void SteamLobby_SetName(const char* name);

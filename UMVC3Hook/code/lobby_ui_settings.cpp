@@ -12,15 +12,21 @@ namespace {
 enum SettingsRow {
     SETTINGS_RESOLUTION, SETTINGS_FULLSCREEN, SETTINGS_VSYNC, SETTINGS_ROUTING, SETTINGS_NET_STATS,
     SETTINGS_SPECTATOR, SETTINGS_SCORE, SETTINGS_TEXT_FILTER, SETTINGS_DISCORD,
+    SETTINGS_PAIN_VOICE,
     SETTINGS_ROWS
 };
 constexpr Setting kSettingsRowSource[SETTINGS_ROWS] = {
     Setting::Count, Setting::Fullscreen, Setting::Vsync, Setting::RelayOnly, Setting::Count,
-    Setting::Count, Setting::ScoreDisplay, Setting::TextFilter, Setting::DiscordPresence};
+    Setting::Count, Setting::ScoreDisplay, Setting::TextFilter, Setting::DiscordPresence,
+    Setting::PainVoiceFix};
 // The rows that are a Level, and what each calls its values (0, 1, 2).
 constexpr Level kSettingsRowLevel[SETTINGS_ROWS] = {
     Level::Count, Level::Count, Level::Count, Level::Count, Level::NetStats,
-    Level::SpectatorOverlay, Level::Count, Level::Count, Level::Count};
+    Level::SpectatorOverlay, Level::Count, Level::Count, Level::Count, Level::Count};
+// Rows on screen at once: the rest are scrolled to, and a bar on the panel's
+// right edge shows where the window is in the list.
+constexpr int kSettingsVisible = SETTINGS_ROWS < 8 ? SETTINGS_ROWS : 8;
+constexpr float kSettingsRowH = 46.0f;
 constexpr const char* kLevelNames[static_cast<int>(Level::Count)][3] = {
     {"OFF", "COMPACT", "FULL"}, {"NONE", "COMPACT", "FULL"}};
 constexpr int kResolutionRows = 9; // modes visible at once in the resolution list
@@ -154,11 +160,21 @@ void LobbyUi::UpdateResolutionList(const Input& input)
 // and confirm all flip it, and it takes effect at once.
 void LobbyUi::UpdateSettings(const Input& input)
 {
+    // The scroll bar's thumb glides to where the window went.
+    settingsScrollShown_ += (settingsScroll_ - settingsScrollShown_) * 0.35f;
     if (resolutionOpen_) {
         UpdateResolutionList(input);
         return;
     }
     MoveCursor(settingsCursor_, SETTINGS_ROWS, input);
+    // The window follows the cursor, keeping the row after it (or before it)
+    // in view so the list is seen to go on.
+    if (settingsCursor_ - 1 < settingsScroll_) settingsScroll_ = settingsCursor_ - 1;
+    if (settingsCursor_ + 2 > settingsScroll_ + kSettingsVisible)
+        settingsScroll_ = settingsCursor_ + 2 - kSettingsVisible;
+    if (settingsScroll_ > SETTINGS_ROWS - kSettingsVisible)
+        settingsScroll_ = SETTINGS_ROWS - kSettingsVisible;
+    if (settingsScroll_ < 0) settingsScroll_ = 0;
     if (input.cancel) {
         Play(SFX_CANCEL);
         GoTo(Screen::Top);
@@ -230,19 +246,35 @@ const char* LobbyUi::DrawSettings(Canvas& canvas) const
     const float panelX = 170.0f, panelY = 180.0f, panelW = 940.0f;
     // 24 px of panel above the first row and below the last.
     constexpr float kPanelPad = 24.0f;
-    const float panelH = 2.0f * kPanelPad + SETTINGS_ROWS * 46.0f;
+    const float panelH = 2.0f * kPanelPad + kSettingsVisible * kSettingsRowH;
     p.Box(TEX_PANEL_DARK, panelX, panelY, panelW, panelH);
+
+    // The scroll bar, in the margin right of the rows: a faint track the
+    // height of the rows and a thumb covering the part of the list on screen,
+    // its corners cut by a pixel.
+    if (kSettingsVisible < SETTINGS_ROWS) {
+        constexpr float kBarW = 6.0f;
+        const float barX = panelX + panelW - 13.0f - kBarW * 0.5f;
+        const float trackY = panelY + kPanelPad + 4.0f;
+        const float trackH = kSettingsVisible * kSettingsRowH - 8.0f;
+        const float thumbH = trackH * kSettingsVisible / SETTINGS_ROWS;
+        const float thumbY = trackY + trackH * settingsScrollShown_ / SETTINGS_ROWS;
+        p.Fill(barX + 2.0f, trackY, kBarW - 4.0f, trackH, Color{1.0f, 1.0f, 1.0f, 0.16f});
+        p.Fill(barX, thumbY + 1.0f, kBarW, thumbH - 2.0f, kDim);
+        p.Fill(barX + 1.0f, thumbY, kBarW - 2.0f, thumbH, kDim);
+    }
 
     const char* const labels[SETTINGS_ROWS] = {"RESOLUTION", "FULLSCREEN", "VSYNC",
                                                "STEAM ROUTING", "NETWORK STATS",
                                                "SPECTATOR OVERLAY", "SCORE DISPLAY",
-                                               "CHAT FILTER", "DISCORD RICH PRESENCE"};
+                                               "CHAT FILTER", "DISCORD RICH PRESENCE",
+                                               "PAIN VOICE FIX"};
     char resolution[32] = "-";
     int width = 0, height = 0;
     if (settings_.resolution && settings_.resolution(-1, &width, &height))
         snprintf(resolution, sizeof(resolution), "%dx%d", width, height);
-    for (int row = 0; row < SETTINGS_ROWS; ++row) {
-        const float y = panelY + kPanelPad + 23.0f + row * 46.0f;
+    for (int row = settingsScroll_; row < settingsScroll_ + kSettingsVisible; ++row) {
+        const float y = panelY + kPanelPad + 23.0f + (row - settingsScroll_) * kSettingsRowH;
         const bool selected = row == settingsCursor_;
         const bool available = SettingAvailable(kSettingsRowSource[row]);
         if (selected)
@@ -286,6 +318,7 @@ const char* LobbyUi::DrawSettings(Canvas& canvas) const
         "The set score shown at the top while you play. F4 changes it in a match too.",
         "Go to Steam settings->Friends & Chat->Chat Filtering to change.",
         "Displays joinable lobby, and match stats on Discord profile.",
+        "Restores the character pain sound from the Xbox 360 version.",
     };
     if (!SettingAvailable(kSettingsRowSource[settingsCursor_]))
         return "Disabled on Wine: the Discord app cannot be reached from Wine or Proton.";

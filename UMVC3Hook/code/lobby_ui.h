@@ -55,6 +55,7 @@ enum class Setting : uint8_t {
     ScoreDisplay, // the set score ("FT3  0 - 0") over a match being played
     DiscordPresence, // activity on the player's Discord status (Windows only)
     TextFilter, // Steam's text filter over what other players wrote: auto or off
+    PainVoiceFix, // the voices of characters being hit, which the PC version never plays
     Count
 };
 // Settings with three values: 0 off (none), 1 compact, 2 full.
@@ -312,6 +313,8 @@ private:
     int seatSide_ = 0;
     int teamCursor_ = 0;
     int settingsCursor_ = 0;
+    int settingsScroll_ = 0;          // first settings row on screen
+    float settingsScrollShown_ = 0.0f; // where the scroll bar's thumb is, easing to it
     bool resolutionOpen_ = false; // the display's modes, on the settings screen's RESOLUTION row
     int resolutionCursor_ = 0;
     bool charPickerOpen_ = false; // character dropdown on a team member row

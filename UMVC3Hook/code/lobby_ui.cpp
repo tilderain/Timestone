@@ -703,7 +703,8 @@ void LobbyUi::UpdateTop(const Input& input)
         GoTo(Screen::Replays);
         break;
     case TOP_SETTINGS:
-        settingsCursor_ = 0;
+        settingsCursor_ = settingsScroll_ = 0;
+        settingsScrollShown_ = 0.0f;
         GoTo(Screen::Settings);
         break;
     default:

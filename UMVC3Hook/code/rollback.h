@@ -100,6 +100,8 @@ void Rollback_InitNativeNullGuards();
 void OptSoundStream_Init();
 // Resolve queued damage voice groups to their pain clips (pain_voice.cpp).
 void PainVoice_Init();
+bool PainVoice_IsEnabled();
+bool PainVoice_SetEnabled(bool enabled); // false when Timestone.ini could not be written
 
 // Capture the configured regions and subsystem state for this frame.
 void Rollback_SaveSnapshot(int32_t frame);
