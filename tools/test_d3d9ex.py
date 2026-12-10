@@ -46,8 +46,9 @@ bool iconic = false;
 bool IsIconic(HWND) { return iconic; }
 void EnvironmentLog_Memory(const char*) {}
 thread_local bool inWindowRedraw = false;
-constexpr int IID_IUnknown = 1, stagingKey = 2, bufferCopyKey = 3;
-bool stageBuffers = true;
+constexpr int IID_IUnknown = 1, stagingKey = 2, bufferCopyKey = 3, shadowKey = 4;
+bool stageBuffers = true, shadowBuffers = true;
+#define STDMETHODCALLTYPE
 constexpr int D3DRTYPE_TEXTURE = 3, D3DRTYPE_CUBETEXTURE = 4, D3DRTYPE_VOLUMETEXTURE = 5;
 constexpr int D3DPOOL_DEFAULT = 0, D3DPOOL_SYSTEMMEM = 2, D3DSPD_IUNKNOWN = 1;
 constexpr int TRUE = 1, D3DSWAPEFFECT_FLIPEX = 5, D3DMULTISAMPLE_NONE = 0;
@@ -204,6 +205,7 @@ int aliveBuffers = 0;
 struct FakeBuffer : IUnknown {
     unsigned refs = 1, pool, usage, size, format, locks = 0;
     IUnknown* copy = nullptr;
+    IUnknown* shadow = nullptr;
     std::vector<char> data;
     FakeBuffer(unsigned p, unsigned u, unsigned s, unsigned f)
         : pool(p), usage(u), size(s), format(f), data(s) { ++aliveBuffers; }
@@ -212,20 +214,27 @@ struct FakeBuffer : IUnknown {
     ULONG AddRef() override { return ++refs; }
     ULONG Release() override {
         const unsigned left = --refs;
-        if (!left) { assert(!locks); if (copy) copy->Release(); --aliveBuffers; delete this; }
+        if (!left) {
+            assert(!locks);
+            if (copy) copy->Release();
+            if (shadow) shadow->Release();
+            --aliveBuffers; delete this;
+        }
         return left;
     }
     HRESULT Lock(unsigned offset, unsigned length, void** out, unsigned flags) {
-        assert(!offset && !length);
+        assert(offset + length <= size);
         // Only a copy in memory that is not write-only is ever read back.
         if (flags == D3DLOCK_READONLY) assert(pool == D3DPOOL_SYSTEMMEM && !(usage & D3DUSAGE_WRITEONLY));
         else assert(!flags);
-        ++locks; *out = data.data(); return S_OK;
+        ++locks; *out = data.data() + offset; return S_OK;
     }
     HRESULT Unlock() { assert(locks); --locks; return S_OK; }
     HRESULT SetPrivateData(int key, void* pointer, unsigned size_, unsigned flags) {
-        assert(key == bufferCopyKey && size_ == sizeof(IUnknown*) && flags == D3DSPD_IUNKNOWN && !copy);
-        copy = static_cast<IUnknown*>(pointer); copy->AddRef(); return S_OK;
+        assert(size_ == sizeof(IUnknown*) && flags == D3DSPD_IUNKNOWN);
+        IUnknown*& slot = key == shadowKey ? shadow : copy;
+        assert((key == bufferCopyKey || key == shadowKey) && !slot);
+        slot = static_cast<IUnknown*>(pointer); slot->AddRef(); return S_OK;
     }
 };
 using IDirect3DVertexBuffer9 = FakeBuffer;
@@ -314,6 +323,10 @@ void* NativeBufferDestroy(void* object, uint64_t) {
     ++destroyed;
     return object;
 }
+HRESULT MockLock(void* buffer, UINT offset, UINT size, void** out, DWORD flags) {
+    return static_cast<FakeBuffer*>(buffer)->Lock(offset, size, out, flags);
+}
+HRESULT MockUnlock(void* buffer) { return static_cast<FakeBuffer*>(buffer)->Unlock(); }
 void BufferCases() {
     const char bytes[8] = {1, 2, 3, 4, 5, 6, 7, 8};
     for (bool index : {false, true}) {
@@ -370,6 +383,52 @@ void BufferCases() {
         destroy(object.data(), 1);
         stageBuffers = true;
         assert(aliveBuffers == 0);
+
+        // Created empty (filled later through Lock): a default-pool buffer
+        // with a memory copy. A lock hands out the copy; the last unlock
+        // copies the range written into the GPU buffer.
+        create(object.data(), 16, nullptr);
+        {
+            auto* buffer = Field<FakeBuffer*>(object.data(), 0x30);
+            assert(buffer->pool == D3DPOOL_DEFAULT && buffer->shadow && shadowCount == 1);
+            using Locks = ShadowLock<0>;
+            Locks::originalLock = MockLock;
+            Locks::originalUnlock = MockUnlock;
+            void* first = nullptr;
+            void* second = nullptr;
+            assert(Locks::Lock(buffer, 4, 4, &first, 0) == D3D_OK);
+            assert(first != buffer->data.data() + 4 && !buffer->locks);
+            memcpy(first, bytes, 4);
+            assert(Locks::Lock(buffer, 0, 0, &second, D3DLOCK_READONLY) == D3D_OK);
+            assert(static_cast<char*>(second) + 4 == first && !memcmp(second, "\0\0\0\0", 4));
+            assert(Locks::Unlock(buffer) == D3D_OK && buffer->data[4] == 0);
+            assert(Locks::Unlock(buffer) == D3D_OK && !buffer->locks);
+            assert(!memcmp(buffer->data.data() + 4, bytes, 4) && buffer->data[0] == 0 && buffer->data[8] == 0);
+            assert(Locks::Unlock(buffer) == D3DERR_INVALIDCALL);
+            // Read only: nothing is copied up.
+            buffer->data[4] = 9;
+            assert(Locks::Lock(buffer, 0, 0, &first, D3DLOCK_READONLY) == D3D_OK);
+            assert(static_cast<char*>(first)[4] == 1 && Locks::Unlock(buffer) == D3D_OK);
+            assert(buffer->data[4] == 9);
+            // Whole buffer, then past the end.
+            assert(Locks::Lock(buffer, 0, 0, &first, 0) == D3D_OK);
+            memset(first, 7, 16);
+            assert(Locks::Unlock(buffer) == D3D_OK && buffer->data[0] == 7 && buffer->data[15] == 7);
+            assert(Locks::Lock(buffer, 17, 0, &first, 0) == D3DERR_INVALIDCALL);
+            // A buffer without a copy goes straight through.
+            FakeBuffer* plain = nullptr;
+            originalVertexCreate(&device, 8, 0, 0, D3DPOOL_DEFAULT, &plain, nullptr);
+            assert(Locks::Lock(plain, 0, 0, &first, 0) == D3D_OK && first == plain->data.data());
+            assert(plain->locks == 1 && Locks::Unlock(plain) == D3D_OK && !plain->locks);
+            plain->Release();
+        }
+        destroy(object.data(), 1);
+        assert(shadowCount == 0 && shadowMap.empty() && aliveBuffers == 0);
+        shadowBuffers = false;
+        create(object.data(), 16, nullptr);
+        assert(!Field<FakeBuffer*>(object.data(), 0x30)->shadow && shadowCount == 0);
+        destroy(object.data(), 1);
+        shadowBuffers = true;
 
         // The frame's budget: 1 ms in a battle, each send taking 2.
         std::array<std::array<uint64_t, 8>, 3> objects = {};
@@ -705,6 +764,8 @@ class D3D9ExTests(unittest.TestCase):
             unit += function(source, name)
         # FlushPending, the warm-up budgets and WarmTextures.
         unit += source[source.index("enum class Flush"):source.index("// What the texture path cost")]
+        # The memory copies of buffers filled after creation.
+        unit += source[source.index("struct Shadow;"):source.index("// Where a managed buffer goes")]
         for name in ("CreateTexture", "MapTexture", "UnmapTexture", "D3D9Ex_Prepare",
                      "D3D9Ex_IsDevice", "D3D9Ex_Reset", "D3D9Ex_Check"):
             unit += function(source, name)
