@@ -296,6 +296,61 @@ character archive took 50 ms or more (was 110-330). `[Graphics] D3D9ExShadowBuff
 off. The `D3D9Ex: buffers ...` line now counts buffers given a copy and the
 copies made at unlock.
 
+## Presents timed against the refresh (2026-12-10)
+
+Tester reports: with VSync off the frame counter stays at 60 and the picture
+still stutters now and then; with VSync on at 144 Hz inputs feel worse.
+
+With VSync off the game presents on its own 60.00 fps clock and the display
+shows, at each refresh, the last frame presented before its pick-up point (the
+latch). The two clocks drift. While presents land near the latch, which
+wanders a little from refresh to refresh, some frames make the refresh and
+some do not: one frame twice, the next never, for as long as the drift takes
+to carry the presents past. On a 59.94 Hz display that is about a second in
+every 17; on one close to 60.00 it can last half a minute.
+
+`display_sync_logic.h` finds the latch and keeps presents away from it:
+
+- The device is created with `D3DCREATE_ENABLE_PRESENTSTATS` (it was not
+  before, and without it `GetPresentStats` is undefined, so the display
+  figures in the performance window meant nothing on Windows). Creation is
+  tried again without the flag if it is refused.
+- After every present `frame_pacing.cpp` reads the statistics and the id the
+  present was given (`GetLastPresentCount`). For the last frame displayed
+  they say which refresh it appeared on; with the present's time that is its
+  lead, how long before its refresh it was presented.
+- The least lead seen is an upper bound on the latch, the greatest less one
+  refresh period a lower one. A present that would fall between them (plus
+  0.4 ms either side once both outcomes were seen there) is held until the
+  end of that stretch, where it is certain to wait for the next refresh.
+  At about 60 Hz a frame that misses is replaced by the next and never shows
+  up in the statistics; it counts as a miss only when the frame before it was
+  seen still up on every refresh in between.
+- The hold is at most 3 ms and the stretch's width, never runs past 12 ms
+  after the frame began, and is not used with VSync on, without statistics
+  (DXVK does not implement them), or while the refresh times reported are
+  more than 0.3 ms off from one to the next.
+
+What it cannot do: the drift still costs one frame shown twice or skipped
+each time the clocks slip a whole refresh (every 17 s at 59.94 Hz), and at
+144 Hz a 60 fps frame is up for two refreshes and three by turns whatever is
+done. Only a variable refresh display, or running the game at the display's
+rate, removes those.
+
+`tools/test_display_sync.py` runs the logic against a simulated display at
+59.94 to 240 Hz. Frames off the display's pattern in 20 minutes, without and
+with: 924 and 74 at 59.94 Hz (72 is the least there can be), 806 and 6 at
+60.002 Hz, 2440 and 841 at 143.86 Hz (840 the least).
+
+Log lines: `FramePacing: display: ...` when statistics are found and when the
+latch is; `FramePacing: game summary: ...` after each netplay game, with how
+many frames were off the pattern, never shown, how many refreshes frames
+stayed up for, where the latch is and how many presents were held. Whether the
+statistics mean on Windows what the documentation says is what the first
+tester logs have to show: `statistics made no sense` and `refresh times off
+by` in that line are the two figures for it. Built; the logic is tested in
+simulation only, and nothing of it has run on Windows.
+
 ## Verification
 
 - `python3 tools/test_d3d9ex.py`: runs production adapter functions with COM

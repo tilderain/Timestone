@@ -1347,8 +1347,25 @@ HRESULT D3D9Ex_Create(UINT adapter, D3DDEVTYPE type, HWND window, DWORD behavior
         core->Release();
         return E_FAIL;
     }
+    // Present statistics (which refresh each frame appeared on) are only
+    // gathered for a device created with this flag; without it what
+    // GetPresentStats answers is undefined. Frame pacing times presents
+    // against the refresh with them (frame_pacing.cpp). A runtime that will
+    // not have the flag gets the device without it.
+    constexpr DWORD kEnablePresentStats = 0x00004000; // D3DCREATE_ENABLE_PRESENTSTATS
     IDirect3DDevice9Ex* device = nullptr;
-    result = core->CreateDeviceEx(adapter, type, window, behavior, parameters, nullptr, &device);
+    const D3DPRESENT_PARAMETERS asked = *parameters;
+    result = core->CreateDeviceEx(adapter, type, window, behavior | kEnablePresentStats,
+                                  parameters, nullptr, &device);
+    if (FAILED(result)) {
+        HookLog("D3D9Ex: no device with present statistics (HRESULT=0x%08X); creating one "
+                "without\n", (unsigned)result);
+        *parameters = asked;
+        device = nullptr;
+        result = core->CreateDeviceEx(adapter, type, window, behavior, parameters, nullptr, &device);
+    } else {
+        HookLog("D3D9Ex: present statistics enabled\n");
+    }
     core->Release();
     if (FAILED(result)) return result;
     // The layer may only be loaded once a device exists.

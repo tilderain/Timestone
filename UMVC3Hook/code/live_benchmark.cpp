@@ -764,12 +764,17 @@ void LiveBenchmark_Draw()
             if (pacing.holdMs > 0.0f)
                 ImGui::TextDisabled("even pacing: shown %.1f ms after frame start", pacing.holdMs);
             if (pacing.displayValid) {
-                if (pacing.repeated || pacing.dropped)
-                    ImGui::Text("Display %.2f Hz  %u repeated, %u dropped / 10s",
-                                pacing.refreshHz, pacing.repeated, pacing.dropped);
+                if (pacing.uneven || pacing.dropped)
+                    ImGui::Text("Display %.2f Hz  %u uneven, %u dropped / 10s",
+                                pacing.refreshHz, pacing.uneven, pacing.dropped);
                 else
-                    ImGui::TextDisabled("Display %.2f Hz  no repeated or dropped frames / 10s",
+                    ImGui::TextDisabled("Display %.2f Hz  no uneven or dropped frames / 10s",
                                         pacing.refreshHz);
+                if (pacing.latchHeldMs > 0.0f)
+                    ImGui::TextDisabled("held %.1f ms to stay clear of the refresh",
+                                        pacing.latchHeldMs);
+                else if (!pacing.latchKnown)
+                    ImGui::TextDisabled("finding the refresh's pick-up point");
             } else {
                 ImGui::TextDisabled("Display  N/A (%s)", D3D9Ex_BackendName());
             }

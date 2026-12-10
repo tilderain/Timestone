@@ -16,6 +16,7 @@
 #include "rollback_profile.h"
 #include "autotest.h"
 #include "framestepper.h"
+#include "frame_pacing.h"
 #include "frame_schedule.h"
 #include "gameplay_hooks.h"
 #include "spectate.h"
@@ -699,6 +700,7 @@ static void LogGameNetSummary()
     const bool realGame = s.frames >= 60 && g_qpcFrequency && !Netplay_IsSpectator();
     Rollback_LogSoundSummary(realGame);
     if (!realGame) return;
+    FramePacing_LogGameSummary();
     const double toMs = 1000.0 / static_cast<double>(g_qpcFrequency);
     char delay[24];
     if (s.lowestDelay == s.highestDelay) snprintf(delay, sizeof(delay), "%d", s.highestDelay);

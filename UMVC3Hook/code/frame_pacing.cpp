@@ -2,6 +2,7 @@
 
 #include "controller.h"
 #include "d3d9ex.h"
+#include "display_sync_logic.h"
 #include "load_diag.h"
 #include "mk10utils.h"
 
@@ -98,18 +99,22 @@ bool PreciseTimerAvailable()
     return value != 0;
 }
 
-// Present statistics. The counts are running totals kept by the system.
+// Which refresh each frame appears on (display_sync_logic.h), from the flip
+// swapchain's present statistics. Under g_lock.
+DisplaySyncLogic::Tracker g_display(1.0 / g_qpcToMs);
 bool g_displayValid = false;
-bool g_havePrevious = false;
-D3DPRESENTSTATS g_previous = {};
-LONGLONG g_rateFromQpc = 0;   // where the refresh rate is measured from
-UINT g_rateFromRefresh = 0;
-double g_refreshHz = 0.0;
-// One bucket per second, so the totals shown cover a fixed stretch of time.
-struct Bucket { LONGLONG second; uint32_t repeated, dropped; };
+// For the panel: one bucket per second, so the totals shown cover a fixed
+// stretch of time.
+struct Bucket { LONGLONG second; uint32_t uneven, dropped; };
 Bucket g_buckets[kDisplaySeconds] = {};
-std::atomic<LONGLONG> g_lastReadMs{-100000}; // when the panel last asked for the figures
-LONGLONG g_displayRetryMs = 0;
+// What the last game summary had counted, and what the log last said.
+DisplaySyncLogic::Counters g_displayAtSummary;
+int g_displayLogged = -1; // 0 no statistics, 1 statistics, 2 latch known
+float g_displayHeldMs = 0.0f; // how long this frame's present was held for the latch
+
+// A present never waits for the latch past this long after its frame began:
+// the next frame's input decision needs the time (frame_schedule.cpp).
+constexpr double kLatchHoldLimitMs = 12.0;
 
 bool IsGameDevice(IDirect3DDevice9* device)
 {
@@ -126,63 +131,67 @@ Bucket& BucketFor(LONGLONG nowMs)
     return bucket;
 }
 
-// The implicit swapchain is looked up and released every time: a reference
-// kept across frames would make the next Reset fail.
-bool ReadPresentStats(IDirect3DDevice9* device, D3DPRESENTSTATS* stats)
+// The statistics, and the id the present just made was given. The implicit
+// swapchain is looked up and released every time: a reference kept across
+// frames would make the next Reset fail.
+// Returns 1 with both filled in, 0 when there are none (a backend that does
+// not implement them answers with zeros), -1 when they have started again.
+int ReadPresentStats(IDirect3DDevice9* device, D3DPRESENTSTATS* stats, UINT* lastPresent)
 {
-    if (!D3D9Ex_IsDevice(device)) return false;
+    constexpr HRESULT kDisjoint = static_cast<HRESULT>(0x88760877L); // D3DERR_PRESENT_STATISTICS_DISJOINT
+    if (!D3D9Ex_IsDevice(device)) return 0;
     IDirect3DSwapChain9* chain = nullptr;
-    if (FAILED(device->GetSwapChain(0, &chain)) || !chain) return false;
+    if (FAILED(device->GetSwapChain(0, &chain)) || !chain) return 0;
     IDirect3DSwapChain9Ex* chainEx = nullptr;
     HRESULT result = chain->QueryInterface(kSwapChainExId,
                                            reinterpret_cast<void**>(&chainEx));
     chain->Release();
-    if (FAILED(result) || !chainEx) return false;
+    if (FAILED(result) || !chainEx) return 0;
     *stats = {};
+    *lastPresent = 0;
     result = chainEx->GetPresentStats(stats);
+    const HRESULT countResult = chainEx->GetLastPresentCount(lastPresent);
     chainEx->Release();
-    // A backend that does not implement them answers with zeros.
-    return SUCCEEDED(result) && stats->SyncQPCTime.QuadPart != 0;
+    if (result == kDisjoint) return -1;
+    return SUCCEEDED(result) && SUCCEEDED(countResult) && stats->SyncQPCTime.QuadPart != 0 ? 1 : 0;
 }
 
-void UpdateDisplay(IDirect3DDevice9* device, LONGLONG now)
+// After a present, with g_lock held: `read` is what ReadPresentStats answered.
+void UpdateDisplay(int read, const D3DPRESENTSTATS& stats, UINT lastPresent, LONGLONG submitted,
+                   LONGLONG now)
 {
-    D3DPRESENTSTATS stats;
-    if (!ReadPresentStats(device, &stats)) {
+    if (read <= 0) {
+        if (read < 0 || g_displayValid) g_display.Reset();
         g_displayValid = false;
-        g_havePrevious = false;
-        g_refreshHz = 0.0;
         return;
     }
-    if (!g_havePrevious || stats.PresentCount < g_previous.PresentCount ||
-        stats.SyncRefreshCount < g_previous.SyncRefreshCount) {
-        // First sample, or the counters started again (a reset).
-        g_previous = stats;
-        g_havePrevious = true;
-        g_rateFromQpc = stats.SyncQPCTime.QuadPart;
-        g_rateFromRefresh = stats.SyncRefreshCount;
-        return;
-    }
-    // Refresh rate, from how many refreshes the system counted over time.
-    const double spanMs = (stats.SyncQPCTime.QuadPart - g_rateFromQpc) * g_qpcToMs;
-    if (spanMs >= 500.0) {
-        const double hz = (stats.SyncRefreshCount - g_rateFromRefresh) * 1000.0 / spanMs;
-        if (hz > 20.0 && hz < 1000.0) g_refreshHz = hz;
-        g_rateFromQpc = stats.SyncQPCTime.QuadPart;
-        g_rateFromRefresh = stats.SyncRefreshCount;
-    }
-    const UINT shown = stats.PresentCount - g_previous.PresentCount;
-    const UINT refreshes = stats.PresentRefreshCount - g_previous.PresentRefreshCount;
-    g_previous = stats;
-    if (g_refreshHz <= 0.0) return;
     g_displayValid = true;
-    if (!shown || shown > 30 || refreshes > 600) return; // nothing new, or a long stall
-    // How many refreshes one 60 fps frame should stay up for on this display.
-    const long perFrame = std::lround(g_refreshHz / 60.0) < 1 ? 1 : std::lround(g_refreshHz / 60.0);
-    const long excess = static_cast<long>(refreshes) - static_cast<long>(shown) * perFrame;
-    Bucket& bucket = BucketFor(static_cast<LONGLONG>(now * g_qpcToMs));
-    if (excess > 0) bucket.repeated += static_cast<uint32_t>(excess);
-    else if (excess < 0) bucket.dropped += static_cast<uint32_t>((-excess + perFrame - 1) / perFrame);
+    const DisplaySyncLogic::Counters before = g_display.counters;
+    g_display.Submitted(lastPresent, submitted);
+    g_display.Read({stats.PresentCount, stats.PresentRefreshCount, stats.SyncRefreshCount,
+                    stats.SyncQPCTime.QuadPart}, now);
+    const DisplaySyncLogic::Counters& after = g_display.counters;
+    if (after.uneven != before.uneven || after.dropped != before.dropped) {
+        Bucket& bucket = BucketFor(static_cast<LONGLONG>(now * g_qpcToMs));
+        bucket.uneven += after.uneven - before.uneven;
+        bucket.dropped += after.dropped - before.dropped;
+    }
+}
+
+// One line when what is known about the display changes. Outside the lock.
+void LogDisplayState(int state, double hz, double after, double before, double lo, double hi)
+{
+    if (state == 0)
+        HookLog("FramePacing: display: no present statistics (%s); presents are not timed "
+                "against the refresh\n", D3D9Ex_BackendName());
+    else if (state == 1)
+        HookLog("FramePacing: display: present statistics at %.3f Hz; finding where a present "
+                "has to be made by to appear on the next refresh\n", hz);
+    else
+        HookLog("FramePacing: display: %.3f Hz, a present appears on the next refresh when made "
+                "more than %.2f to %.2f ms before it; presents %.2f to %.2f ms before one are "
+                "held until after%s\n", hz, after, before, lo, hi,
+                IsLaunchVsyncEnabled() ? " (not with VSync on)" : "");
 }
 
 // Registers the calling thread with the multimedia class scheduler as a game
@@ -339,6 +348,7 @@ int64_t FramePacing_BeforePresent(IDirect3DDevice9* device)
     g_presentedStart = start;
     LONGLONG target = 0;
     g_holdMs = 0.0f;
+    g_displayHeldMs = 0.0f;
     if (start && counter.QuadPart >= start) {
         const float work = static_cast<float>((counter.QuadPart - start) * g_qpcToMs);
         // VSync paces the frame itself; with it on there is nothing to even out.
@@ -381,6 +391,18 @@ int64_t FramePacing_BeforePresent(IDirect3DDevice9* device)
         g_holdWork[g_holdWorkNext] = work;
         g_holdWorkNext = (g_holdWorkNext + 1) % kHoldWindow;
         if (g_holdWorkCount < kHoldWindow) ++g_holdWorkCount;
+        // Then the display: a present that would land where it may or may not
+        // make the next refresh waits until it certainly does not
+        // (display_sync_logic.h). VSync on waits for the refresh by itself.
+        if (!IsLaunchVsyncEnabled() && g_displayValid) {
+            const LONGLONG at = target > counter.QuadPart ? target : counter.QuadPart;
+            const LONGLONG limit = start + static_cast<LONGLONG>(kLatchHoldLimitMs / g_qpcToMs);
+            const LONGLONG held = g_display.Guard(at, limit);
+            if (held > at) {
+                g_displayHeldMs = static_cast<float>((held - at) * g_qpcToMs);
+                target = held;
+            }
+        }
     }
     ReleaseSRWLockExclusive(&g_lock);
     if (!target) return counter.QuadPart;
@@ -398,21 +420,48 @@ void FramePacing_OnPresent(IDirect3DDevice9* device, int64_t beforeToken)
     if (!IsGameDevice(device)) return;
     LARGE_INTEGER counter;
     QueryPerformanceCounter(&counter);
+    // Present statistics: several COM calls, so a backend without them is
+    // asked again after two seconds, then four, up to a minute (DXVK writes a
+    // line to its own log every time it is asked).
+    D3DPRESENTSTATS presentStats = {};
+    UINT lastPresent = 0;
+    int read = 0;
+    const LONGLONG nowMs = static_cast<LONGLONG>(counter.QuadPart * g_qpcToMs);
+    static LONGLONG retryMs = 0, retryAfterMs = 2000; // the presenting thread's own
+    if (nowMs >= retryMs) {
+        read = ReadPresentStats(device, &presentStats, &lastPresent);
+        if (read > 0) {
+            retryAfterMs = 2000;
+        } else if (read == 0) { // started again (-1) is asked again at the next frame
+            retryMs = nowMs + retryAfterMs;
+            if (retryAfterMs < 60000) retryAfterMs *= 2;
+        }
+    }
+    int state = -1;
+    double hz = 0.0, latchAfter = 0.0, latchBefore = 0.0, bandLo = 0.0, bandHi = 0.0;
     AcquireSRWLockExclusive(&g_lock);
+    UpdateDisplay(read, presentStats, lastPresent, beforeToken ? beforeToken : counter.QuadPart,
+                  counter.QuadPart);
+    {
+        bool both = false;
+        const bool band = g_display.Band(&bandLo, &bandHi);
+        const int now = !g_displayValid ? 0 : band ? 2 : 1;
+        // No statistics is said once (the retries find the same), and the
+        // rest only once the rate is measured.
+        const bool sayable = now == 0 ? g_displayLogged < 0 && read == 0
+                                      : g_display.RefreshHz() > 0.0;
+        if (now != g_displayLogged && sayable && !(now == 1 && g_displayLogged == 2)) {
+            g_displayLogged = state = now;
+            hz = g_display.RefreshHz();
+            g_display.Bounds(&latchAfter, &latchBefore, &both);
+        }
+    }
     if (beforeToken)
         g_presentTime.Add(static_cast<float>((counter.QuadPart - beforeToken) * g_qpcToMs));
     const LONGLONG previousPresent = g_lastPresent, frameStart = g_presentedStart;
     if (g_lastPresent)
         g_intervals.Add(static_cast<float>((counter.QuadPart - g_lastPresent) * g_qpcToMs));
     g_lastPresent = counter.QuadPart;
-    // Present statistics cost several COM calls: only while the panel that
-    // shows them is being drawn, and a backend without them is asked again
-    // only every couple of seconds.
-    const LONGLONG nowMs = static_cast<LONGLONG>(counter.QuadPart * g_qpcToMs);
-    if (nowMs - g_lastReadMs.load(std::memory_order_relaxed) < 3000 && nowMs >= g_displayRetryMs) {
-        UpdateDisplay(device, counter.QuadPart);
-        if (!g_havePrevious) g_displayRetryMs = nowMs + 2000;
-    }
     PacingLogWindow log;
     const bool report = kPacingLog && ++g_log.frames >= kWindow;
     if (report) {
@@ -420,14 +469,13 @@ void FramePacing_OnPresent(IDirect3DDevice9* device, int64_t beforeToken)
         g_log = {};
     }
     ReleaseSRWLockExclusive(&g_lock);
+    if (state >= 0) LogDisplayState(state, hz, latchAfter, latchBefore, bandLo, bandHi);
     LogStall(previousPresent, frameStart, beforeToken, counter.QuadPart);
 
     if (report) {
         // early/late: frames more than 1 ms short of / over 16.67 ms.
         // exceeded: frames whose work ran past the hold point, and by how much.
-        const LONGLONG saved = g_lastReadMs.load(std::memory_order_relaxed);
         const FramePacingStats stats = FramePacing_Get();
-        g_lastReadMs.store(saved, std::memory_order_relaxed); // the log is not the panel
         int early = 0;
         AcquireSRWLockShared(&g_lock);
         for (int i = 0; i < g_intervals.count; ++i)
@@ -454,8 +502,6 @@ FramePacingStats FramePacing_Get()
     FramePacingStats stats = {};
     LARGE_INTEGER counter;
     QueryPerformanceCounter(&counter);
-    g_lastReadMs.store(static_cast<LONGLONG>(counter.QuadPart * g_qpcToMs),
-                       std::memory_order_relaxed);
     AcquireSRWLockShared(&g_lock);
     if (g_intervals.count >= 30) {
         double sum = 0.0, worst = 0.0;
@@ -480,14 +526,69 @@ FramePacingStats FramePacing_Get()
     for (int i = 0; i < g_presentTime.count; ++i)
         if (g_presentTime.values[i] > stats.presentMaxMs) stats.presentMaxMs = g_presentTime.values[i];
     stats.holdMs = g_holdMs;
-    stats.displayValid = g_displayValid;
-    stats.refreshHz = static_cast<float>(g_refreshHz);
+    stats.displayValid = g_displayValid && g_display.RefreshHz() > 0.0;
+    stats.refreshHz = static_cast<float>(g_display.RefreshHz());
+    stats.latchHeldMs = g_displayHeldMs;
+    {
+        double lo, hi;
+        stats.latchKnown = g_display.Band(&lo, &hi);
+    }
     const LONGLONG second = static_cast<LONGLONG>(counter.QuadPart * g_qpcToMs) / 1000;
     for (const Bucket& bucket : g_buckets) {
         if (second - bucket.second >= kDisplaySeconds) continue;
-        stats.repeated += bucket.repeated;
+        stats.uneven += bucket.uneven;
         stats.dropped += bucket.dropped;
     }
     ReleaseSRWLockShared(&g_lock);
     return stats;
+}
+
+void FramePacing_LogGameSummary()
+{
+    using DisplaySyncLogic::Counters;
+    AcquireSRWLockExclusive(&g_lock);
+    const Counters now = g_display.counters, then = g_displayAtSummary;
+    g_display.counters.heldMostMs = 0.0; // the longest is per game
+    g_displayAtSummary = g_display.counters;
+    const bool valid = g_displayValid;
+    const double hz = g_display.RefreshHz(), noise = g_display.ClockNoiseMs();
+    double after = 0.0, before = 0.0, lo = 0.0, hi = 0.0;
+    bool both = false;
+    const bool bounds = g_display.Bounds(&after, &before, &both);
+    const bool band = g_display.Band(&lo, &hi);
+    int frames = 0, refreshes = 0;
+    g_display.Pattern(&frames, &refreshes);
+    ReleaseSRWLockExclusive(&g_lock);
+    if (!valid || hz <= 0.0) {
+        HookLog("FramePacing: game summary: no present statistics (%s), vsync=%d\n",
+                D3D9Ex_BackendName(), IsLaunchVsyncEnabled() ? 1 : 0);
+        return;
+    }
+    const uint32_t shown = now.shown - then.shown, held = now.held - then.held;
+    char latch[160];
+    if (band)
+        snprintf(latch, sizeof(latch), "latch %.2f to %.2f ms before a refresh%s, presents "
+                 "%.2f to %.2f ms before one held", after, before, both ? " (both seen)" : "",
+                 lo, hi);
+    else if (bounds)
+        snprintf(latch, sizeof(latch), "latch %.2f to %.2f ms before a refresh%s, nothing held "
+                 "for it", after, before, both ? " (both seen)" : "");
+    else
+        snprintf(latch, sizeof(latch), "latch not known");
+    // refreshes: how many frames stayed up for 0, 1, 2, 3, 4 and 5 or more.
+    HookLog("FramePacing: game summary: display %.3f Hz (a 60 fps pattern of %d frames in %d "
+            "refreshes, refresh times off by %.2f ms), vsync=%d | %u frames shown: %u off the "
+            "pattern of %u checked, %u never shown, %u not seen either way | refreshes a frame "
+            "stayed up 0:%u 1:%u 2:%u 3:%u 4:%u 5+:%u | %s | held %u presents (avg %.2f ms, "
+            "most %.2f ms), %u had no time to be | %u shown late by something else, %u "
+            "statistics made no sense, latch learnt again %u times\n",
+            hz, frames, refreshes, noise, IsLaunchVsyncEnabled() ? 1 : 0,
+            shown, now.uneven - then.uneven, now.patterned - then.patterned,
+            now.dropped - then.dropped, now.unseen - then.unseen,
+            now.refreshes[0] - then.refreshes[0], now.refreshes[1] - then.refreshes[1],
+            now.refreshes[2] - then.refreshes[2], now.refreshes[3] - then.refreshes[3],
+            now.refreshes[4] - then.refreshes[4], now.refreshes[5] - then.refreshes[5],
+            latch, held, held ? (now.heldMs - then.heldMs) / held : 0.0, now.heldMostMs,
+            now.notHeld - then.notHeld, now.stalls - then.stalls, now.odd - then.odd,
+            now.relearned - then.relearned);
 }
