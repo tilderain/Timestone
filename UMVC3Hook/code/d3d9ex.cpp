@@ -153,6 +153,16 @@ thread_local bool stagingBufferCreate = false;
 struct BufferStats {
     std::atomic<unsigned> staged {0}, direct {0}, sent {0}, dropped {0}, shadowed {0}, uploads {0};
     std::atomic<int64_t> stagedUs {0}, directUs {0}, sentUs {0}, sentWorstUs {0}, uploadUs {0};
+    // The game's locks of buffers with a memory copy, by what it asked for,
+    // and what the copy up at unlock came to (2026-12-10: is it the plain
+    // lock the copy up makes where the game asked for less, or the copy?).
+    std::atomic<unsigned> locksPlain {0}, locksDiscard {0}, locksNoOverwrite {0}, locksReadOnly {0};
+    std::atomic<unsigned> lockOtherFlags {0};
+    std::atomic<int64_t> uploadBytes {0}, uploadWorstUs {0};
+    // D3D9ExShadowBuffers=2: the same buffers locked on the GPU as before the
+    // copies, with the driver's Lock and Unlock timed.
+    std::atomic<unsigned> timedLocks {0}, retired {0};
+    std::atomic<int64_t> timedLockUs {0}, timedUnlockUs {0}, timedWorstUs {0};
 };
 BufferStats bufferStats;
 
@@ -432,6 +442,25 @@ void LogTextureStats()
     const double sentMs = ms(bufferStats.sentUs), sentWorst = ms(bufferStats.sentWorstUs);
     const unsigned shadowed = count(bufferStats.shadowed), uploads = count(bufferStats.uploads);
     const double uploadMs = ms(bufferStats.uploadUs);
+    const unsigned plain = count(bufferStats.locksPlain), discard = count(bufferStats.locksDiscard);
+    const unsigned noOverwrite = count(bufferStats.locksNoOverwrite);
+    const unsigned readOnly = count(bufferStats.locksReadOnly);
+    const unsigned otherFlags = count(bufferStats.lockOtherFlags);
+    const double uploadKb = ms(bufferStats.uploadBytes) * 1000.0 / 1024.0;
+    const double uploadWorst = ms(bufferStats.uploadWorstUs);
+    const unsigned timed = count(bufferStats.timedLocks);
+    const double timedLock = ms(bufferStats.timedLockUs), timedUnlock = ms(bufferStats.timedUnlockUs);
+    const double timedWorst = ms(bufferStats.timedWorstUs);
+    const unsigned retired = count(bufferStats.retired);
+    if (retired)
+        HookLog("D3D9Ex: %u buffers the game goes on rewriting gave up their memory copy and are "
+                "locked on the GPU from here on\n", retired);
+    if (plain || discard || noOverwrite || readOnly || timed)
+        HookLog("D3D9Ex: the game's locks of copied buffers: plain=%u discard=%u no-overwrite=%u "
+                "read-only=%u other flags=0x%X | copied up %.0f KB, longest copy up %.2f ms | "
+                "locked on the GPU instead=%u (Lock %.1f ms, Unlock %.1f ms, longest pair %.2f ms)\n",
+                plain, discard, noOverwrite, readOnly, otherFlags, uploadKb, uploadWorst,
+                timed, timedLock, timedUnlock, timedWorst);
     if (staged || direct || sent || unused || uploads)
         HookLog("D3D9Ex: buffers filled in memory=%u (%.1f ms) created on the GPU directly=%u "
                 "(%.1f ms, with a memory copy %u) sent to the GPU=%u (%.1f ms, longest %.1f) "
@@ -667,6 +696,9 @@ HRESULT WINAPI SetTexture(IDirect3DDevice9* device, DWORD stage, IDirect3DBaseTe
 // buffer's private data, so it goes when the buffer does; the map only finds
 // it. [Graphics] D3D9ExShadowBuffers=0 turns this off.
 bool shadowBuffers = true;
+// D3D9ExShadowBuffers=2: no copies; the buffers that would have one are locked
+// on the GPU as before and those locks are timed, for comparing the two.
+bool shadowTimeOnly = false;
 const GUID shadowKey = {0x8cad6d73, 0xb8b5, 0x482c, {0xb2,0x14,0x71,0x73,0x65,0x78,0x30,0x33}};
 
 struct Shadow;
@@ -682,6 +714,9 @@ struct Shadow final : IUnknown {
     bool index = false;      // an index buffer: its Lock and Unlock may be other functions
     SRWLOCK lock = SRWLOCK_INIT;
     int depth = 0;           // locks not yet unlocked
+    double timedLockMs = 0;  // shadowTimeOnly: what the open Lock took
+    unsigned copies = 0;     // copies up made
+    double firstCopyMs = 0;  // when the first was
     bool dirty = false;      // written since the last upload
     UINT from = 0, to = 0;   // the range written
 
@@ -744,8 +779,10 @@ void AttachShadow(Buffer* buffer, UINT size, bool index)
     if (!shadowBuffers || !buffer || !size) return;
     auto* shadow = new (std::nothrow) Shadow;
     if (!shadow) return;
-    shadow->data = new (std::nothrow) uint8_t[size]();
-    if (!shadow->data) { delete shadow; return; }
+    if (!shadowTimeOnly) {
+        shadow->data = new (std::nothrow) uint8_t[size]();
+        if (!shadow->data) { delete shadow; return; }
+    }
     shadow->buffer = buffer;
     shadow->size = size;
     shadow->index = index;
@@ -766,6 +803,40 @@ void AttachShadow(Buffer* buffer, UINT size, bool index)
     bufferStats.shadowed.fetch_add(1, std::memory_order_relaxed);
 }
 
+// The copy is for a buffer filled once and worked on in place (a model's, see
+// above). The game also has buffers it locks whole and rewrites in part every
+// frame, plain locks of 1.25 MB four times a frame in a match (2026-12-10):
+// the copy up sent all of it each time, 300 MB a second and 0.6-0.8 ms of
+// every frame, where before the copies the game wrote into the buffer and
+// nothing was copied. A buffer still being copied up this long after its
+// first copy is one of those: it gives its copy up and is locked on the GPU
+// from then on, as it was. A model's buffers are done within the second its
+// archive takes to decode. Called after a copy up, with no lock open and
+// nothing left to copy, so the GPU buffer holds everything the copy does.
+constexpr unsigned kRetireCopies = 16;
+constexpr double kRetireAfterMs = 5000.0;
+
+void RetireIfRewritten(Shadow* shadow, double now)
+{
+    uint8_t* data = nullptr;
+    AcquireSRWLockExclusive(&shadow->lock);
+    if (!shadow->copies++) shadow->firstCopyMs = now;
+    if (shadow->copies >= kRetireCopies && now - shadow->firstCopyMs >= kRetireAfterMs &&
+        !shadow->depth && !shadow->dirty) {
+        data = shadow->data;
+        shadow->data = nullptr; // a lock that still finds it goes to the GPU
+    }
+    ReleaseSRWLockExclusive(&shadow->lock);
+    if (!data) return;
+    AcquireSRWLockExclusive(&shadowMapLock);
+    const auto found = shadowMap.find(shadow->buffer);
+    if (found != shadowMap.end() && found->second == shadow) shadowMap.erase(found);
+    shadowCount.store(static_cast<unsigned>(shadowMap.size()), std::memory_order_relaxed);
+    ReleaseSRWLockExclusive(&shadowMapLock);
+    delete[] data;
+    bufferStats.retired.fetch_add(1, std::memory_order_relaxed);
+}
+
 // Lock and Unlock of every vertex (Tag 0) or index (Tag 1) buffer; only the
 // ones with a copy are changed.
 template<int Tag>
@@ -779,6 +850,18 @@ struct ShadowLock {
     {
         Shadow* shadow = FindShadow(buffer);
         if (!shadow) return originalLock(buffer, offset, size, data, flags);
+        if (flags & D3DLOCK_READONLY) bufferStats.locksReadOnly.fetch_add(1, std::memory_order_relaxed);
+        else if (flags & D3DLOCK_DISCARD) bufferStats.locksDiscard.fetch_add(1, std::memory_order_relaxed);
+        else if (flags & D3DLOCK_NOOVERWRITE) bufferStats.locksNoOverwrite.fetch_add(1, std::memory_order_relaxed);
+        else bufferStats.locksPlain.fetch_add(1, std::memory_order_relaxed);
+        const DWORD others = flags & ~static_cast<DWORD>(D3DLOCK_READONLY | D3DLOCK_DISCARD | D3DLOCK_NOOVERWRITE);
+        if (others) bufferStats.lockOtherFlags.fetch_or(others, std::memory_order_relaxed);
+        if (!shadow->data) {
+            const double start = NowMs();
+            const HRESULT result = originalLock(buffer, offset, size, data, flags);
+            shadow->timedLockMs = NowMs() - start;
+            return result;
+        }
         if (!data || offset > shadow->size) return D3DERR_INVALIDCALL;
         UINT end = size ? offset + size : shadow->size;
         if (end > shadow->size || end < offset) end = shadow->size;
@@ -794,6 +877,21 @@ struct ShadowLock {
     {
         Shadow* shadow = FindShadow(buffer);
         if (!shadow) return originalUnlock(buffer);
+        if (!shadow->data) {
+            const double start = NowMs();
+            const HRESULT result = originalUnlock(buffer);
+            const double unlockMs = NowMs() - start;
+            const int64_t pairUs = static_cast<int64_t>((shadow->timedLockMs + unlockMs) * 1000.0);
+            bufferStats.timedLockUs.fetch_add(static_cast<int64_t>(shadow->timedLockMs * 1000.0),
+                                              std::memory_order_relaxed);
+            bufferStats.timedUnlockUs.fetch_add(static_cast<int64_t>(unlockMs * 1000.0),
+                                                std::memory_order_relaxed);
+            if (pairUs > bufferStats.timedWorstUs.load(std::memory_order_relaxed))
+                bufferStats.timedWorstUs.store(pairUs, std::memory_order_relaxed);
+            bufferStats.timedLocks.fetch_add(1, std::memory_order_relaxed);
+            textureStats.changed.store(true, std::memory_order_relaxed);
+            return result;
+        }
         AcquireSRWLockExclusive(&shadow->lock);
         if (!shadow->depth) {
             ReleaseSRWLockExclusive(&shadow->lock);
@@ -821,7 +919,14 @@ struct ShadowLock {
         }
         memcpy(gpu, shadow->data + from, to - from);
         result = unlock(buffer);
-        AddStat(bufferStats.uploads, bufferStats.uploadUs, NowMs() - start);
+        const double took = NowMs() - start;
+        AddStat(bufferStats.uploads, bufferStats.uploadUs, took);
+        // Counted in ms-thousandths like the times, so the same reader serves.
+        bufferStats.uploadBytes.fetch_add(to - from, std::memory_order_relaxed);
+        const int64_t tookUs = static_cast<int64_t>(took * 1000.0);
+        if (tookUs > bufferStats.uploadWorstUs.load(std::memory_order_relaxed))
+            bufferStats.uploadWorstUs.store(tookUs, std::memory_order_relaxed);
+        if (SUCCEEDED(result)) RetireIfRewritten(shadow, start + took);
         return result;
     }
 };
@@ -1221,7 +1326,9 @@ bool D3D9Ex_Initialize()
     if (!stageBuffers) HookLog("D3D9Ex: static buffers are created on the GPU directly\n");
     plainPresent = !path[0] || GetPrivateProfileIntA("Graphics", "D3D9ExPlainPresent", 1, path) != 0;
     deferTextures = !path[0] || GetPrivateProfileIntA("Graphics", "D3D9ExDeferTextures", 1, path) != 0;
-    shadowBuffers = !path[0] || GetPrivateProfileIntA("Graphics", "D3D9ExShadowBuffers", 1, path) != 0;
+    const int shadowSetting = path[0] ? GetPrivateProfileIntA("Graphics", "D3D9ExShadowBuffers", 1, path) : 1;
+    shadowBuffers = shadowSetting != 0;
+    shadowTimeOnly = shadowSetting == 2;
     if (!shadowBuffers) HookLog("D3D9Ex: buffers filled after creation are locked on the GPU directly\n");
     HookLog("D3D9Ex: %s; textures uploaded %s; static buffers %s\n",
             plainPresent ? "one ordinary Present a frame" : "DONOTWAIT / FORCEIMMEDIATE presents",
@@ -1432,7 +1539,9 @@ HRESULT D3D9Ex_Create(UINT adapter, D3DDEVTYPE type, HWND window, DWORD behavior
         if (vertices) vertices->Release();
         if (indices) indices->Release();
         shadowBuffers = hooked;
-        if (hooked) HookLog("D3D9Ex: buffers filled after creation keep a memory copy\n");
+        if (hooked && shadowTimeOnly)
+            HookLog("D3D9Ex: buffers filled after creation are locked on the GPU, the locks timed\n");
+        else if (hooked) HookLog("D3D9Ex: buffers filled after creation keep a memory copy\n");
         else HookLog("D3D9Ex: buffer locks could not be hooked; buffers are locked on the GPU\n");
     }
     *output = device;

@@ -296,6 +296,31 @@ character archive took 50 ms or more (was 110-330). `[Graphics] D3D9ExShadowBuff
 off. The `D3D9Ex: buffers ...` line now counts buffers given a copy and the
 copies made at unlock.
 
+### Buffers the game rewrites every frame give the copy up
+
+`sRender` keeps a ring of three vertex and three index buffers for the frame's
+immediate geometry. `sRender__beginFrame` (`0x1405370A0`) locks the frame's pair
+whole (lock mode 3, which on these usage-0 buffers is a plain `NOSYSLOCK` lock),
+`cDraw__drawUP` (`0x14063A350`) and `cDraw__drawIndexedUP` (`0x14063A040`) hand
+out pieces of them, and `sRender__endFrameAndPresent` unlocks them. With a copy,
+every unlock sent the whole buffer up: 240 copies of 1.25 MB a second in a
+match, 300 MB and 34-47 ms of game-thread time a second (0.6-0.8 ms a frame),
+none of which 0.6.96 spent. The second log line (`D3D9Ex: the game's locks of
+copied buffers: ...`) is what showed it: the flags the game asked for, the size
+copied and the longest single copy.
+
+A buffer still being copied up 5 s after its first copy, and at least 16 times,
+gives the copy up and is locked on the GPU from then on, as before the copies
+(`RetireIfRewritten`). A model's buffers are done within the second their
+archive takes. Seen in a session: six buffers gave it up a few seconds into the
+lobby, copies after that only while loading (0.1-1.4 ms a load), archive times
+unchanged. `[Graphics] D3D9ExShadowBuffers=2` makes no copies and times the
+driver's own Lock and Unlock of the same buffers, for comparing the two on one
+machine.
+
+Run under DXVK only, where a lock returns ordinary memory: the copies going is
+confirmed there; what it saves on a Windows driver is not measured.
+
 ## Presents timed against the refresh (2026-12-10)
 
 Tester reports: with VSync off the frame counter stays at 60 and the picture

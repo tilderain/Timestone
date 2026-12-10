@@ -47,7 +47,7 @@ bool IsIconic(HWND) { return iconic; }
 void EnvironmentLog_Memory(const char*) {}
 thread_local bool inWindowRedraw = false;
 constexpr int IID_IUnknown = 1, stagingKey = 2, bufferCopyKey = 3, shadowKey = 4;
-bool stageBuffers = true, shadowBuffers = true;
+bool stageBuffers = true, shadowBuffers = true, shadowTimeOnly = false;
 #define STDMETHODCALLTYPE
 constexpr int D3DRTYPE_TEXTURE = 3, D3DRTYPE_CUBETEXTURE = 4, D3DRTYPE_VOLUMETEXTURE = 5;
 constexpr int D3DPOOL_DEFAULT = 0, D3DPOOL_SYSTEMMEM = 2, D3DSPD_IUNKNOWN = 1;
@@ -200,7 +200,7 @@ using IDirect3DDevice9 = Device;
 using D3DFORMAT = unsigned;
 using D3DPOOL = unsigned;
 using HANDLE = void*;
-constexpr unsigned D3DUSAGE_WRITEONLY = 8, D3DFMT_INDEX16 = 101, D3DLOCK_READONLY = 0x10;
+constexpr unsigned D3DUSAGE_WRITEONLY = 8, D3DFMT_INDEX16 = 101, D3DLOCK_READONLY = 0x10, D3DLOCK_DISCARD = 0x2000, D3DLOCK_NOOVERWRITE = 0x1000;
 int aliveBuffers = 0;
 struct FakeBuffer : IUnknown {
     unsigned refs = 1, pool, usage, size, format, locks = 0;
@@ -446,6 +446,21 @@ void BufferCases() {
             assert(Locks::Lock(plain, 0, 0, &first, 0) == D3D_OK && first == plain->data.data());
             assert(plain->locks == 1 && Locks::Unlock(plain) == D3D_OK && !plain->locks);
             plain->Release();
+            // Rewritten again and again: the copy stays for the first
+            // seconds however often, then is given up, and the buffer is
+            // locked on the GPU with what was copied up still in it.
+            for (int i = 0; i < 40; ++i) {
+                assert(Locks::Lock(buffer, 0, 0, &first, 0) == D3D_OK && first != buffer->data.data());
+                memset(first, 3, 16);
+                assert(Locks::Unlock(buffer) == D3D_OK && buffer->data[15] == 3);
+            }
+            assert(shadowCount == 1);
+            clockNow += 6000;
+            assert(Locks::Lock(buffer, 0, 0, &first, 0) == D3D_OK && first != buffer->data.data());
+            memset(first, 5, 16);
+            assert(Locks::Unlock(buffer) == D3D_OK && buffer->data[0] == 5 && shadowCount == 0);
+            assert(Locks::Lock(buffer, 0, 0, &first, 0) == D3D_OK && first == buffer->data.data());
+            assert(buffer->locks == 1 && Locks::Unlock(buffer) == D3D_OK && !buffer->locks);
         }
         destroy(object.data(), 1);
         assert(shadowCount == 0 && shadowMap.empty() && aliveBuffers == 0);
