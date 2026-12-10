@@ -48,6 +48,9 @@ constexpr char kRotationKey[] = "rot";   // lobby data: Rotation, as a number
 // Lobby data: "1" when the host turned on CHARACTER SELECT ONLY (anything else
 // is off, so lobbies that never wrote it read as off).
 constexpr char kCharSelectOnlyKey[] = "cso";
+// Lobby data: "1" when the host turned the result menu's time limit off
+// (anything else is on, as in lobbies that never wrote it).
+constexpr char kNoRematchTimerKey[] = "nrt";
 constexpr int kMaxBans = 64;
 constexpr int kMemberVersion = 7;
 constexpr uint8_t kChatText = 'C';       // lobby chat payload: 'C' + UTF-8
@@ -294,6 +297,7 @@ void SteamRoomService::Create(const RoomSettings& settings)
     pendingVisibility_ = static_cast<int>(settings.visibility);
     pendingRotation_ = static_cast<int>(settings.rotation);
     pendingCharSelectOnly_ = settings.charSelectOnly ? 1 : 0;
+    pendingNoRematchTimer_ = settings.noRematchTimer ? 1 : 0;
     SteamRoom_Create(ToSteamType(settings.visibility), settings.maxMembers, settings.slotCount,
                      settings.name);
 }
@@ -311,6 +315,7 @@ void SteamRoomService::Join(uint64_t roomId)
     pendingVisibility_ = -1;
     pendingRotation_ = -1;
     pendingCharSelectOnly_ = -1;
+    pendingNoRematchTimer_ = -1;
     SteamLobby_Join(roomId);
 }
 
@@ -428,6 +433,12 @@ void SteamRoomService::ApplySettings(const RoomSettings& settings)
         HookLog("LobbyRoom: host set character select only %d\n",
                 settings.charSelectOnly ? 1 : 0);
         note("%s", settings.charSelectOnly ? "Character select only" : "Pick preset teams");
+    }
+    if (settings.noRematchTimer != room_.settings.noRematchTimer) {
+        SteamRoom_SetData(kNoRematchTimerKey, settings.noRematchTimer ? "1" : "0");
+        room_.settings.noRematchTimer = settings.noRematchTimer; // Steam echoes it back later
+        HookLog("LobbyRoom: host set no rematch timer %d\n", settings.noRematchTimer ? 1 : 0);
+        note("%s", settings.noRematchTimer ? "Rematch timer off" : "Rematch timer on");
     }
     if (!changes[0]) return;
     // The notice comes back through the chat like everyone's.
@@ -948,6 +959,7 @@ void SteamRoomService::RefreshRoom()
     next.settings.rotation = IsRotation(rotation) ? static_cast<Rotation>(rotation)
                                                   : Rotation::WinnerStays;
     next.settings.charSelectOnly = SteamRoom_GetData(kCharSelectOnlyKey)[0] == '1';
+    next.settings.noRematchTimer = SteamRoom_GetData(kNoRematchTimerKey)[0] == '1';
     next.music = atoi(SteamRoom_GetData(kMusicKey));
     if (FindMusicTrack(next.music) < 0) next.music = kMusicDefault;
 
@@ -1293,6 +1305,11 @@ void SteamRoomService::Pump()
             room_.settings.charSelectOnly = pendingCharSelectOnly_ != 0;
         }
         pendingCharSelectOnly_ = -1;
+        if (pendingNoRematchTimer_ >= 0) {
+            SteamRoom_SetData(kNoRematchTimerKey, pendingNoRematchTimer_ ? "1" : "0");
+            room_.settings.noRematchTimer = pendingNoRematchTimer_ != 0;
+        }
+        pendingNoRematchTimer_ = -1;
         HookLog("LobbyRoom: entered room %llu (%d members)\n",
                 static_cast<unsigned long long>(room_.id), room_.memberCount);
     }
@@ -1301,7 +1318,11 @@ void SteamRoomService::Pump()
     // while); it is entered again without the player doing anything.
     const int rejoin = SteamRoom_RejoinState();
     if (rejoin == 1 && rejoinState_ == 0 && room_.inRoom)
+    {
         AddChat("", "Lost connection to the lobby. Rejoining...", true);
+        const int last = (chatHead_ + chatCount_ - 1) % kMaxChatLines;
+        chatRaw_[last].alert = chat_[last].alert = true;
+    }
     rejoinState_ = rejoin;
     if (const uint32_t count = SteamRoom_RejoinCount(); count != rejoinCount_) {
         rejoinCount_ = count;

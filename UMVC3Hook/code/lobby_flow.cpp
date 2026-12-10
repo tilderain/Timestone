@@ -3986,10 +3986,14 @@ void LobbyFlow_GameTick()
     // below goes on under it.
     const bool matchSelect = g_charSelArea && g_charSelInMatch;
     // The result screen's menu is the players' while a battle is running.
-    // No time limit after the game that decided the set: nothing is chosen.
+    // No time limit after the game that decided the set (nothing is chosen),
+    // nor in a room whose host turned it off (ADVANCED SETTINGS).
+    const bool resultTimer = !(g_service && g_service->Room().inRoom &&
+                               g_service->Room().settings.noRematchTimer);
     resultmenu::Tick(g_phase == Phase::InMatch && !g_charSelArea && Netplay_IsActive(),
                      MatchLocalTeam(), g_spectating, FrameStepper_GetBattleGeneration(),
-                     !g_spectating && LobbyFlow_AllowResultRestart() ? kResultMenuSeconds : 0);
+                     !g_spectating && resultTimer && LobbyFlow_AllowResultRestart()
+                         ? kResultMenuSeconds : 0);
     if (g_charSelArea && !matchSelect) {
         CharSelFrame();
         return;

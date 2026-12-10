@@ -175,6 +175,10 @@ struct RoomSettings {
     // match goes through character select (where presets still work). Host
     // only, off for every new lobby, changeable later like the set rules.
     bool charSelectOnly;
+    // The result screen's menu has no time limit: a player who chooses nothing
+    // keeps the seat. Host only, off for every new lobby (the 15 seconds run),
+    // changeable later; read when the menu is up, so it applies at once.
+    bool noRematchTimer;
 };
 
 struct RoomState {
@@ -214,6 +218,7 @@ struct ChatLine {
     char text[kChatCapacity];
     bool system; // join/leave/match notices
     bool settings; // a system line saying the host changed the lobby's settings
+    bool alert;    // a system line saying something went wrong (drawn red)
 };
 
 enum class RoomBusy : uint8_t { None, Searching, Creating, Joining };

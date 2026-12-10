@@ -120,7 +120,7 @@ enum CreateRow {
     CREATE_MUSIC, CREATE_ADVANCED, CREATE_GO, CREATE_ROWS
 };
 // Rows of the ADVANCED SETTINGS panel the create screen opens.
-enum AdvancedRow { ADVANCED_CHAR_SELECT_ONLY, ADVANCED_ROWS };
+enum AdvancedRow { ADVANCED_CHAR_SELECT_ONLY, ADVANCED_REMATCH_TIMER, ADVANCED_ROWS };
 // Team-screen rows: preset selector, 3 x (character, assist, colour), entry, done.
 constexpr int kTeamRowPreset = 0;
 constexpr int kTeamRowFirstSlot = 1;
@@ -686,6 +686,7 @@ void LobbyUi::UpdateTop(const Input& input)
     case TOP_CREATE:
         createCursor_ = 0;
         prefs_.create.charSelectOnly = false; // advanced settings start off every time
+        prefs_.create.noRematchTimer = false;
         if (!prefs_.create.name[0])
             snprintf(prefs_.create.name, sizeof(prefs_.create.name), "%.40s's Lobby",
                      service_.LocalName());
@@ -749,6 +750,7 @@ void LobbyUi::UpdateBrowse(const Input& input)
         Play(SFX_CONFIRM);
         createCursor_ = 0;
         prefs_.create.charSelectOnly = false; // advanced settings start off every time
+        prefs_.create.noRematchTimer = false;
         if (!prefs_.create.name[0])
             snprintf(prefs_.create.name, sizeof(prefs_.create.name), "%.40s's Lobby",
                      service_.LocalName());
@@ -2722,7 +2724,10 @@ const char* LobbyUi::DrawCreate(Canvas& canvas) const
         }
         case CREATE_ADVANCED:
             // What is set in there, so it shows without opening the panel.
-            snprintf(value, sizeof(value), "%s", draft.charSelectOnly ? "CHAR SELECT ONLY" : "OFF");
+            snprintf(value, sizeof(value), "%s",
+                     draft.charSelectOnly && draft.noRematchTimer ? "2 CHANGED"
+                     : draft.charSelectOnly ? "CHAR SELECT ONLY"
+                     : draft.noRematchTimer ? "NO REMATCH TIMER" : "OFF");
             break;
         default:
             snprintf(value, sizeof(value), "%s", kVisibilityNames[static_cast<int>(draft.visibility) % 3]);
@@ -3114,7 +3119,7 @@ void LobbyUi::DrawRoomChat(Canvas& canvas) const
         char text[kChatCapacity + 4];
         snprintf(text, sizeof(text), "%.*s", row.span.length, line.text + row.span.start);
         if (line.system) {
-            p.Text(text, x + 22.0f, rowY, kChatScale, A_ML, line.settings ? kPurple : kYellow);
+            p.Text(text, x + 22.0f, rowY, kChatScale, A_ML, line.alert ? kRed : line.settings ? kPurple : kYellow);
             continue;
         }
         if (row.first) {
@@ -3310,6 +3315,9 @@ void LobbyUi::UpdateAdvancedMenu(const Input& input)
     case ADVANCED_CHAR_SELECT_ONLY:
         draft.charSelectOnly = !draft.charSelectOnly;
         break;
+    case ADVANCED_REMATCH_TIMER:
+        draft.noRematchTimer = !draft.noRematchTimer;
+        break;
     default:
         return;
     }
@@ -3338,6 +3346,11 @@ void LobbyUi::DrawAdvancedMenu(Canvas& canvas) const
         case ADVANCED_CHAR_SELECT_ONLY:
             label = "CHARACTER SELECT ONLY";
             value = draft.charSelectOnly ? "ON" : "OFF";
+            break;
+        case ADVANCED_REMATCH_TIMER:
+            // The 15 seconds to choose on the result screen's menu.
+            label = "REMATCH TIMER";
+            value = draft.noRematchTimer ? "OFF" : "15 SEC";
             break;
         default:
             break;

@@ -189,6 +189,7 @@ private:
     int pendingVisibility_ = -1; // likewise who can find the room
     int pendingRotation_ = -1;  // and the rotation rule
     int pendingCharSelectOnly_ = -1; // and CHARACTER SELECT ONLY
+    int pendingNoRematchTimer_ = -1; // and REMATCH TIMER off
     void RunQueue();
     int QueueLength(int slot) const;
     uint64_t handshakeOpponent_ = 0; // who the pre-match steps were taken with

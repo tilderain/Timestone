@@ -449,6 +449,7 @@ public:
         room.settings.firstTo = settings.firstTo;
         room.settings.rotation = settings.rotation;
         room.settings.charSelectOnly = settings.charSelectOnly;
+        room.settings.noRematchTimer = settings.noRematchTimer;
         char line[kChatCapacity];
         snprintf(line, sizeof(line), "Lobby settings have been changed: First to %d",
                  settings.firstTo);
