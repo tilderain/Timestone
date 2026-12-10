@@ -255,6 +255,7 @@ uint32_t g_ownCheckCount = 0;
 
 std::atomic<int32_t> g_statBuffered{0};
 std::atomic<bool> g_statCatchingUp{false};
+std::atomic<int32_t> g_statFrame{0}, g_statFrames{0};
 std::atomic<bool> g_statWaiting{false};
 std::atomic<bool> g_statDesynced{false};
 std::atomic<bool> g_statFeedLost{false};
@@ -1110,6 +1111,8 @@ SpectateStep Spectate_Next(int32_t frame, int32_t actionStep, int32_t* fastForwa
     }
     const int32_t available = game->Frames() - frame;
     g_statBuffered = available > 0 ? available : 0;
+    g_statFrame = frame;
+    g_statFrames = game->Frames();
     // The game is decided here and the players have already gone on from it:
     // go with them now. Playing out the second or two this side is behind
     // would only start the next game's loading that much after theirs, and
@@ -1311,6 +1314,8 @@ SpectateStatus Spectate_GetStatus()
 {
     SpectateStatus status = {};
     status.buffered = g_statBuffered.load();
+    status.frame = g_statFrame.load();
+    status.frames = g_statFrames.load();
     status.catchingUp = g_statCatchingUp.load();
     status.waiting = g_statWaiting.load();
     status.desynced = g_statDesynced.load();

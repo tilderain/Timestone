@@ -322,7 +322,11 @@ steps down while watching. FULL: the set score at the top
 centre with the feed's state under it (SPECTATING when all is well), and
 the two name plates under the life bars. COMPACT: the name plates, and the
 feed's state only when it is reconnecting or waiting for the match (not
-while catching up).
+while catching up). At FULL, while catching up, a small bar is drawn under
+the state (`DrawCatchUpBar` in `lobby_flow.cpp`, ImGui, the HUD having text
+widgets only): filled to the frame played here out of the frames received,
+with the first as m:ss to its left and the second, the game's length so
+far, to its right. Built; not seen on screen.
 NONE: nothing, the name plates hidden too (`hkBtScoreUpdate`). The
 out-of-sync warning is drawn at every value. Unset, it is FULL, or NONE if
 the on/off it replaced (`[Lobby] SpectatorOverlay`) was off. The row has a

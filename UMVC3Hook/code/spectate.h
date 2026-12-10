@@ -120,6 +120,8 @@ void Spectate_OnChecksum(int32_t frame, uint32_t checksum, const uint32_t parts[
 
 struct SpectateStatus {
     int32_t buffered;   // frames received and not played yet
+    int32_t frame;      // of the game being watched: the frame played here...
+    int32_t frames;     // ...and how many have been received, the game's length so far
     bool catchingUp;
     bool waiting;       // holding for data
     bool desynced;      // a checksum did not match the players'

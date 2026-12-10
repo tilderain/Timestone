@@ -3250,6 +3250,50 @@ bool LobbyFlow_GetSpectatorOverlayText(char* line, size_t size, const char** not
     return g_enabled && !g_charSelArea && WatchOverlayText(line, size, note, desynced);
 }
 
+// Under the spectator overlay's "CATCHING UP..." (and shown when that is): a
+// bar of how far the picture here is into the game, with that time (m:ss, as
+// the replay bar has it) to its left and to its right the game's length so far, which is where the
+// players are. Drawn here because the battle HUD has text widgets only.
+static void DrawCatchUpBar()
+{
+    char players[sizeof(g_watchLine)];
+    const char* note = nullptr;
+    bool desynced = false;
+    if (g_charSelArea || !WatchOverlayText(players, sizeof(players), &note, &desynced) || !note)
+        return;
+    const SpectateStatus status = Spectate_GetStatus();
+    if (!status.catchingUp || status.desynced || status.feedLost || status.frames <= 0) return;
+
+    const ImGuiIO& io = ImGui::GetIO();
+    ImDrawList* draw = ImGui::GetForegroundDrawList();
+    ImFont* font = ImGui::GetFont();
+    const float unit = io.DisplaySize.y / 720.0f; // sizes are for a 720-line picture
+    const float centre = io.DisplaySize.x * 0.5f, y = 62.0f * unit;
+    const float left = centre - 90.0f * unit, right = centre + 90.0f * unit;
+    const float thick = 4.0f * unit, size = 13.0f * unit;
+    const ImU32 cyan = IM_COL32(120, 220, 255, 255), white = IM_COL32(255, 255, 255, 235);
+    const int32_t frame = status.frame < 0 ? 0 : status.frame > status.frames ? status.frames
+                                                                              : status.frame;
+    const float here = left + (right - left) * (frame / static_cast<float>(status.frames));
+    draw->AddRectFilled(ImVec2(left - unit, y - thick * 0.5f - unit),
+                        ImVec2(right + unit, y + thick * 0.5f + unit), IM_COL32(0, 0, 0, 160),
+                        thick * 0.5f + unit);
+    draw->AddRectFilled(ImVec2(left, y - thick * 0.5f), ImVec2(right, y + thick * 0.5f),
+                        IM_COL32(255, 255, 255, 70), thick * 0.5f);
+    draw->AddRectFilled(ImVec2(left, y - thick * 0.5f), ImVec2(here, y + thick * 0.5f), cyan,
+                        thick * 0.5f);
+    const auto seconds = [&](int32_t frames, float x, bool rightAligned) {
+        char text[16];
+        snprintf(text, sizeof(text), "%d:%02d", frames / 3600, frames / 60 % 60);
+        const ImVec2 extent = font->CalcTextSizeA(size, 3.4e38f, 0.0f, text);
+        const ImVec2 at(rightAligned ? x - extent.x : x, y - extent.y * 0.5f);
+        draw->AddText(font, size, ImVec2(at.x + unit, at.y + unit), IM_COL32(0, 0, 0, 200), text);
+        draw->AddText(font, size, at, white, text);
+    };
+    seconds(frame, left - 8.0f * unit, true);
+    seconds(status.frames, right + 8.0f * unit, false);
+}
+
 void LobbyFlow_DrawOverlay()
 {
     if (!g_enabled) return;
@@ -3276,6 +3320,7 @@ void LobbyFlow_DrawOverlay()
     // (A spectator's overlay is not drawn here: the battle HUD and the
     // watched select screen draw it in the game's own font.)
     // (Nor a player's set score: LobbyFlow_GetScoreText.)
+    DrawCatchUpBar();
 
     const uint32_t waited = g_nativeWaitFrames.load(std::memory_order_relaxed);
     if (waited < kNativeSlowFrames) return;
