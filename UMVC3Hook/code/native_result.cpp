@@ -154,6 +154,11 @@ struct Session {
 
     uint8_t localCursor = 0;
     uint8_t localChoice = kNone;
+    // Confirm pressed again with REMATCH already chosen: a sound for both
+    // players and nothing else, to hurry the other one along.
+    bool decideHeld = false;
+    uint8_t localPresses = 0;
+    uint8_t remotePresses = 0;
 
     uint8_t remoteCursor = 0;
     uint8_t remoteChoice = kNone;
@@ -353,11 +358,21 @@ void __fastcall Hook_ScoreTick(void* score, uint64_t a, uint64_t b, uint64_t c)
         g_originalScoreTick(score, a, b, c);
         return;
     }
+    const bool rematchChosen = g.localChoice == kRematch;
     BeforeScoreTick(score);
     g.inScoreTick = true;
     g_originalScoreTick(score, a, b, c);
     g.inScoreTick = false;
     AfterScoreTick(score);
+    // The press that makes the choice is the game's own, with its own sound;
+    // each one after it is counted here.
+    const bool decide = g.menuOpen &&
+        (LocalRead(g_originalRaw, score, static_cast<uint32_t>(g.localTeam)) & DecideMask()) != 0;
+    if (decide && !g.decideHeld && rematchChosen) {
+        ++g.localPresses;
+        PlayMenuCue(kCueDecide);
+    }
+    g.decideHeld = decide;
     if (g.menuOpen && !g.menuOpenTick) g.menuOpenTick = GetTickCount64();
     UpdateTimeLayout(score);
 }
@@ -525,6 +540,7 @@ bool TakeOutbound(ResultMenuPacket* packet)
     current.generation = g.generation;
     current.cursor = g.localCursor;
     current.choice = g.localChoice;
+    current.presses = g.localPresses;
     const ULONGLONG now = GetTickCount64();
     const bool changed = memcmp(&current, &g.lastSent, sizeof(current)) != 0;
     if (!changed && g.lastSentTick && now - g.lastSentTick < kRepeatMs) return false;
@@ -560,6 +576,12 @@ void OnPeerPacket(const ResultMenuPacket& packet)
         g.remoteCueFrame = g.frame;
         PlayMenuCue(kCueCursor);
     }
+    // Confirm pressed again on a REMATCH already chosen.
+    if (g.remoteChoice == kRematch && packet.presses != g.remotePresses && audible) {
+        g.remoteCueFrame = g.frame;
+        PlayMenuCue(kCueDecide);
+    }
+    g.remotePresses = packet.presses;
     g.remoteCursor = packet.cursor;
     if (!g.remoteChoice && packet.choice) {
         g.remoteChoice = packet.choice;

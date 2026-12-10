@@ -148,7 +148,8 @@ struct ResultMenuPacket {
     uint32_t generation;         // the game it belongs to
     uint8_t  cursor;             // 0 rematch, 1 character select, 2 main menu
     uint8_t  choice;             // 0 none yet, else ResultChoice
-    uint8_t  reserved[2];
+    uint8_t  presses;            // confirm presses on REMATCH after choosing it, counted (wraps)
+    uint8_t  reserved;
 };
 
 // The select screen's packet while it is reached from a match: the session's
