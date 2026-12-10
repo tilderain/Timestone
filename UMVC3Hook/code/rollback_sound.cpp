@@ -33,6 +33,17 @@ extern void HookLog(const char* fmt, ...);
 // of applied, and released once its frame is confirmed. If a rollback replaces
 // that frame and the corrected timeline does not stop the voice again, the
 // held stop is dropped and the voice plays on uninterrupted.
+//
+// A held stop never outlasts the next start in its limit group. sSound admits
+// a start against the voices still sounding in the group (same request, same
+// owner, same category ids; sSound__executeExtractPlaySe and
+// sSound__extractPlayStream): where the group is full it refuses a start of
+// lower priority than those voices, and it refuses any start while a voice
+// that has a re-trigger interval is inside it. The game relies on its stop
+// having landed first: sGSound__stopCharacterVoices, then the new line a tick
+// later, and a character's lines all share one group of size 1 with
+// priorities 30 to 70. With the stop held the old line was still counted and
+// the new one was refused, so the move came out with no voice.
 // ---------------------------------------------------------------------------
 
 namespace {
@@ -53,6 +64,9 @@ constexpr uintptr_t FN_RESOURCE_ADD_REF     = 0x14050D100;
 constexpr uintptr_t FN_RESOURCE_RELEASE     = 0x14050D5A0;
 constexpr uintptr_t FN_MVC3MGR_GETINSTANCE  = 0x140001AF0;
 constexpr uintptr_t FN_GET_GSOUND           = 0x140259270;
+constexpr uintptr_t FN_SE_REQUEST_FIND      = 0x140688A50; // rSoundRequest::findEntryById
+constexpr uintptr_t FN_STREAM_REQUEST_FIND  = 0x1406898E0; // rSoundStreamRequest::findEntryById
+constexpr uintptr_t FN_SE_START_RESULT      = 0x1405BF230; // told how every SE start ended
 constexpr uintptr_t PTR_SSOUND              = 0x140E18520;
 
 // sSound
@@ -79,6 +93,13 @@ constexpr uint32_t CMD_START = 1, CMD_START_BANK = 2, CMD_STOP = 3, CMD_CONTROL 
 // playing voice at the unit in argument 0 (sSound__applyVoiceCommand).
 constexpr uint32_t START_FOLLOW_UNIT = 2, CONTROL_SET_TARGET = 0x19;
 
+// A request entry's three limit category ids (int16 each): SE entries hold
+// them at +0x0E, stream entries at +0x12.
+constexpr uint32_t REQUEST_CATEGORIES[2] = {0x0E, 0x12};
+// How sSound__executeExtractPlaySe ends a start (0x1405BF230's reason).
+constexpr uint32_t START_PLAYED = 0, START_NO_SOURCE_A = 5, START_NO_SOURCE_B = 6,
+                   START_IN_INTERVAL = 7, START_GROUP_FULL = 9, START_NO_VOICE = 10;
+
 // sGSound
 // Narration (announcer) queues: 8 entries of 0x38, flags at +0x30.
 constexpr uint32_t NARRATION_QUEUE[2] = {0x2610, 0x27D8};
@@ -100,6 +121,12 @@ constexpr Range GSOUND_STATE[] = {
     // Same-tick group queue (20 x 0x50). The narration queues follow it and
     // are merged per entry instead (Rollback_RestoreSoundState).
     {0x1FD0, 0x2610 - 0x1FD0},
+    // Character SE serial (0x1402AC330): every character SE is started with
+    // the owner key slot * 0x10000 + ++serial. Unrewound, a replayed SE got a
+    // new key, matched nothing in the ledger, and the SE already playing was
+    // stopped and started again from its beginning on every rollback that
+    // covered its first frame.
+    {0x8A68, 4},
 };
 constexpr size_t GSoundStateSize()
 {
@@ -130,6 +157,7 @@ struct Voice { uint64_t ptr; uint32_t serial; };
 
 struct Entry {
     uint64_t request, owner;
+    uint64_t group;           // LimitGroup of the start
     uint32_t id;
     uint8_t kind;
     int32_t frame;
@@ -137,6 +165,7 @@ struct Entry {
     bool matched = false;     // replayed by the current resim
     bool bindOpen = true;     // waiting for sSound to create its voice
     bool heldReissued = false;
+    bool heldByRestore = false; // the held stop came from the restore itself
     uint8_t bindTries = 0;
     uint8_t voiceCount = 0;
     uint32_t bindBatch = 0;
@@ -150,6 +179,7 @@ struct Command {
     int32_t frame;
     uint8_t link, kind;
     bool forward, isNew, cancelled;
+    bool restore;             // issued by the restore, before the first replayed frame
 };
 
 SRWLOCK g_lock = SRWLOCK_INIT;
@@ -163,6 +193,40 @@ bool g_soundResim = false;
 int32_t g_resimStart = 0;
 int32_t g_resimStaleFrame = 0;
 bool g_resimLoopSeen = false;
+
+// Per game, for the log (Rollback_LogSoundSummary).
+struct Stats {
+    uint32_t tracked;        // live gameplay starts
+    uint32_t matched;        // replayed starts whose sound was already playing
+    uint32_t renumbered;     // of those, character SEs found under another serial
+    uint32_t late;           // replayed starts only the corrected timeline has
+    uint32_t cancelled;      // of those, stopped again inside the same replay
+    uint32_t futureOnly;     // sounds of a replaced future, stopped
+    uint32_t held;           // voices a gameplay stop was held on
+    uint32_t heldConfirmed;  // held stops applied when their frame was settled
+    uint32_t heldForStart;   // held stops applied ahead of a start in their group
+    uint32_t heldDropped;    // held stops the corrected timeline did not make
+    uint32_t sePlayed, seGroupFull, seInInterval, seNoVoice, seNoSource;
+};
+Stats g_stats{};
+
+// One line per sound a rollback took away, so a report of a silent move can
+// be matched to what happened to its sound. Bounded per game. Starts sSound
+// itself refuses are only counted: most are the game's own (a grunt behind a
+// call-out), and they were most of the lines.
+constexpr uint32_t EVENT_LINES_PER_GAME = 100;
+constexpr uint32_t RESOURCE_PATH = 0x0C; // cResource::mPath, char[64]
+uint32_t g_eventLines = 0;
+
+const char* RequestPath(uint64_t request)
+{
+    return request ? (const char*)(request + RESOURCE_PATH) : "(any)";
+}
+
+bool EventLine()
+{
+    return Netplay_IsActive() && g_eventLines++ < EVENT_LINES_PER_GAME;
+}
 
 std::atomic<int> g_simDepth{0};
 thread_local bool t_presentation = false;
@@ -260,7 +324,47 @@ void KillEntry(uint64_t sound, Entry& entry)
     entry.heldStop = NO_FRAME;
 }
 
-void PushEntry(uint8_t kind, uint64_t request, uint32_t id, uint64_t owner, int32_t frame)
+// The limit group a start is admitted against, as far as the request entry
+// names it: 0 where the entry is not found (a bank start, an unknown cue).
+uint64_t LimitGroup(uint8_t kind, uint32_t type, uint64_t request, uint32_t id)
+{
+    if (type != CMD_START || !request) return 0;
+    const uint64_t entry = ((uint64_t(__fastcall*)(uint64_t, uint32_t))
+        _addr(kind ? FN_STREAM_REQUEST_FIND : FN_SE_REQUEST_FIND))(request, id);
+    if (!entry) return 0;
+    const uint16_t* ids = (const uint16_t*)(entry + REQUEST_CATEGORIES[kind]);
+    return 1ull << 48 | (uint64_t)ids[0] << 32 | (uint64_t)ids[1] << 16 | ids[2];
+}
+
+// sSound's own test: every category id of the start equals the voice's or is
+// -1. An unknown group counts as the same one.
+bool SameLimitGroup(uint64_t start, uint64_t voice)
+{
+    if (!start || !voice) return true;
+    for (int shift = 0; shift < 48; shift += 16) {
+        const uint16_t wanted = (uint16_t)(start >> shift);
+        if (wanted != 0xFFFF && wanted != (uint16_t)(voice >> shift)) return false;
+    }
+    return true;
+}
+
+// Before a start goes to sSound: the stops held in its limit group land now,
+// as they had in the game by the time it issued this start.
+void ApplyHeldStopsBeforeStart(uint64_t sound, uint8_t kind, uint64_t request, uint64_t owner,
+                               uint64_t group, int32_t frame)
+{
+    for (Entry& entry : g_ledger) {
+        if (entry.heldStop == NO_FRAME || entry.heldStop > frame || entry.kind != kind ||
+            entry.request != request || entry.owner != owner ||
+            !SameLimitGroup(group, entry.group))
+            continue;
+        KillEntry(sound, entry);
+        ++g_stats.heldForStart;
+    }
+}
+
+void PushEntry(uint8_t kind, uint64_t request, uint32_t id, uint64_t owner, int32_t frame,
+               uint64_t group)
 {
     if (g_ledger.size() >= LEDGER_CAPACITY) {
         if (g_ledger.front().bindOpen) --g_pendingBind;
@@ -271,6 +375,7 @@ void PushEntry(uint8_t kind, uint64_t request, uint32_t id, uint64_t owner, int3
     Entry entry{};
     entry.request = request;
     entry.owner = owner;
+    entry.group = group;
     entry.id = id;
     entry.kind = kind;
     entry.frame = frame;
@@ -316,7 +421,11 @@ bool LiveStop(uint8_t kind, uint64_t request, uint32_t id, uint64_t owner, bool 
             continue;
         matched = true;
         if (!hold) entry.alive = false;
-        else if (entry.heldStop == NO_FRAME) entry.heldStop = frame;
+        else if (entry.heldStop == NO_FRAME) {
+            entry.heldStop = frame;
+            entry.heldByRestore = false;
+            ++g_stats.held;
+        }
     }
     return hold && matched;
 }
@@ -343,6 +452,7 @@ void __fastcall hkSetEntry(uint64_t sound, uint64_t request, uint32_t id, uint64
         AddRef(request);
         Lock lock;
         command.frame = CommandFrame();
+        command.restore = !g_resimLoopSeen;
         g_resim.push_back(command);
         return;
     }
@@ -351,9 +461,12 @@ void __fastcall hkSetEntry(uint64_t sound, uint64_t request, uint32_t id, uint64
     if (frame >= 0 && !t_presentation) {
         const bool sim = g_simDepth.load(std::memory_order_relaxed) > 0;
         if (IsStart(type)) {
+            Lock lock;
+            const uint64_t group = LimitGroup((uint8_t)Kind, type, request, id);
+            ApplyHeldStopsBeforeStart(sound, (uint8_t)Kind, request, owner, group, frame);
             if (sim) {
-                Lock lock;
-                PushEntry((uint8_t)Kind, request, id, owner, frame);
+                PushEntry((uint8_t)Kind, request, id, owner, frame, group);
+                ++g_stats.tracked;
             }
         } else if (type == CMD_STOP) {
             Lock lock;
@@ -411,8 +524,15 @@ void CloseBinding()
 void ReleaseHeldStops(uint64_t sound)
 {
     for (Entry& entry : g_ledger)
-        if (entry.heldStop != NO_FRAME && !CanRollBackTo(entry.heldStop))
+        if (entry.heldStop != NO_FRAME && !CanRollBackTo(entry.heldStop)) {
+            if (entry.heldByRestore && AnyVoiceAlive(entry) && EventLine())
+                HookLog("Rollback sound: frame %d: a stop made by a restore (frame %d) ends "
+                        "%.63s cue 0x%X owner 0x%llX, started on frame %d\n",
+                        Controller_GetExecutingFrame(), entry.heldStop, RequestPath(entry.request),
+                        entry.id, entry.owner, entry.frame);
             KillEntry(sound, entry);
+            ++g_stats.heldConfirmed;
+        }
 }
 
 void RetireEntries(int32_t frame)
@@ -450,6 +570,24 @@ void __fastcall hkSoundMove(uint64_t sound)
         CloseBinding();
     }
     RetireEntries(Controller_GetExecutingFrame());
+}
+
+// Every SE start sSound resolves ends here, with why it did not play if it
+// did not. Counted for the log only. Main thread, inside sSound::move.
+using StartResultFn = void(__fastcall*)(uint64_t, uint64_t, uint32_t);
+StartResultFn oSeStartResult = nullptr;
+
+void __fastcall hkSeStartResult(uint64_t sound, uint64_t context, uint32_t reason)
+{
+    switch (reason) {
+    case START_PLAYED: ++g_stats.sePlayed; break;
+    case START_GROUP_FULL: ++g_stats.seGroupFull; break;
+    case START_IN_INTERVAL: ++g_stats.seInInterval; break;
+    case START_NO_VOICE: ++g_stats.seNoVoice; break;
+    case START_NO_SOURCE_A:
+    case START_NO_SOURCE_B: ++g_stats.seNoSource; break;
+    }
+    oSeStartResult(sound, context, reason);
 }
 
 // The argument of a command that names the unit a voice follows, if any.
@@ -528,22 +666,48 @@ void __fastcall hkSimScope(uint64_t a, uint64_t b, uint64_t c, uint64_t d)
     g_simDepth.fetch_sub(1, std::memory_order_relaxed);
 }
 
+// A character SE's owner key is slot * 0x10000 + serial (0x1402AC330). The
+// serial counts every character SE of the match, so one SE more or fewer
+// earlier in the corrected timeline gives the same sound another key.
+bool SameSerialOwner(uint64_t a, uint64_t b)
+{
+    return a >= 0x10000 && b >= 0x10000 && a <= UINT32_MAX && b <= UINT32_MAX &&
+           (a >> 16) == (b >> 16);
+}
+
 Entry* FindReplayedStart(const Command& command)
 {
     Entry* best = nullptr;
-    int32_t bestDistance = MATCH_TOLERANCE + 1;
+    Entry* renumbered = nullptr;
+    int32_t bestDistance = MATCH_TOLERANCE + 1, renumberedDistance = MATCH_TOLERANCE + 1;
     for (Entry& entry : g_ledger) {
         if (entry.matched || entry.frame < g_resimStart || entry.kind != command.kind ||
-            entry.request != command.request || entry.id != command.id ||
-            entry.owner != command.owner)
+            entry.request != command.request || entry.id != command.id)
             continue;
         const int32_t distance = std::abs(entry.frame - command.frame);
-        if (distance < bestDistance) {
-            best = &entry;
-            bestDistance = distance;
+        if (entry.owner == command.owner) {
+            if (distance < bestDistance) {
+                best = &entry;
+                bestDistance = distance;
+            }
+        } else if (distance < renumberedDistance && entry.alive && entry.voiceCount &&
+                   SameSerialOwner(entry.owner, command.owner)) {
+            renumbered = &entry;
+            renumberedDistance = distance;
         }
     }
-    return best;
+    if (best || !renumbered) return best;
+    // The same SE under another serial: it plays on, and takes the key the
+    // game now knows it by, so the game's later stop and status calls reach it.
+    for (int i = 0; i < renumbered->voiceCount; ++i) {
+        const Voice& voice = renumbered->voices[i];
+        if (*(const uint32_t*)(voice.ptr + VOICE_SERIAL) == voice.serial &&
+            *(const uint64_t*)(voice.ptr + VOICE_OWNER) == renumbered->owner)
+            *(uint64_t*)(voice.ptr + VOICE_OWNER) = command.owner;
+    }
+    renumbered->owner = command.owner;
+    ++g_stats.renumbered;
+    return renumbered;
 }
 
 // A replayed stop lands on the voices the corrected timeline has at that
@@ -557,7 +721,11 @@ void ReplayStop(size_t index)
             (entry.frame >= g_resimStart && !entry.matched) ||
             !PatternMatches(stop.request, stop.id, stop.owner, entry.request, entry.id, entry.owner))
             continue;
-        if (entry.heldStop == NO_FRAME) entry.heldStop = stop.frame;
+        if (entry.heldStop == NO_FRAME) {
+            entry.heldStop = stop.frame;
+            entry.heldByRestore = stop.restore;
+            ++g_stats.held;
+        }
         entry.heldReissued = true;
     }
     for (size_t i = 0; i < index; ++i) {
@@ -566,6 +734,12 @@ void ReplayStop(size_t index)
             PatternMatches(stop.request, stop.id, stop.owner, start.request, start.id, start.owner)) {
             start.cancelled = true;
             start.forward = false;
+            ++g_stats.cancelled;
+            if (EventLine())
+                HookLog("Rollback sound: replay from frame %d: %.63s cue 0x%X started on frame "
+                        "%d and was stopped again on frame %d, not played\n",
+                        g_resimStart, RequestPath(start.request), start.id, start.frame,
+                        stop.frame);
         }
     }
 }
@@ -677,8 +851,10 @@ void Rollback_EndSoundResim()
         if (IsStart(command.type)) {
             if (Entry* entry = FindReplayedStart(command)) {
                 entry->matched = true;
+                ++g_stats.matched;
             } else {
                 command.forward = command.isNew = true;
+                ++g_stats.late;
             }
         } else if (command.type == CMD_STOP) {
             ReplayStop(i);
@@ -690,26 +866,83 @@ void Rollback_EndSoundResim()
     // Voices only the abandoned future started.
     for (Entry& entry : g_ledger) {
         if (entry.frame >= g_resimStart && !entry.matched) {
+            if (AnyVoiceAlive(entry) && EventLine()) {
+                // What the replay did start of this cue, if anything.
+                int starts = 0, nearest = NO_FRAME;
+                bool sameOwner = false;
+                for (const Command& command : g_resim) {
+                    if (!IsStart(command.type) || command.kind != entry.kind ||
+                        command.request != entry.request || command.id != entry.id)
+                        continue;
+                    ++starts;
+                    if (nearest == NO_FRAME ||
+                        std::abs(command.frame - entry.frame) < std::abs(nearest - entry.frame)) {
+                        nearest = command.frame;
+                        sameOwner = command.owner == entry.owner;
+                    }
+                }
+                if (starts)
+                    HookLog("Rollback sound: replay from frame %d: stopped %.63s cue 0x%X owner "
+                            "0x%llX started on frame %d; the replay started that cue %d times, "
+                            "nearest on frame %d with %s owner\n",
+                            g_resimStart, RequestPath(entry.request), entry.id, entry.owner,
+                            entry.frame, starts, nearest, sameOwner ? "the same" : "another");
+                else
+                    HookLog("Rollback sound: replay from frame %d: stopped %.63s cue 0x%X owner "
+                            "0x%llX started on frame %d; the replay did not start that cue\n",
+                            g_resimStart, RequestPath(entry.request), entry.id, entry.owner,
+                            entry.frame);
+            }
             KillEntry(sound, entry);
             entry.matched = true; // erase below
             entry.frame = NO_FRAME;
+            ++g_stats.futureOnly;
         } else if (entry.heldStop >= g_resimStart && !entry.heldReissued) {
             entry.heldStop = NO_FRAME; // the stop belonged to the abandoned future
+            ++g_stats.heldDropped;
         }
     }
     EraseEntries([](const Entry& entry) { return entry.frame == NO_FRAME; });
 
     for (Command& command : g_resim) {
         if (command.forward && sound) {
+            uint64_t group = 0;
+            if (command.isNew) {
+                group = LimitGroup(command.kind, command.type, command.request, command.id);
+                ApplyHeldStopsBeforeStart(sound, command.kind, command.request, command.owner,
+                                          group, command.frame);
+            }
             oSetEntry[command.kind](sound, command.request, command.id, command.owner,
                                     command.args, command.link, command.type, command.sub,
                                     command.p9, command.p10, command.p11);
             if (command.isNew)
-                PushEntry(command.kind, command.request, command.id, command.owner, command.frame);
+                PushEntry(command.kind, command.request, command.id, command.owner, command.frame,
+                          group);
         }
         Release(command.request);
     }
     g_resim.clear();
+}
+
+void Rollback_LogSoundSummary(bool log)
+{
+    Stats s;
+    {
+        Lock lock;
+        s = g_stats;
+        g_stats = Stats{};
+        g_eventLines = 0;
+    }
+    if (!log) return;
+    HookLog("Rollback sound: game summary: %u gameplay starts | replays: %u found their sound "
+            "playing (%u under another SE serial), %u played late (%u more were stopped again in the same replay), %u sounds "
+            "of a replaced future stopped | stops held on %u voices: %u applied once settled, %u ahead of a "
+            "start in their limit group, %u dropped | SE starts in the engine: %u played, refused "
+            "%u by a full limit group, %u inside a re-trigger interval, %u for no free voice, %u "
+            "for no source\n",
+            s.tracked, s.matched, s.renumbered, s.late - s.cancelled, s.cancelled, s.futureOnly, s.held,
+            s.heldConfirmed, s.heldForStart, s.heldDropped, s.sePlayed, s.seGroupFull,
+            s.seInInterval, s.seNoVoice, s.seNoSource);
 }
 
 void Rollback_DropDeadSoundTargets()
@@ -788,6 +1021,7 @@ void Rollback_InitSoundHooks()
         {FN_NARRATION_UPDATE, (void*)&hkNarrationUpdate, (void**)&oNarrationUpdate, "narration update"},
         {FN_QUEUE_GROUP4_VOICE, (void*)&hkQueueVoice<0>, (void**)&oQueueVoice[0], "sGSound::queueGroup4Voice"},
         {FN_QUEUE_GROUP5_VOICE, (void*)&hkQueueVoice<1>, (void**)&oQueueVoice[1], "sGSound::queueGroup5Voice"},
+        {FN_SE_START_RESULT, (void*)&hkSeStartResult, (void**)&oSeStartResult, "SE start result"},
     };
     for (const Hook& hook : hooks) {
         MH_STATUS status = GameplayHooks_Create((LPVOID)_addr(hook.address), hook.detour, (LPVOID*)hook.original);

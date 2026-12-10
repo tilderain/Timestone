@@ -23,6 +23,9 @@ void Rollback_ForgetSoundTarget(const void* object);
 void Rollback_SaveSoundState(int32_t frame);
 void Rollback_RestoreSoundState(int32_t frame);
 
+// Where a game ends: takes the game's counts and, with `log`, writes them.
+void Rollback_LogSoundSummary(bool log);
+
 // Commands issued inside are presentation: never tracked, never held.
 struct RollbackSoundPresentationScope {
     RollbackSoundPresentationScope();

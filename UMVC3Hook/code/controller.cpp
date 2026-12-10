@@ -11,6 +11,7 @@
 #include "mk10utils.h"
 #include "netplay.h"
 #include "rollback.h"
+#include "rollback_sound.h"
 #include "rollback_diagnostics.h"
 #include "rollback_profile.h"
 #include "autotest.h"
@@ -695,7 +696,9 @@ static void LogGameNetSummary()
     g_gameNetStats = GameNetStats{};
     uint32_t suggestionsSent = 0, suggestionModelMisses = 0;
     InputSuggest_TakeStats(&suggestionsSent, &suggestionModelMisses);
-    if (s.frames < 60 || !g_qpcFrequency || Netplay_IsSpectator()) return;
+    const bool realGame = s.frames >= 60 && g_qpcFrequency && !Netplay_IsSpectator();
+    Rollback_LogSoundSummary(realGame);
+    if (!realGame) return;
     const double toMs = 1000.0 / static_cast<double>(g_qpcFrequency);
     char delay[24];
     if (s.lowestDelay == s.highestDelay) snprintf(delay, sizeof(delay), "%d", s.highestDelay);

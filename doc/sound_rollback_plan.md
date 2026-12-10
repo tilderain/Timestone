@@ -201,6 +201,97 @@ the hold is dropped and the voice continues without a gap. The cost: on a
 predicted frame, a real cut-off lands at the confirmation latency instead of
 immediately.
 
+### A held stop gives way to the next start in its limit group (2026-12-10)
+
+Static analysis (Ghidra 8192) and the game's SRQR files; not run in a match.
+
+sSound admits every start against the voices already sounding in its **limit
+group**: `sSound__executeExtractPlaySe` (the callback of
+`sSound__extractPlaySe_request`) for SEs and `sSound__extractPlayStream` for
+streams. Both count the live voices (`active && state != 2`, or state 1 / 5)
+that match the start, and then:
+
+- **Re-trigger interval** (reason 7): if a counted voice has an interval
+  (voice `+0xB4`, request entry `+0x34`) and has not started yet or started less
+  than that long ago, the start is refused.
+- **Group full** (reason 9): if the count has reached the entry's maximum
+  (`+0x18` SE), the lowest-priority voice of the group is looked at. A start
+  of lower priority is refused; one of equal priority is refused unless the
+  entry's steal byte (`+0x15`) is 1; otherwise that voice is stopped and the
+  start plays.
+- No free voice is reason 10, no source 5 / 6. SE outcomes are reported
+  through `0x1405BF230(sSound, context, reason)`, 0 for a start that played.
+
+Request entry fields (SE entry, stride `0x90`; the file layout is the memory
+layout): limit mode `+0x0C`, three category ids `+0x0E / +0x10 / +0x12`,
+priority `+0x14`, steal `+0x15`, maximum `+0x18`, interval `+0x34`. Stream
+entries (stride `0x98`) hold the mode at `+0x10` and the ids at `+0x12`. Every
+entry in the shipped archives uses mode 0: same request, same owner, and each
+category id equal or -1 in the start.
+
+What the files hold (all 6604 archives scanned):
+
+- A character's **voice** request (`xxx_vo_en`) puts every line in one group
+  (ids 1,1,1) of maximum 1, with priorities 30 (cues `0x18..0x1D`), 40
+  (`0x04..0x09`), 50 (most lines, move call-outs included) and 70 (death,
+  `0x11..0x13`). Cues `0x27` and `0x28` carry an interval of 800.
+- A character's **SE** request (`xxx_se`) gives each cue its own id, maximum 1
+  or 2, steal 1: a cue only ever competes with itself and replaces itself.
+
+The game counts on its stops landing first. `sGSound__playVoiceForCharAction`
+calls `sGSound__stopCharacterVoices` and queues the new line, which
+`sGSound__processCharacterSoundQueues` starts once its delay has run out: 10
+by default, counted down each tick by the milliseconds between the last two
+`sGSound::move` calls (`sMain+0x38`, kept at voice manager `+0x60A0`), so the
+line starts on the next tick. That value is live time and is not advanced in
+a replay. With the stop held on an unconfirmed
+frame, the old line was still counted when the new one arrived: a lower
+priority line was refused, and any line was refused behind a `0x27` / `0x28`
+still sounding. The ledger then kept an entry with no voice, and every replay
+of that start matched it and dropped it.
+
+Now a start, live or forwarded at the end of a replay, first applies the stops
+held in its limit group (`ApplyHeldStopsBeforeStart`): same ring, request and
+owner, and category ids that match as sSound matches them. Cost: where such a
+stop was mispredicted and a start in the same group follows before the
+correction, the old voice is cut and stays cut, as it was before stops were
+held. For voices that was already so whenever the new line had the same or a
+higher priority, since sSound itself replaced the old line.
+
+Each game logs one `Rollback sound: game summary` line (with the netplay
+summary): tracked starts, what the replays did with theirs, what became of the
+held stops, and how sSound ended the SE starts it resolved.
+
+### Character SE serial (2026-12-10)
+
+Seen in a match log, then read in Ghidra 8192; the fix is not yet run in a match.
+
+`sGSound__local_1402ad8c0` (the combat sound player behind the same-tick group
+queue) gives every character SE (sound kind 4) an owner key from
+`0x1402AC330`: `slot * 0x10000 + ++serial`, the serial a 16-bit counter at
+`sGSound+0x8A68` shared by all six characters. So the "owner" of a character
+SE is not a setting id but a number unique to that play.
+
+The counter was not rewound. A replayed SE drew a new serial, matched nothing
+in the ledger (the triple differs in its owner), and so the SE already playing
+was stopped as future-only and the replay's start played it again from the
+beginning: on every rollback that covered the SE's first frame. The event
+lines of 2026-12-10 show it as "the replay started that cue 1 times, nearest
+on frame N with another owner", for 60 of the 77 events of two games, with the
+owner rising by one per replay (`0x30085`, `0x30086`).
+
+Now:
+
+- `+0x8A68` is in the rewound `sGSound` state, so a replay whose earlier
+  sounds are unchanged draws the same serials.
+- Where the corrected timeline has one character SE more or fewer before it,
+  the serial still shifts. A replayed start then matches a live entry of the
+  same request, cue and slot within the frame tolerance, and the live voice
+  and its entry take the new key (voice `+0x20`), so the game's later stop and
+  status calls, which use the key of its new cookie, reach the voice. Only
+  for an entry whose voice exists: one still waiting in the ring is stopped
+  and started again as before.
+
 ## 3. Sim-Side Sound Queues
 
 1. Raw snapshot regions on `sGSound`: the 6 × `0x30` delayed records at
