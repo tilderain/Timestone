@@ -1,6 +1,8 @@
 #include "../pch.h"
 #include "input_latch.h"
 #include "input_latch_logic.h"
+#include "input_drop_check.h"
+#include "input_drop_logic.h"
 #include "input_suggest.h"
 #include "controller.h"
 #include "gameplay_hooks.h"
@@ -92,6 +94,7 @@ DWORD WINAPI Poller(void*)
             if (getState(user, &state) != ERROR_SUCCESS)
                 continue;
             const auto& pad = state.Gamepad;
+            InputDropCheck_Raw(user, pad.wButtons, pad.bLeftTrigger, pad.bRightTrigger);
             uint64_t window = windows[user].load(std::memory_order_relaxed);
             uint64_t merged;
             do {
@@ -214,6 +217,7 @@ struct DSlot {
     bool decodeValid;
     uint8_t decodeKey[SlotSetupSize + SlotMapSize];
     InputSuggestLogic::DiDecode decode;
+    InputDropLogic::EventPresses<uint32_t> presses;
 };
 DSlot dslots[4];
 
@@ -293,10 +297,15 @@ void __fastcall CnvWinPad(uintptr_t pad, uintptr_t slot)
         const bool continuing = state.valid && state.device == device && now - state.tick < StaleMs;
         EventWindow<uint32_t> window;
         window.Begin(continuing ? state.end : current);
+        state.presses.Begin();
         const bool complete = Drain(device, state.refused, "DirectInput pad",
             [&](DWORD offset, bool down) {
-                if (offset - DiButtonOffset < DiButtons)
-                    window.Event(1u << (offset - DiButtonOffset), down);
+                if (offset - DiButtonOffset < DiButtons) {
+                    const uint32_t bit = 1u << (offset - DiButtonOffset);
+                    if (kInputDropCheck && down && !(window.state & bit))
+                        state.presses.Down(bit);
+                    window.Event(bit, down);
+                }
             });
         uint32_t end = window.Finish(current);
         uint32_t shown = current;
@@ -309,6 +318,19 @@ void __fastcall CnvWinPad(uintptr_t pad, uintptr_t slot)
                 if ((shown ^ current) >> i & 1)
                     buttons[i] = (shown >> i & 1) ? 0x80 : 0;
             NoteRecovered("DirectInput", shown, current);
+        }
+        if (kInputDropCheck) {
+            const uint32_t gap = state.valid ? static_cast<uint32_t>(now - state.tick) : 0;
+            if (continuing && complete) {
+                const auto result = state.presses.Finish(state.shown, shown, end);
+                InputDropCheck_Events(InputDropDevice::DirectInput, InputDropWindow::Latched,
+                                      result.presses, result.lost, result.firstLost, gap);
+            } else {
+                state.presses.Reset();
+                InputDropCheck_Events(InputDropDevice::DirectInput,
+                                      continuing ? InputDropWindow::Incomplete : InputDropWindow::AfterGap,
+                                      0, 0, -1, gap);
+            }
         }
         state.device = device;
         state.valid = true;
@@ -327,6 +349,7 @@ struct KState {
     bool valid;
     Keys end;
     ULONGLONG tick;
+    InputDropLogic::EventPresses<Keys> presses;
 };
 KState keyboard{};
 
@@ -346,15 +369,30 @@ void LatchKeyboard(uintptr_t self, uint32_t* held)
     const bool continuing = keyboard.valid && keyboard.device == device && now - keyboard.tick < StaleMs;
     EventWindow<Keys> window;
     window.Begin(continuing ? keyboard.end : current);
+    keyboard.presses.Begin();
     const bool complete = Drain(device, keyboard.refused, "keyboard",
         [&](DWORD offset, bool down) {
             const uint8_t vk = offset < 256 ? vkTable[offset] : 0;
-            if (vk)
+            if (vk) {
+                if (kInputDropCheck && down && !(window.state.w[vk >> 5] >> (vk & 31) & 1))
+                    keyboard.presses.Down(Keys::Bit(vk));
                 window.Event(Keys::Bit(vk), down);
+            }
         });
     Keys end = window.Finish(current);
+    if (kInputDropCheck && !(continuing && complete)) {
+        keyboard.presses.Reset();
+        InputDropCheck_Events(InputDropDevice::Keyboard,
+                              continuing ? InputDropWindow::Incomplete : InputDropWindow::AfterGap, 0, 0, -1,
+                              keyboard.valid ? static_cast<uint32_t>(now - keyboard.tick) : 0);
+    }
     if (continuing && complete) {
         const Keys shown = Report(previous, window.anyDown, window.allDown);
+        if (kInputDropCheck) {
+            const auto result = keyboard.presses.Finish(previous, shown, end);
+            InputDropCheck_Events(InputDropDevice::Keyboard, InputDropWindow::Latched, result.presses,
+                                  result.lost, result.firstLost, static_cast<uint32_t>(now - keyboard.tick));
+        }
         if (std::memcmp(shown.w, current.w, sizeof(shown.w))) {
             std::memcpy(held, shown.w, sizeof(shown.w));
             // Native tail: left/right Shift, Ctrl and Alt also set the generic key.
@@ -405,6 +443,7 @@ void InputLatch_XInput(uint64_t slotBase, XInputState* state)
     const ULONGLONG now = GetTickCount64();
     if (now - lastUse[user].exchange(now, std::memory_order_relaxed) >= IdleMs)
         SetEvent(wakeEvent);
+    const XInputState asRead = *state; // before anything the latch keeps is put in
     // This read starts the next window; everything sampled since the last one closes this.
     const uint64_t sampled = windows[user].exchange(
         Sample(state->wButtons, state->bLeftTrigger, state->bRightTrigger), std::memory_order_relaxed);
@@ -427,6 +466,9 @@ void InputLatch_XInput(uint64_t slotBase, XInputState* state)
         }
     }
     slot = {true, user, state->wButtons, state->bLeftTrigger, state->bRightTrigger, now};
+    InputDropCheck_Read(user, *reinterpret_cast<const uint8_t*>(slotBase + SlotTriggerThreshold),
+                        asRead.wButtons, asRead.bLeftTrigger, asRead.bRightTrigger,
+                        state->wButtons, state->bLeftTrigger, state->bRightTrigger);
 }
 
 void InputLatch_Init()

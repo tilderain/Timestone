@@ -17,6 +17,7 @@
 #include "autotest.h"
 #include "framestepper.h"
 #include "frame_pacing.h"
+#include "input_drop_check.h"
 #include "frame_schedule.h"
 #include "gameplay_hooks.h"
 #include "spectate.h"
@@ -701,6 +702,7 @@ static void LogGameNetSummary()
     Rollback_LogSoundSummary(realGame);
     if (!realGame) return;
     FramePacing_LogGameSummary();
+    InputDropCheck_LogGameSummary();
     const double toMs = 1000.0 / static_cast<double>(g_qpcFrequency);
     char delay[24];
     if (s.lowestDelay == s.highestDelay) snprintf(delay, sizeof(delay), "%d", s.highestDelay);
@@ -2790,6 +2792,11 @@ static void PublishFrameInput(bool frameComplete)
         g_scheduledLocalFrame[scheduledIdx] = scheduledFrame;
     }
     // After a delay decrease, already-advertised input takes precedence over new captures.
+    // Whatever the reason, a frame that plays something other than what was
+    // collected for it is said (input_drop_check.h).
+    if (frameComplete && !AutoTest_IsActive() && !Netplay_IsSpectator())
+        InputDropCheck_Frame(g_netFrameCount, g_delayFrames, g_localPending & ~TIMELINE_SKIP_FLAG,
+                             g_scheduledLocalInput[scheduledIdx] & ~TIMELINE_SKIP_FLAG);
 
     // Keep the legacy history populated for rollback save/restore diagnostics.
     if (frameComplete) {
