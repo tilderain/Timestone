@@ -36,6 +36,7 @@ enum class PendingCall {
     Search,
     Create,
     Join,
+    Rejoin, // back into the room Steam dropped us from (PumpRoomRejoin)
 };
 
 struct SteamAPI {
@@ -337,6 +338,80 @@ public:
 };
 
 ConnectionStatusCallback g_connectionStatusCallback;
+
+// Steam's own account of losing its servers or the lobby, for the log only.
+// Runs on whichever thread pumps Steam's callbacks.
+class SteamLinkLogCallback final : public SteamCallbackBase {
+public:
+    SteamLinkLogCallback(int id, int size) : size_(size) { m_iCallback = id; }
+
+    void Run(void* param) override
+    {
+        const auto* bytes = static_cast<const uint8_t*>(param);
+        uint64_t q[3] = {};
+        uint32_t d[2] = {};
+        if (bytes) {
+            memcpy(d, bytes, size_ < 8 ? (size_ < 4 ? 0 : 4) : 8);
+            memcpy(q, bytes, size_ < 24 ? 0 : 24);
+        }
+        switch (m_iCallback) {
+        case 101: HookLog("SteamLobby: Steam servers connected\n"); break;
+        case 102: HookLog("SteamLobby: Steam server connection failed (result %u, retrying %u)\n",
+                          d[0], d[1] & 0xff); break;
+        case 103: HookLog("SteamLobby: Steam servers disconnected (result %u)\n", d[0]); break;
+        case 506: {
+            uint32_t change = 0;
+            if (bytes) memcpy(&change, bytes + 24, 4);
+            // 1 entered, 2 left, 4 disconnected, 8 kicked, 16 banned
+            HookLog("SteamLobby: lobby %llu member %llu state change %u (by %llu)\n",
+                    static_cast<unsigned long long>(q[0]), static_cast<unsigned long long>(q[1]),
+                    change, static_cast<unsigned long long>(q[2]));
+            break;
+        }
+        case 512: HookLog("SteamLobby: kicked from lobby %llu (by %llu, for disconnect %u)\n",
+                          static_cast<unsigned long long>(q[0]),
+                          static_cast<unsigned long long>(q[1]),
+                          static_cast<unsigned>(q[2] & 0xff)); break;
+        default: break;
+        }
+    }
+
+    void Run(void* param, bool, SteamAPICall_t) override { Run(param); }
+    int GetCallbackSizeBytes() override { return size_; }
+
+private:
+    int size_;
+};
+
+SteamLinkLogCallback g_steamLinkLogCallbacks[] = {
+    {101, 1},  // SteamServersConnected_t
+    {102, 8},  // SteamServerConnectFailure_t
+    {103, 4},  // SteamServersDisconnected_t
+    {506, 32}, // LobbyChatUpdate_t
+    {512, 24}, // LobbyKicked_t
+};
+
+// The room as Steam reports it to this client, logged whenever it changes.
+void LogRoomMembership()
+{
+    static uint64_t loggedLobby = 0, loggedOwner = 0;
+    static int loggedCount = -1;
+    if (!g_roomMode || !g_lobbyId || !g_matchmaking) {
+        loggedLobby = 0;
+        loggedCount = -1;
+        return;
+    }
+    const int count = g_api.GetNumLobbyMembers(g_matchmaking, g_lobbyId);
+    const uint64_t owner = g_api.GetLobbyOwner(g_matchmaking, g_lobbyId);
+    if (loggedLobby == g_lobbyId && loggedCount == count && loggedOwner == owner) return;
+    loggedLobby = g_lobbyId;
+    loggedCount = count;
+    loggedOwner = owner;
+    const char* marker = g_api.GetLobbyData(g_matchmaking, g_lobbyId, "TimestoneRoom");
+    HookLog("SteamLobby: lobby %llu now reads %d members, owner %llu, data %s\n",
+            static_cast<unsigned long long>(g_lobbyId), count,
+            static_cast<unsigned long long>(owner), marker && marker[0] ? "present" : "empty");
+}
 
 static_assert(sizeof(GameLobbyJoinRequestedCallback) == 16);
 static_assert(sizeof(GameRichPresenceJoinRequestedCallback) == 16);
@@ -1176,6 +1251,111 @@ void PumpConnection()
     }
 }
 
+// Steam drops a member from its lobbies when the client loses Steam's servers
+// for long enough, and says so only once it is back: the lobby then reads as
+// having no members, no owner and no data, for good. The room is entered
+// again by itself, the same lobby under the same id; until that has worked
+// (or cannot) the lobby id is kept, so the match and the screens go on.
+uint64_t g_rejoinLobby = 0;       // the room being got back into, or given up on
+bool g_rejoinFailed = false;
+int g_rejoinRefusal = 0;          // EChatRoomEnterResponse that ended it, 0 for none
+uint32_t g_rejoinCount = 0;       // times a room was got back into
+ULONGLONG g_rejoinDeadline = 0;
+ULONGLONG g_rejoinNextAttempt = 0;
+constexpr ULONGLONG kRejoinWindowMs = 45000;
+constexpr ULONGLONG kRejoinRetryMs = 3000;
+
+void FailRoomRejoin(int refusal)
+{
+    g_rejoinFailed = true;
+    g_rejoinRefusal = refusal;
+    HookLog("SteamLobby: could not rejoin lobby %llu (response %d)\n",
+            static_cast<unsigned long long>(g_rejoinLobby), refusal);
+}
+
+void PumpRoomRejoin()
+{
+    if (!g_roomMode || !g_lobbyId || !g_matchmaking) {
+        g_rejoinLobby = 0;
+        g_rejoinFailed = false;
+        return;
+    }
+    const ULONGLONG now = GetTickCount64();
+    if (!g_rejoinLobby) {
+        if (g_api.GetNumLobbyMembers(g_matchmaking, g_lobbyId) > 0) return;
+        g_rejoinLobby = g_lobbyId;
+        g_rejoinFailed = false;
+        g_rejoinRefusal = 0;
+        g_rejoinDeadline = now + kRejoinWindowMs;
+        g_rejoinNextAttempt = now;
+        HookLog("SteamLobby: Steam dropped us from lobby %llu; rejoining\n",
+                static_cast<unsigned long long>(g_lobbyId));
+    }
+    if (g_rejoinFailed || g_pendingCall == PendingCall::Rejoin) return;
+    if (now >= g_rejoinDeadline) {
+        FailRoomRejoin(0);
+        return;
+    }
+    if (now < g_rejoinNextAttempt) return;
+    // A lobby search still waiting on Steam gives way, as it does to Create.
+    if (g_pendingCall == PendingCall::Search) {
+        g_pendingCall = PendingCall::None;
+        g_pendingHandle = 0;
+    }
+    if (g_pendingCall != PendingCall::None) return;
+    g_rejoinNextAttempt = now + kRejoinRetryMs;
+    const SteamAPICall_t call = g_api.JoinLobby(g_matchmaking, g_rejoinLobby);
+    if (!call) return; // Steam took no request; tried again shortly
+    g_pendingHandle = call;
+    g_pendingCall = PendingCall::Rejoin;
+}
+
+// The answer to PumpRoomRejoin's request.
+void PumpRoomRejoinResult()
+{
+    LobbyEnter_t result = {};
+    if (!TakeCallResult(result, k_iCallbackLobbyEnter)) return; // or failed: tried again
+    g_pendingCall = PendingCall::None;
+    g_pendingHandle = 0;
+    const bool entered = result.m_EChatRoomEnterResponse == 1 && result.m_ulSteamIDLobby;
+    if (!g_rejoinLobby || g_lobbyId != g_rejoinLobby) {
+        // The room was left while Steam was answering.
+        if (entered) g_api.LeaveLobby(g_matchmaking, result.m_ulSteamIDLobby);
+        return;
+    }
+    if (!entered) {
+        HookLog("SteamLobby: lobby %llu refused the rejoin (response %u)\n",
+                static_cast<unsigned long long>(g_rejoinLobby),
+                static_cast<unsigned>(result.m_EChatRoomEnterResponse));
+        // Gone, not allowed, full, banned, limited account, blocked: asking
+        // again changes nothing. Anything else may be Steam still coming back.
+        switch (result.m_EChatRoomEnterResponse) {
+        case 2: case 3: case 4: case 6: case 7: case 10: case 11:
+            FailRoomRejoin(static_cast<int>(result.m_EChatRoomEnterResponse));
+            break;
+        default:
+            break;
+        }
+        return;
+    }
+    const int capacity = RoomCapacity(g_lobbyId);
+    const int members = g_api.GetNumLobbyMembers(g_matchmaking, g_lobbyId);
+    if (capacity && members > capacity) {
+        // Someone took the place meanwhile (we are in on the listing headroom).
+        g_api.LeaveLobby(g_matchmaking, g_lobbyId);
+        FailRoomRejoin(4);
+        return;
+    }
+    g_rejoinLobby = 0;
+    ++g_rejoinCount;
+    // What a member publishes went with the membership.
+    g_pingLocationPublished = false;
+    g_nextPingLocationAttempt = 0;
+    PublishLobbyRichPresence();
+    HookLog("SteamLobby: rejoined lobby %llu (%d members)\n",
+            static_cast<unsigned long long>(g_lobbyId), members);
+}
+
 } // namespace
 
 // [Network] SteamRelayOnly, read from Timestone.ini once: the settings screen
@@ -1500,10 +1680,14 @@ void SteamLobby_Pump()
             // TakeCallResult clears the pending call when the Steam request fails.
             SteamLobby_Search();
         }
+    } else if (g_pendingCall == PendingCall::Rejoin) {
+        PumpRoomRejoinResult();
     }
 
     PumpQueuedJoinRequest();
+    PumpRoomRejoin();
 
+    LogRoomMembership();
     PumpRoomOwner();
     PumpPingLocation();
     RefreshResultPings();
@@ -1878,7 +2062,8 @@ int SteamLobby_GetLastJoinRefusal() { return g_lastJoinRefusal; }
 int SteamLobby_GetPendingKind()
 {
     if (LocalLobby_Enabled()) return 0;
-    return static_cast<int>(g_pendingCall);
+    // Getting back into the room is not something the screens wait on.
+    return g_pendingCall == PendingCall::Rejoin ? 0 : static_cast<int>(g_pendingCall);
 }
 
 int SteamLobby_GetResultMemberCount(size_t index)
@@ -1924,6 +2109,8 @@ void SteamRoom_SetMode(bool enabled)
         g_api.RegisterCallback(&g_lobbyChatMsgCallback, k_iCallbackLobbyChatMsg);
         g_api.RegisterCallback(&g_connectionStatusCallback,
                                k_iCallbackSteamNetConnectionStatusChanged);
+        for (SteamLinkLogCallback& callback : g_steamLinkLogCallbacks)
+            g_api.RegisterCallback(&callback, callback.GetICallback());
         g_roomCallbacksRegistered = true;
     }
     if (enabled && !g_localSteamId && g_api.GetUserInterface && g_api.GetSteamID &&
@@ -2023,9 +2210,21 @@ void SteamRoom_Leave()
     }
     g_lobbyId = 0;
     g_isHost = false;
+    g_rejoinLobby = 0; // an answer still on its way is undone when it comes
+    g_rejoinFailed = false;
     g_pingLocationPublished = false;
     g_chatTail.store(g_chatHead.load(std::memory_order_acquire), std::memory_order_release);
 }
+
+int SteamRoom_RejoinState()
+{
+    if (LocalLobby_Enabled() || !g_roomMode || !g_lobbyId || g_rejoinLobby != g_lobbyId) return 0;
+    return g_rejoinFailed ? 2 : 1;
+}
+
+int SteamRoom_RejoinRefusal() { return g_rejoinRefusal; }
+
+uint32_t SteamRoom_RejoinCount() { return g_rejoinCount; }
 
 int SteamRoom_GetMemberCount()
 {

@@ -107,6 +107,18 @@ void SteamRoom_Create(SteamLobbyType type, int maxMembers, int slotCount, const 
 // Why the last SteamRoom_Create made no lobby; empty when no reason is known.
 const char* SteamRoom_GetCreateFailure();
 void SteamRoom_Leave();
+// Steam drops a member from its lobbies when the client loses Steam's servers
+// for a while. The room is then entered again by itself, under the same id,
+// and until that is settled it reads as having no members and no data.
+// 0 = in the room (or in none), 1 = getting back in, 2 = could not: the
+// caller leaves the room (SteamRoom_Leave) when it suits.
+int SteamRoom_RejoinState();
+// Steam's EChatRoomEnterResponse that ended it (2 = the lobby is gone,
+// 4 = full), 0 when it simply never answered.
+int SteamRoom_RejoinRefusal();
+// Goes up each time a room was got back into: what the member published
+// (SteamRoom_SetLocalData) went with the old membership and is to be set again.
+uint32_t SteamRoom_RejoinCount();
 int SteamRoom_GetMemberCount();
 uint64_t SteamRoom_GetMember(int index);
 uint64_t SteamRoom_GetOwner();

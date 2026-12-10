@@ -927,6 +927,9 @@ void SteamRoomService::RefreshRoom()
         room_ = next;
         return;
     }
+    // Dropped by Steam and on the way back in: the lobby reads as empty, so
+    // the room stays as it last was.
+    if (room_.inRoom && SteamRoom_RejoinState() != 0) return;
     next.inRoom = true;
     next.id = SteamRoom_GetLobbyId();
     snprintf(next.settings.name, sizeof(next.settings.name), "%s", SteamRoom_GetData("name"));
@@ -1292,6 +1295,41 @@ void SteamRoomService::Pump()
         pendingCharSelectOnly_ = -1;
         HookLog("LobbyRoom: entered room %llu (%d members)\n",
                 static_cast<unsigned long long>(room_.id), room_.memberCount);
+    }
+
+    // Steam dropped us from the room (its servers were out of reach for a
+    // while); it is entered again without the player doing anything.
+    const int rejoin = SteamRoom_RejoinState();
+    if (rejoin == 1 && rejoinState_ == 0 && room_.inRoom)
+        AddChat("", "Lost connection to the lobby. Rejoining...", true);
+    rejoinState_ = rejoin;
+    if (const uint32_t count = SteamRoom_RejoinCount(); count != rejoinCount_) {
+        rejoinCount_ = count;
+        if (inRoom && room_.inRoom) {
+            // What we had published went with the old membership.
+            PublishLocal();
+            char value[8];
+            snprintf(value, sizeof(value), "%d", local_.icon);
+            SteamRoom_SetLocalData(kIconKey, value);
+            snprintf(value, sizeof(value), "%d", local_.stage + 1);
+            SteamRoom_SetLocalData(kStageKey, value);
+            AddChat("", "Rejoined the lobby.", true);
+            RefreshRoom();
+            HookLog("LobbyRoom: back in room %llu (%d members)\n",
+                    static_cast<unsigned long long>(room_.id), room_.memberCount);
+        }
+    }
+    // It could not be: the room is left, once no match depends on it (leaving
+    // closes the match connection too).
+    if (rejoin == 2 && room_.inRoom && local_.status != MemberStatus::Fighting) {
+        const int refusal = SteamRoom_RejoinRefusal();
+        HookLog("LobbyRoom: left room %llu; it could not be rejoined (response %d)\n",
+                static_cast<unsigned long long>(room_.id), refusal);
+        Leave();
+        SetError(refusal == 2 ? "Lost connection to the lobby.\nIt has since closed."
+                 : refusal == 4 ? "Lost connection to the lobby.\nIt is full now."
+                 : "Lost connection to the lobby.\nCould not rejoin it.");
+        return;
     }
 
     if (inRoom || room_.inRoom) {

@@ -174,6 +174,10 @@ private:
     uint64_t invitedRoom_ = 0; // room to move to (see HoldRoomChange)
     bool holdRoomChange_ = false;
     bool publishedOnce_ = false;
+    // Steam dropped us from the room and it is being entered again
+    // (SteamRoom_RejoinState); the room is shown as it last was meanwhile.
+    int rejoinState_ = 0;
+    uint32_t rejoinCount_ = 0;
     bool liveAdvertised_ = false;
     // Host icon last written to the lobby's data, and for which room.
     int hostIconPublished_ = -1;
