@@ -6,20 +6,30 @@
 //
 // A frame window is every state a digital input held between two game reads,
 // the state at the previous read included. Given what the game was shown last
-// frame (p), the window's OR (was it ever down) and AND (was it always down):
+// frame (p), the window's OR (was it ever down) and the state at this read:
 //
-//   reported = (~p & OR) | (p & AND)
+//   reported = (~p & OR) | (p & current)
 //
-// An input that was up is reported down if it went down at any point; one
-// that was down is reported up if it went up at any point; otherwise it is
-// whatever it is. With no pulse inside the window this is the current state,
-// so nothing changes for inputs held longer than a frame.
+// An input that was up is reported down if it went down at any point, so a
+// tap between two reads is kept. One that was down is reported as it is now:
+// let go and pressed again inside the window, it stays down. A release is not
+// kept, because a switch that bounces (down 4 ms, up 6 ms, down) would then
+// be shown as two presses whenever a read fell inside the bounce; a person
+// cannot let go and press again inside one frame. Merged() counts those.
 namespace InputLatchLogic {
 
 template<typename T>
-constexpr T Report(T previous, T anyDown, T allDown)
+constexpr T Report(T previous, T anyDown, T current)
 {
-    return static_cast<T>((~previous & anyDown) | (previous & allDown));
+    return static_cast<T>((~previous & anyDown) | (previous & current));
+}
+
+// The inputs Report keeps down though they were let go and pressed again
+// inside the window (allDown: down at every moment of it).
+template<typename T>
+constexpr T Merged(T previous, T allDown, T current)
+{
+    return static_cast<T>(previous & current & ~allDown);
 }
 
 // XInput window, packed into one word so the poller can merge with a single
@@ -65,10 +75,9 @@ constexpr uint64_t Merge(uint64_t window, uint16_t buttons, uint8_t left, uint8_
 
 // A trigger is digital to the game above its slot threshold (strictly greater).
 constexpr uint8_t ReportTrigger(uint8_t previous, uint8_t current, uint8_t maximum,
-                                uint8_t minimum, uint8_t threshold)
+                                uint8_t threshold)
 {
     if (previous <= threshold && maximum > threshold) return maximum;
-    if (previous > threshold && minimum <= threshold) return minimum;
     return current;
 }
 

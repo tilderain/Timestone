@@ -8,8 +8,7 @@ the gameplay hooks; Normal Launch stays native.
 
 The game reads every device once per frame, in `sPad::Pad::readPad`
 (`0x140514B90`) and `sKeyboard::updateState` (`0x1406AA1B0`). A button pressed
-and released between two reads was never seen, and a release-and-repress
-between two reads looked like one continuous hold. Frames that arrive late
+and released between two reads was never seen. Frames that arrive late
 then early (resims, input waits) shorten the gap between reads but also leave
 long ones, so this is not only a sub-16 ms problem.
 
@@ -19,15 +18,25 @@ A frame window is every state an input held from the previous read up to this
 one. With `p` the state the game was shown last frame:
 
 ```c
-shown = (~p & anyDown) | (p & allDown);
+shown = (~p & anyDown) | (p & current);
 ```
 
 An input that was up is shown down if it went down at any point in the
-window; one that was down is shown up if it went up at any point. With no
-pulse in the window this is the current state, so held inputs, and anything
-slower than a frame, are unchanged. A pulse costs at most one frame of delay
-for the transition after it, which otherwise would not have been seen at all.
-Two presses that land in the same window are still shown together.
+window, so a tap between two reads is kept. One that was down is shown as it
+is at the read: let go and pressed again inside the window, it stays down,
+as in the game without the latch. With no pulse in the window this is the
+current state, so held inputs, and anything slower than a frame, are
+unchanged. Two presses that land in the same window are still shown together.
+
+Until 0.6.97 a release inside the window was kept too (`p & allDown`). A
+tester's worn Xbox 360 pad showed why not: its buttons bounce (down 4 ms, up
+6 ms, down; 40 times in 10 minutes of play, measured at 1 ms), and whenever a
+read fell inside those 10 ms the game was shown press, release, press. That
+is 60% of bounces at 60 reads a second, against none for the game alone. The
+game summary's "let go and pressed again between two reads was kept as one
+hold" counts what the rule now absorbs. Not covered: a bounce at a release
+(a blip down after letting go is kept as a tap), and reads a few ms apart on
+catch-up frames, which see a bounce as two presses with or without a latch.
 
 Applied to: XInput buttons including the D-pad, XInput triggers (digital at
 the slot threshold `slot+0x1D`), DirectInput buttons 0..31, and keyboard keys.

@@ -30,11 +30,11 @@ constexpr Pad NextRead(const Pad& shown, const Pad& current, uint64_t window,
     const InputLatchLogic::XWindow w = InputLatchLogic::Unpack(
         InputLatchLogic::Merge(window, current.buttons, current.left, current.right));
     Pad next = current;
-    next.buttons = InputLatchLogic::Report<uint16_t>(shown.buttons, w.anyDown, w.allDown);
-    next.left = InputLatchLogic::ReportTrigger(shown.left, current.left, w.maxLeft, w.minLeft,
+    next.buttons = InputLatchLogic::Report<uint16_t>(shown.buttons, w.anyDown, current.buttons);
+    next.left = InputLatchLogic::ReportTrigger(shown.left, current.left, w.maxLeft,
                                                triggerThreshold);
     next.right = InputLatchLogic::ReportTrigger(shown.right, current.right, w.maxRight,
-                                                w.minRight, triggerThreshold);
+                                                triggerThreshold);
     return next;
 }
 
@@ -170,7 +170,7 @@ inline uint32_t NextButtons(uint32_t shown, uint32_t end, const DeviceEvent* eve
         else if (events[i].offset == DiHatOffset)
             *hat = events[i].data;
     }
-    return InputLatchLogic::Report(shown, window.anyDown, window.allDown);
+    return InputLatchLogic::Report(shown, window.anyDown, window.state);
 }
 
 // The keyboard's part of the logical input: sGameConfig (0x140251F10) gives
@@ -205,7 +205,7 @@ inline InputLatchLogic::Keys NextKeys(const InputLatchLogic::Keys& shown,
         const uint8_t key = events[i].offset < 256 ? keyOfOffset[events[i].offset] : 0;
         if (key) window.Event(Keys::Bit(key), (events[i].data & 0x80) != 0);
     }
-    Keys next = InputLatchLogic::Report(shown, window.anyDown, window.allDown);
+    Keys next = InputLatchLogic::Report(shown, window.anyDown, window.state);
     const uint32_t sides = next.w[5]; // 0xA0..0xA5: left and right Shift, Ctrl, Alt
     next.w[0] &= ~(7u << 0x10);       // 0x10..0x12: Shift, Ctrl, Alt
     if (sides & 0x03) next.w[0] |= 1u << 0x10;

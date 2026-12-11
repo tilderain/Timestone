@@ -19,9 +19,9 @@ using namespace InputLatchLogic;
 static Pad LatchRead(const Pad& shown, uint64_t sampled, const Pad& now, uint8_t threshold) {
     const XWindow w = Unpack(Merge(sampled, now.buttons, now.left, now.right));
     Pad out = now;
-    out.buttons = Report<uint16_t>(shown.buttons, w.anyDown, w.allDown);
-    out.left = ReportTrigger(shown.left, now.left, w.maxLeft, w.minLeft, threshold);
-    out.right = ReportTrigger(shown.right, now.right, w.maxRight, w.minRight, threshold);
+    out.buttons = Report<uint16_t>(shown.buttons, w.anyDown, now.buttons);
+    out.left = ReportTrigger(shown.left, now.left, w.maxLeft, threshold);
+    out.right = ReportTrigger(shown.right, now.right, w.maxRight, threshold);
     return out;
 }
 
@@ -112,9 +112,9 @@ int main() {
         hat = 0xFFFFFFFF;
         assert(NextButtons(1u << 3, 0, nullptr, 0, &hat) == 0 && hat == 0xFFFFFFFF);
         assert(NextButtons(1u << 3, 1u << 3, nullptr, 0, &hat) == 1u << 3);
-        // Let go and pressed again inside the window: one frame up.
+        // Let go and pressed again inside the window: stays down.
         const DeviceEvent again[] = {{DiButtonOffset, 0}, {DiButtonOffset, 0x80}};
-        assert(NextButtons(1, 1, again, 2, &hat) == 0);
+        assert(NextButtons(1, 1, again, 2, &hat) == 1);
     }
     // Keyboard: the keys bound to actions, by the game's offset-to-key table.
     {

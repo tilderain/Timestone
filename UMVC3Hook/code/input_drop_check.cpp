@@ -35,6 +35,7 @@ int g_lines = 0;
 // Keyboard, DirectInput: this game's windows.
 struct EventCounts { uint32_t presses, lost, afterGap, incomplete; };
 EventCounts g_events[2] = {};
+uint32_t g_merged = 0;
 
 double NowMs()
 {
@@ -169,6 +170,12 @@ void InputDropCheck_Events(InputDropDevice device, InputDropWindow window, uint3
                 firstLost, readGapMs);
 }
 
+void InputDropCheck_Merged(uint32_t count)
+{
+    if (!kInputDropCheck || !Netplay_IsActive()) return;
+    g_merged += count;
+}
+
 void InputDropCheck_Frame(int32_t frame, int32_t delay, uint32_t collected, uint32_t scheduled)
 {
     if (!kInputDropCheck) return;
@@ -193,12 +200,14 @@ void InputDropCheck_LogGameSummary()
             "the latch kept them, %u not shown (%u of them a second press between two reads) | "
             "keyboard: %u presses, %u not shown, %u reads not latched (+%u after a gap) | "
             "DirectInput pads: %u presses, %u not shown, %u reads not latched (+%u after a gap) | "
+            "%u times a button let go and pressed again between two reads was kept as one hold | "
             "%u of %u frames play something other than what they collected from the pad\n",
             total.presses - g_atSummary.presses, total.kept - g_atSummary.kept, missed, second,
             g_events[0].presses, g_events[0].lost, g_events[0].incomplete, g_events[0].afterGap,
             g_events[1].presses, g_events[1].lost, g_events[1].incomplete, g_events[1].afterGap,
-            g_frameMisses, g_frames);
+            g_merged, g_frameMisses, g_frames);
     g_events[0] = g_events[1] = {};
+    g_merged = 0;
     g_atSummary = total;
     g_frames = 0;
     g_frameMisses = 0;

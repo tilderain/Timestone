@@ -310,7 +310,11 @@ void __fastcall CnvWinPad(uintptr_t pad, uintptr_t slot)
         uint32_t end = window.Finish(current);
         uint32_t shown = current;
         if (continuing && complete)
-            shown = Report(state.shown, window.anyDown, window.allDown);
+        {
+            shown = Report(state.shown, window.anyDown, current);
+            if (const uint32_t merged = Merged(state.shown, window.allDown, current))
+                InputDropCheck_Merged(__builtin_popcount(merged));
+        }
         else
             end = current;
         if (shown != current) {
@@ -387,7 +391,11 @@ void LatchKeyboard(uintptr_t self, uint32_t* held)
                               keyboard.valid ? static_cast<uint32_t>(now - keyboard.tick) : 0);
     }
     if (continuing && complete) {
-        const Keys shown = Report(previous, window.anyDown, window.allDown);
+        const Keys shown = Report(previous, window.anyDown, current);
+        const Keys merged = Merged(previous, window.allDown, current);
+        uint32_t mergedCount = 0;
+        for (uint32_t word : merged.w) mergedCount += __builtin_popcount(word);
+        if (mergedCount) InputDropCheck_Merged(mergedCount);
         if (kInputDropCheck) {
             const auto result = keyboard.presses.Finish(previous, shown, end);
             InputDropCheck_Events(InputDropDevice::Keyboard, InputDropWindow::Latched, result.presses,
@@ -452,11 +460,15 @@ void InputLatch_XInput(uint64_t slotBase, XInputState* state)
         const XWindow window = Unpack(Merge(sampled, state->wButtons, state->bLeftTrigger,
                                             state->bRightTrigger));
         const uint8_t threshold = *reinterpret_cast<const uint8_t*>(slotBase + SlotTriggerThreshold);
-        const uint16_t buttons = Report<uint16_t>(slot.buttons, window.anyDown, window.allDown);
-        const uint8_t left = ReportTrigger(slot.left, state->bLeftTrigger, window.maxLeft,
-                                           window.minLeft, threshold);
-        const uint8_t right = ReportTrigger(slot.right, state->bRightTrigger, window.maxRight,
-                                            window.minRight, threshold);
+        const uint16_t buttons = Report<uint16_t>(slot.buttons, window.anyDown, state->wButtons);
+        const uint8_t left = ReportTrigger(slot.left, state->bLeftTrigger, window.maxLeft, threshold);
+        const uint8_t right = ReportTrigger(slot.right, state->bRightTrigger, window.maxRight, threshold);
+        // Let go and pressed again since the last read: kept down, and counted.
+        const uint32_t merged =
+            __builtin_popcount(Merged<uint16_t>(slot.buttons, window.allDown, state->wButtons)) +
+            (slot.left > threshold && state->bLeftTrigger > threshold && window.minLeft <= threshold) +
+            (slot.right > threshold && state->bRightTrigger > threshold && window.minRight <= threshold);
+        if (merged) InputDropCheck_Merged(merged);
         if (buttons != state->wButtons || left != state->bLeftTrigger || right != state->bRightTrigger) {
             NoteRecovered("XInput", buttons | left << 16 | right << 24,
                           state->wButtons | state->bLeftTrigger << 16 | state->bRightTrigger << 24);

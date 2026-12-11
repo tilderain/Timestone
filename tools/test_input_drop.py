@@ -112,6 +112,9 @@ int main()
         e.Begin(); e.Down(A);
         r = e.Finish(0, A, A);
         assert(r.presses == 1 && r.lost == 1);
+        e.Reset(); e.Begin(); e.Down(A);            // let go and pressed again, kept as one hold: merged, not lost
+        r = e.Finish(A, A, A);
+        assert(r.presses == 1 && r.lost == 0);
         struct Wide { uint32_t w[8];                // the keyboard's mask shape
             Wide operator|(const Wide& b) const { Wide r; for (int i = 0; i < 8; ++i) r.w[i] = w[i] | b.w[i]; return r; }
             Wide operator&(const Wide& b) const { Wide r; for (int i = 0; i < 8; ++i) r.w[i] = w[i] & b.w[i]; return r; }
@@ -145,6 +148,7 @@ class InputDropTests(unittest.TestCase):
         self.assertIn("InputDropCheck_Read(user,", latch)
         self.assertIn("InputDropCheck_Events(InputDropDevice::Keyboard, InputDropWindow::Latched,", latch)
         self.assertIn("InputDropCheck_Events(InputDropDevice::DirectInput, InputDropWindow::Latched,", latch)
+        self.assertEqual(latch.count("InputDropCheck_Merged("), 3)
         self.assertIn("InputDropCheck_Frame(g_netFrameCount,", controller)
         self.assertIn("InputDropCheck_LogGameSummary();", controller)
 
@@ -152,7 +156,7 @@ class InputDropTests(unittest.TestCase):
         header = (ROOT / "UMVC3Hook" / "code" / "input_drop_check.h").read_text()
         source = (ROOT / "UMVC3Hook" / "code" / "input_drop_check.cpp").read_text()
         self.assertIn("constexpr bool kInputDropCheck = true;", header)
-        self.assertEqual(source.count("if (!kInputDropCheck"), 5)
+        self.assertEqual(source.count("if (!kInputDropCheck"), 6)
 
 
 if __name__ == "__main__":

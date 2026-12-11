@@ -42,6 +42,9 @@ enum class InputDropDevice : uint8_t { Keyboard, DirectInput };
 enum class InputDropWindow : uint8_t { Latched, AfterGap, Incomplete };
 void InputDropCheck_Events(InputDropDevice device, InputDropWindow window, uint32_t presses,
                            uint32_t lost, int firstLost, uint32_t readGapMs);
+// Game thread, at any device's read: presses the latch kept as one hold (let
+// go and pressed again between two reads; on a worn pad, switch bounce).
+void InputDropCheck_Merged(uint32_t count);
 // Game thread, at the end of a live netplay frame: what it collected from
 // the pad and what the frame it is scheduled on will play.
 void InputDropCheck_Frame(int32_t frame, int32_t delay, uint32_t collected, uint32_t scheduled);

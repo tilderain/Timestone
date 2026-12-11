@@ -122,6 +122,8 @@ private:
 // that begins and ends inside a window whose read has to show the input going
 // up (it was shown down the read before). A press still held when the window
 // closes without having been shown is carried, and shown by the next read.
+// A press of an input shown down before and after is not lost but merged into
+// that hold by the latch's rule, which counts those itself.
 template<typename Mask>
 struct EventPresses {
     Mask once{}, twice{}, carried{};
@@ -141,7 +143,7 @@ struct EventPresses {
             carried = next;
             return result;
         }
-        const Mask unseen = (once | carried) & ~((shown & ~previousShown) | next);
+        const Mask unseen = (once | carried) & ~(shown | next);
         const Mask doubled = twice | (once & carried);
         result.presses = Bits(once) + Bits(twice);
         result.lost = Bits(unseen) + Bits(doubled);
