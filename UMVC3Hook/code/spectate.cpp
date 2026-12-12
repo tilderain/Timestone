@@ -337,6 +337,7 @@ Avoid g_avoid[kMaxLinks] = {};
 
 Link* FindLink(uint64_t id)
 {
+    if (!id) return nullptr;
     for (Link& link : g_links)
         if (link.id == id) return &link;
     return nullptr;
@@ -742,28 +743,26 @@ uint64_t ChooseUpstream(const SpectateRoom& room, const SpectateRoomMember& self
     const auto connected = [](uint64_t id) { return SteamRoom_SpecState(id) == 2; };
     const SpectateRoomMember* current = g_upstream ? member(g_upstream) : nullptr;
     if (current && !eligible(*current, true)) current = nullptr;
-    // A source we are already being fed by stays.
-    if (current && connected(current->id)) return current->id;
-    // Otherwise players first, then spectators in the order they arrived;
-    // and among those, one whose link is already up beats one still dialling
-    // (links to both players are opened ahead of time, see Spectate_Pump).
+    // Keep a pending dial too. Switching mid-handshake can make Steam process
+    // a second P2P signal on a fighting player's networking thread.
+    if (current) return current->id;
+    // Reuse a live link first. For new links prefer an earlier viewer so
+    // late joins normally don't touch either player's Steam sockets.
     const SpectateRoomMember* best = nullptr;
-    const SpectateRoomMember* bestConnected = nullptr;
-    for (int pass = 0; pass < 2; ++pass) {
-        for (int i = 0; i < room.count; ++i) {
-            const SpectateRoomMember& candidate = room.members[i];
-            if ((candidate.watchSlot >= 0) != (pass == 1)) continue;
-            if (!eligible(candidate, false)) continue;
-            const auto earlier = [&](const SpectateRoomMember* other) {
-                return !other || ((other->watchSlot >= 0) == (pass == 1) &&
-                                  (pass == 1 ? Before(candidate, *other) : candidate.id < other->id));
-            };
-            if (earlier(best)) best = &candidate;
-            if (connected(candidate.id) && earlier(bestConnected)) bestConnected = &candidate;
+    for (int i = 0; i < room.count; ++i) {
+        const SpectateRoomMember& candidate = room.members[i];
+        if (!eligible(candidate, false)) continue;
+        if (best) {
+            if (connected(candidate.id) != connected(best->id)) {
+                if (!connected(candidate.id)) continue;
+            } else if ((candidate.watchSlot >= 0) != (best->watchSlot >= 0)) {
+                if (candidate.watchSlot < 0) continue;
+            } else if (candidate.watchSlot >= 0 ? !Before(candidate, *best) : candidate.id >= best->id) {
+                continue;
+            }
         }
+        best = &candidate;
     }
-    if (bestConnected) return bestConnected->id;
-    if (current) return current->id; // still dialling, and nobody else is further along
     return best ? best->id : 0;
 }
 
@@ -1401,22 +1400,8 @@ uint64_t Spectate_Pump(const SpectateRoom& room)
         g_statFeedLost = g_noFeedSince && now - g_noFeedSince > 2000;
     }
 
-    // Links are opened ahead of need, between a setup's two players and
-    // everyone watching it, as soon as there is someone watching: by the time
-    // the match is running a spectator has both players to choose from, and
-    // a link that will not come up costs it nothing. An idle link carries
-    // only keep-alives; the feed still goes to one spectator per player.
-    if (self) {
-        const int watched = watching && self->watchSlot == g_slot ? g_slot : -1;
-        for (int i = 0; i < room.count; ++i) {
-            const SpectateRoomMember& other = room.members[i];
-            if (other.id == room.localId) continue;
-            const bool theirPlayer = watched >= 0 && other.slot == watched;
-            const bool ourWatcher = self->slot >= 0 && other.watchSlot == self->slot;
-            if (theirPlayer || ourWatcher) WantLink(other.id, now, theirPlayer);
-        }
-    }
-
+    // Don't preconnect to both players. Even relay-only setup can hold the
+    // shared Steam lock in BeginFetchNetworkConfig before we accept the call.
     // Who we feed: whoever the room says is fed by us, up to our share,
     // earliest first. The rest find someone else by the same rule.
     for (Link& link : g_links) link.child = false;
