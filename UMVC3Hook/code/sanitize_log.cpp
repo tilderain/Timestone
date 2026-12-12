@@ -107,7 +107,6 @@ bool RewriteLine(View line, std::string& out)
         middle("LobbyFlow: launching match vs ", " as P", "<name>") ||
         middle("LocalLobby: test lobby enabled (", ", id=", "<name>") ||
         hardware("Input: controller \"", "\" ") ||
-        hardware("Environment: processor \"", "\" logical cores=") ||
         hardware("D3D9Ex: adapter \"", "\" driver "))
         return true;
     if (line.starts_with("LobbyRoom:   ")) {

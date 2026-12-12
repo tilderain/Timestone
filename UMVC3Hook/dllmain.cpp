@@ -259,18 +259,9 @@ void HookLogFlush()
 // Writes out what is buffered, then opens the log in whatever the system uses
 // for .log files. The shell call runs on its own thread: file-association work
 // must never run inside EndScene or a game tick.
-struct LogViewerRequest { char path[MAX_PATH]; bool sanitize; };
-
 static DWORD WINAPI HookLogOpenThread(LPVOID parameter)
 {
-	auto* request = static_cast<LogViewerRequest*>(parameter);
-	char* path = request->path;
-	if (request->sanitize && !SanitizeLog_Export(path, MAX_PATH)) {
-		delete request;
-		MessageBoxA(nullptr, "Could not export the sanitized log. The original was not opened.",
-			"Timestone", MB_OK | MB_ICONWARNING);
-		return 0;
-	}
+	char* path = static_cast<char*>(parameter);
 	const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
 	SHELLEXECUTEINFOA open = {};
 	open.cbSize = sizeof(open);
@@ -280,24 +271,24 @@ static DWORD WINAPI HookLogOpenThread(LPVOID parameter)
 	open.nShow = SW_SHOWNORMAL;
 	ShellExecuteExA(&open);
 	if (SUCCEEDED(com)) CoUninitialize();
-	delete request;
+	delete[] path;
 	return 0;
 }
 
 // `waitMs`: how long to wait for the viewer to be started. A caller about to
 // end the process must wait, or the shell call dies with it.
-static bool HookLogOpenInViewerImpl(DWORD waitMs, bool sanitize = false)
+static bool HookLogOpenInViewerImpl(DWORD waitMs)
 {
-	auto* request = new LogViewerRequest{{}, sanitize};
+	char* path = new char[MAX_PATH]();
 	AcquireSRWLockExclusive(&g_hookLogLock);
-	const bool flushed = HookLogFlushLocked();
-	const DWORD length = g_hookLogFilename[0] && (flushed || !sanitize)
-		? GetFullPathNameA(g_hookLogFilename, MAX_PATH, request->path, nullptr) : 0;
+	HookLogFlushLocked();
+	const DWORD length = g_hookLogFilename[0]
+		? GetFullPathNameA(g_hookLogFilename, MAX_PATH, path, nullptr) : 0;
 	ReleaseSRWLockExclusive(&g_hookLogLock);
 	HANDLE thread = length && length < MAX_PATH
-		? CreateThread(nullptr, 0, HookLogOpenThread, request, 0, nullptr) : nullptr;
+		? CreateThread(nullptr, 0, HookLogOpenThread, path, 0, nullptr) : nullptr;
 	if (!thread) {
-		delete request;
+		delete[] path;
 		return false;
 	}
 	if (waitMs) WaitForSingleObject(thread, waitMs);
@@ -308,11 +299,6 @@ static bool HookLogOpenInViewerImpl(DWORD waitMs, bool sanitize = false)
 bool HookLogOpenInViewer()
 {
 	return HookLogOpenInViewerImpl(0);
-}
-
-bool HookLogOpenSanitized()
-{
-	return HookLogOpenInViewerImpl(0, true);
 }
 
 // The Esc menu's "Send Log to Developer": the log is written out, a sanitized

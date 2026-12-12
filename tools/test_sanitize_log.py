@@ -17,7 +17,7 @@ Replay: recording game 2 as 2026-12-11_20-30-36_Player_vs_OtherGuy_P1
 Spectate: feed source is now 76561198000000001
 A line nobody listed: Other Guy beat Player, not Players
 Input: controller "C:\Users\Player" 045E:02FF XInput
-Input: controller "Controller (Qanba Obsidian 2 Arcade Joystick)" 2C22:2703 XInput
+Environment: processor "AMD Ryzen 7 5800X 8-Core Processor             " signature=0x00A20F12 microcode=0x00000000/0x0A20120E logical cores=16 memory=32692 MB
 Environment: 2 DLLs from outside Windows and the game (of 9 loaded): DINPUT8.dll, C:\Program Files (x86)\Steam\overlay.dll
 D3D9Ex: d3d9.dll is not the system one (C:\Users\Player\Games (x86)\d3d9.dll)
 D3D9Ex: adapter "AMD Radeon RX 6800" driver atidx9loader64.dll vendor=0x1002 device=0x73BF d3d9on12=0 d3d12=0 dxvk=0 driver_version=32.0.21001.9024
