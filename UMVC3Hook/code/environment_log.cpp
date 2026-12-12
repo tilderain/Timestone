@@ -31,8 +31,20 @@ void LogProcessor()
     MEMORYSTATUSEX memory = {};
     memory.dwLength = sizeof(memory);
     GlobalMemoryStatusEx(&memory);
-    HookLog("Environment: processor \"%s\" logical cores=%lu memory=%llu MB\n",
-            *name ? name : "unknown", GetActiveProcessorCount(ALL_PROCESSOR_GROUPS),
+    // The exact chip and its microcode: crash reports where a register changed
+    // with nothing writing it are compared across machines by these.
+    unsigned signature = 0;
+    if (__get_cpuid(1, &regs[0], &regs[1], &regs[2], &regs[3])) signature = regs[0];
+    // Eight bytes; the running revision is the high half on Intel and the low
+    // half on AMD, so both are printed.
+    uint32_t microcode[2] = {};
+    DWORD microcodeSize = sizeof(microcode);
+    RegGetValueA(HKEY_LOCAL_MACHINE, "HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0",
+                 "Update Revision", RRF_RT_REG_BINARY, nullptr, microcode, &microcodeSize);
+    HookLog("Environment: processor \"%s\" signature=0x%08X microcode=0x%08X/0x%08X "
+            "logical cores=%lu memory=%llu MB\n",
+            *name ? name : "unknown", signature, static_cast<unsigned>(microcode[1]),
+            static_cast<unsigned>(microcode[0]), GetActiveProcessorCount(ALL_PROCESSOR_GROUPS),
             static_cast<unsigned long long>(memory.ullTotalPhys >> 20));
 }
 

@@ -1928,6 +1928,7 @@ void RollbackUnit_SaveSnapshot(int32_t frame, std::shared_ptr<RollbackUnitSnapsh
     for (size_t i = 0; unitGuard.manager && i < manifest.members.size(); ++i) {
         const Identity owner = manifest.members[i];
         if (owner.kind != Kind::Shot || owner.extent < ShotCpuCommonSize) continue;
+        RollbackUnitFailureScope shotScope("shot.dependencies.capture", owner.object, owner.id, frame);
         if (!constraintAddresses) constraintAddresses = &SortedConstraints();
         VisitShotUnitReferences(owner.object, [&](size_t field, void* object) {
             LeaseUnitDependency(manifest, object, owner.object, owner.id, field, uint32_t(1) << slot, true);

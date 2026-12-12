@@ -1364,6 +1364,18 @@ LONG HandleException(PEXCEPTION_POINTERS info, bool catastrophicOnly, const char
         }
 
         ResolveAddress(file, "fault: ", context->Rip);
+        // Keep the faulting instruction even when the exact build is unavailable.
+        if (IsExecutableAddress(context->Rip)) {
+            uint8_t instruction[15]; // Maximum x86-64 instruction length.
+            SIZE_T count = 0;
+            ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<LPCVOID>(context->Rip),
+                              instruction, sizeof(instruction), &count);
+            if (count) {
+                std::fprintf(file, "bytes at RIP:");
+                for (SIZE_T i = 0; i < count; ++i) std::fprintf(file, " %02X", unsigned(instruction[i]));
+                std::fprintf(file, "\n");
+            }
+        }
         WriteNameEqualsFaultDetails(file, context);
         CrashCharacter loadedCharacters[kMaxLoadedCharacters] = {};
         const size_t loadedCharacterCount = CollectLoadedCharacters(
