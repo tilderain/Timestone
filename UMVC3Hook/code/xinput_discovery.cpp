@@ -292,7 +292,7 @@ void SearchDirectInputAgain(uintptr_t pad, uint32_t slot, uint32_t& flags)
     static int logged = 0;
     if (logged < 16) {
         ++logged;
-        HookLog("Input: a joystick or gamepad was plugged or pulled; pad slot %u looks for "
+        HookLog("Input: controller rescan; pad slot %u looks for "
                 "DirectInput pads again\n", slot);
     }
 }
@@ -341,6 +341,12 @@ uint8_t __fastcall Redetect(uintptr_t pad, uint32_t slot, uint32_t flags)
     SearchNextSlotAfterDirectInputPad(pad, slot, flags);
     return found;
 }
+}
+
+void XInputDiscovery_RequestRescan()
+{
+    for (auto& generation : generations) ++generation;
+    padsChanged.store(true);
 }
 
 void XInputDiscovery_Init()

@@ -51,6 +51,7 @@ void Native_FocusGameWindow();
 // Makes sPad start polling its controller slots (see the definition). Safe to
 // call every frame; needed by the native main menu as well as the lobby.
 void Native_EnsurePadSlotsActive();
+bool Native_HasLobbyPad();
 
 // One line for the log at match launch: which sPad slots hold a controller,
 // by which API the game reads each, and whether the lobby has been reading

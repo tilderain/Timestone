@@ -922,6 +922,8 @@ XInputGetStateFn g_xinputGetState = nullptr;
 bool g_xinputLoadTried = false;
 uint32_t g_xinputNextProbe[4] = {};
 bool g_xinputLogged = false;
+unsigned g_fallbackUsers = 0;
+bool g_hasLobbyPad = false;
 constexpr uint32_t kXInputReprobeFrames = 120; // absent users are slow to query
 constexpr SHORT kStickThreshold = 16000;
 
@@ -944,10 +946,17 @@ uint32_t ReadXInputMask()
     for (DWORD user = 0; user < 4; ++user) {
         if (g_frame < g_xinputNextProbe[user]) continue;
         XInputPadState state = {};
-        if (g_xinputGetState(user, &state) != ERROR_SUCCESS) {
+        const DWORD result = g_xinputGetState(user, &state);
+        const unsigned bit = 1u << user;
+        if ((!g_xinputNextProbe[user] && !(g_fallbackUsers & bit)) ||
+            ((g_fallbackUsers & bit) != 0) != (result == ERROR_SUCCESS))
+            HookLog("LobbyNative: XInput fallback user=%lu result=%lu\n", user, result);
+        if (result != ERROR_SUCCESS) {
+            g_fallbackUsers &= ~bit;
             g_xinputNextProbe[user] = g_frame + kXInputReprobeFrames;
             continue;
         }
+        g_fallbackUsers |= bit;
         const WORD b = state.buttons;
         if (b & 0x0001) mask |= 0x10;       // d-pad up
         if (b & 0x0002) mask |= 0x40;       // d-pad down
@@ -984,6 +993,11 @@ void LogPadState(void* pad, const char* why)
 }
 
 } // namespace
+
+bool Native_HasLobbyPad()
+{
+    return g_hasLobbyPad;
+}
 
 // sPad only polls and re-detects a slot whose active byte is set, and that
 // byte is only ever set by sPad__redetectSlot (0x140514950). In game every
@@ -1458,6 +1472,7 @@ void Native_ReadInput(Input& input, bool textActive)
         }
         padHeld = direct;
     }
+    g_hasLobbyPad = nativeDevice || g_fallbackUsers != 0;
     if (!foreground) padHeld = 0;
 
     const KeyState keys = foreground && !g_imeKeysHeld ? ReadKeyboard(textActive) : KeyState{};

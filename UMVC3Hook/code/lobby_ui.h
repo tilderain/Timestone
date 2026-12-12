@@ -127,6 +127,11 @@ public:
 
     // Modal message dismissed with confirm.
     void ShowNotice(const char* text);
+    bool CanShowStartupTip() const
+    {
+        return screen_ == Screen::Top && screenFrame_ >= 30 && !notice_[0] && !busy_[0] &&
+               !updateActive_ && confirm_ == Confirm::None && service_.Busy() == RoomBusy::None;
+    }
     // Non-dismissable progress overlay (e.g. "Connecting to opponent...").
     // Pass nullptr to clear.
     void SetBusy(const char* text);

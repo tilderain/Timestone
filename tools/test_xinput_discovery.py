@@ -248,6 +248,14 @@ int main() {
     assert(Redetect(object, 0, 0x08) == 42 && wakes == wakesNow); // asks once a second
     runWorker();
     assert(rawListCalls == listCalls + 1); // and the worker lists only when asked
+    // Steam has a pad but the lobby has none, without a HID list change.
+    XInputDiscovery_RequestRescan();
+    assert(Redetect(object, 0, 0x08) == 0 && !padsChanged && flagsOf(0) == 0x18);
+    runWorker();
+    expectedFlags = 0x18;
+    assert(Redetect(object, 0, flagsOf(0)) == 42);
+    clearBits();
+    expectedFlags = 0x08;
     // A headset plugged in is not a pad: no search.
     rawDevices.push_back({(void*)0x28, RIM_TYPEHID, Consumer, 1});
     second();

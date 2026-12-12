@@ -29,6 +29,7 @@
 #include "gameui.h"
 #include "escmenu_imgui.h"
 #include "steam_lobby.h"
+#include "xinput_discovery.h"
 #include "steam_transport.h"
 #include "text_filter.h"
 #include "trainingboot.h"
@@ -3135,6 +3136,35 @@ void RunLobbyFrame(uint64_t titleArea)
     if (g_mainMenuReleaseAt) input = Input{};
     g_ui->Update(input);
     PumpUpdate();
+    static bool checkedSteamInput = false;
+    static ULONGLONG recheckPadAt = 0;
+    if ((!checkedSteamInput || recheckPadAt) && !g_mainMenuReleaseAt && !g_entrancePending &&
+        g_phase == Phase::Lobby && g_ui->CanShowStartupTip()) {
+        if (recheckPadAt) {
+            if (Native_HasLobbyPad()) {
+                HookLog("Steam Input: lobby pad available after rescan\n");
+                recheckPadAt = 0;
+            } else if (GetTickCount64() >= recheckPadAt) {
+                recheckPadAt = 0;
+                HookLog("Steam Input: no lobby pad after rescan\n");
+                g_ui->ShowNotice("Steam sees a controller, but Marvel hasn't detected it.\n"
+                                 "If Steam Input is enabled, try disabling it and restart.\n"
+                                 "Steam Library > Marvel 3 > Properties > Controller\n"
+                                 "Keep Steam Input enabled if your controller needs it.");
+            }
+        } else {
+            checkedSteamInput = true;
+            const auto check = SteamLobby_CheckSteamInput();
+            if (check != SteamPadCheck::None && !Native_HasLobbyPad()) {
+                XInputDiscovery_RequestRescan();
+                recheckPadAt = GetTickCount64() + 2500;
+            } else if (check == SteamPadCheck::Emulated) {
+                g_ui->ShowNotice("Steam Input is on. It can cause input lag and dropped inputs.\n"
+                                 "Please disable it, and restart.\n"
+                                 "Right-click Marvel 3 in Steam > Properties > Controller > Disable Steam Input.\n");
+            }
+        }
+    }
     if (g_ui->TakePrefsDirty()) SavePrefs(g_ui->Prefs());
     const uint32_t sfx = g_ui->TakeSfx();
     if (sfx & SFX_MATCH_FOUND) Native_FocusGameWindow();

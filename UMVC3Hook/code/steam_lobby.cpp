@@ -1536,6 +1536,61 @@ bool SteamLobby_Initialize()
     return true;
 }
 
+SteamPadCheck SteamLobby_CheckSteamInput()
+{
+    if (LocalLobby_Enabled() || !g_callbacksOnUiThread || !g_matchmaking || !g_sockets)
+        return SteamPadCheck::None;
+
+    // UMVC3's steam_api64 predates the flat Steam Input exports. Only use
+    // the exact Valve ISteamInput revision whose method order we know.
+    void* input = g_api.GetGeneric(g_api.GetClient(), g_api.GetUser(), g_api.GetPipe(), "SteamInput006");
+    if (!input) {
+        HookLog("Steam Input: SteamInput006 unavailable\n");
+        return SteamPadCheck::None;
+    }
+    void** methods = *static_cast<void***>(input);
+    const auto init = reinterpret_cast<bool (*)(void*, bool)>(methods[0]);
+    const auto shutdown = reinterpret_cast<bool (*)(void*)>(methods[1]);
+    const auto runFrame = reinterpret_cast<void (*)(void*, bool)>(methods[3]);
+    const auto inputType = reinterpret_cast<int (*)(void*, uint64_t)>(methods[37]);
+    const auto connected = reinterpret_cast<int (*)(void*, uint64_t*)>(methods[6]);
+    const auto slotForController = reinterpret_cast<int (*)(void*, uint64_t)>(methods[39]);
+    const auto remoteSession = reinterpret_cast<uint32_t (*)(void*, uint64_t)>(methods[45]);
+    const auto sessionSettings = reinterpret_cast<uint16_t (*)(void*)>(methods[46]);
+    if (!init(input, true)) {
+        HookLog("Steam Input: controller check unavailable\n");
+        return SteamPadCheck::None;
+    }
+    // Explicit update for this snapshot only, not on every Steam callback.
+    runFrame(input, true);
+    // Enumeration alone doesn't establish that Steam is emulating a pad.
+    // Match the emulated slot's ESteamInputType to this session's opt-in bits.
+    const unsigned settings = sessionSettings(input);
+    uint64_t handles[16] = {}; // STEAM_INPUT_MAX_COUNT
+    const int count = connected(input, handles);
+    SteamPadCheck check = SteamPadCheck::None;
+    for (int i = 0; i < count && i < 16; ++i) {
+        const uint64_t handle = handles[i];
+        if (!handle || remoteSession(input, handle)) continue;
+        const int slot = slotForController(input, handle);
+        const int type = inputType(input, handle);
+        unsigned family = 0;
+        switch (type) {
+        case 5: case 12: case 13: family = 0x01; break; // PS4, PS3, PS5
+        case 2: case 3:           family = 0x02; break; // Xbox 360, Xbox One
+        case 4:                   family = 0x04; break; // Generic
+        case 10:                  family = 0x08; break; // Switch Pro
+        }
+        HookLog("Steam Input: controller=%d slot=%d type=%d family=0x%X\n", i, slot, type, family);
+        if (!(settings & family)) continue;
+        if (slot >= 0 && slot < 4) check = SteamPadCheck::Emulated;
+        else if (check == SteamPadCheck::None) check = SteamPadCheck::Unassigned;
+    }
+    shutdown(input);
+    HookLog("Steam Input: session settings=0x%X connected=%d\n", settings, count);
+    return check;
+}
+
 void SteamLobby_Search()
 {
     if (LocalLobby_Enabled()) { LocalLobby_Search(); return; }
