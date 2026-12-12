@@ -321,23 +321,39 @@ int HookLogSendState()
 }
 
 // AutoUploadLogs: the session's log, sanitized, as the game is closed. Once,
-// on the thread closing the window, after the network has said goodbye; the
-// upload gives up after a few seconds and the exit watchdog starts after it.
+// after the network has said goodbye. The upload runs on a thread of its own
+// and closing waits at most five seconds for it, so a dead connection cannot
+// hold the window open; the exit watchdog starts after that.
 void HookLogTryWriteFatal(const char* text);
+static DWORD WINAPI HookLogExitUploadThread(LPVOID parameter)
+{
+	char* path = static_cast<char*>(parameter);
+	const bool sent = SanitizeLog_Export(path, MAX_PATH) && LogUpload_SendFile(LogUploadKind::Log, path);
+	HookLogTryWriteFatal(sent ? "UMVC3Hook: sanitized log sent to the developer (AutoUploadLogs)\n"
+		: "UMVC3Hook: the sanitized log could not be sent (AutoUploadLogs)\n");
+	delete[] path;
+	return 0;
+}
+
 static void HookLogUploadOnExit()
 {
 	static volatile LONG done = 0;
 	if (!LogUpload_AutoEnabled() || InterlockedExchange(&done, 1) != 0) return;
-	char path[MAX_PATH] = {};
+	char* path = new char[MAX_PATH]();
 	AcquireSRWLockExclusive(&g_hookLogLock);
 	const bool flushed = HookLogFlushLocked();
 	const DWORD length = g_hookLogFilename[0] && flushed
 		? GetFullPathNameA(g_hookLogFilename, MAX_PATH, path, nullptr) : 0;
 	ReleaseSRWLockExclusive(&g_hookLogLock);
-	if (!length || length >= MAX_PATH) return;
-	const bool sent = SanitizeLog_Export(path, MAX_PATH) && LogUpload_SendFile(LogUploadKind::Log, path);
-	HookLogTryWriteFatal(sent ? "UMVC3Hook: sanitized log sent to the developer (AutoUploadLogs)\n"
-		: "UMVC3Hook: the sanitized log could not be sent (AutoUploadLogs)\n");
+	HANDLE thread = length && length < MAX_PATH
+		? CreateThread(nullptr, 0, HookLogExitUploadThread, path, 0, nullptr) : nullptr;
+	if (!thread) {
+		delete[] path;
+		return;
+	}
+	if (WaitForSingleObject(thread, 5000) == WAIT_TIMEOUT)
+		HookLogTryWriteFatal("UMVC3Hook: the sanitized log was not sent within 5 s; closing without it (AutoUploadLogs)\n");
+	CloseHandle(thread);
 }
 
 void HookLogSendToDeveloper()
