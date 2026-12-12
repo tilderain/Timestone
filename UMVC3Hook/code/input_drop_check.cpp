@@ -37,6 +37,7 @@ int g_spacingLines = 0;
 TimelineRead g_live;
 ScheduleAudit g_schedule;
 uint32_t g_missingDirs = 0, g_newDirs = 0;
+struct Opposites { uint32_t sampled, right, left, neutral; } g_lr{};
 struct Delivery {
     uint32_t live, liveDiff, unobserved, unobservedNonzero, resim, resimDiff, lines;
     uint32_t queued, queueDiff, noQueue;
@@ -164,6 +165,18 @@ void InputDropCheck_Read(uint32_t user, uint8_t triggerThreshold,
                 "lastReadGap=%.1fms\n", Controller_GetExecutingFrame(), user, pair.first,
                 pair.second, pair.ms, pair.apart, gap);
     }
+    if (const unsigned samples = pad.HorizontalConflict()) {
+        if (samples & 0xF000) ++g_lr.sampled;
+        else {
+            if ((down & 0xC) == 8) ++g_lr.right;
+            else if ((down & 0xC) == 4) ++g_lr.left;
+            else ++g_lr.neutral;
+            if (g_lr.right + g_lr.left + g_lr.neutral <= 8)
+                HookLog("Input check: frame=%d delay=%d XInput=%u D-pad latched L+R without sampled overlap "
+                        "raw=%X shown=%X samples=%04X readGap=%.1fms\n", Controller_GetExecutingFrame(),
+                        Controller_GetDelayFrames(), user, down & 15, shown & 15, samples, gap);
+        }
+    }
     if (pad.MissingDirs() || pad.NewDirs()) {
         if (g_missingDirs + g_newDirs < 8)
             HookLog("Input check: frame=%d XInput=%u D-pad raw=%X shown=%X intermediate=%04X "
@@ -287,6 +300,8 @@ void InputDropCheck_LogGameSummary()
 {
     if (!kInputDropCheck) return;
     const Counters total = Total();
+    HookLog("Input check: XInput D-pad L+R: sampled overlap=%u, no sampled overlap ending "
+            "right=%u left=%u neutral=%u\n", g_lr.sampled, g_lr.right, g_lr.left, g_lr.neutral);
     for (unsigned user = 0; user < XUSER_MAX_COUNT; ++user) {
         if (!g_pads[user].Count().presses) continue;
         const auto& s = g_pads[user].Spacing();
@@ -335,6 +350,7 @@ void InputDropCheck_Reset()
     g_delivery = {};
     g_schedule = {};
     g_missingDirs = g_newDirs = 0;
+    g_lr = {};
     g_events[0] = g_events[1] = {};
     g_merged = 0;
     g_frames = 0;

@@ -10,6 +10,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 HARNESS = r"""
 #include "input_drop_logic.h"
 #include <cassert>
+#include <initializer_list>
 using namespace InputDropLogic;
 
 int main()
@@ -17,6 +18,20 @@ int main()
     Miss out[kInputs];
     const uint32_t A = 1u << 12;
     const uint32_t B = 1u << 13;
+    {   // Dash-block reversal: both horizontal bits latched without overlap.
+        for (uint32_t last : {4u, 8u, 6u, 10u}) {
+            Tracker t;
+            t.Read(0, 0, 0, out, kInputs);
+            t.Raw(3, (last & 4) ? 8 : 4); t.Raw(7, 0);
+            t.Read(16, last, last | 12, out, kInputs);
+            assert(t.HorizontalConflict() && !(t.HorizontalConflict() & 0xF000));
+            t.Read(32, last, last, out, kInputs);
+            assert(!t.HorizontalConflict());
+            t.Raw(35, 14); // sampled L+R with down
+            t.Read(48, last, last | 12, out, kInputs);
+            assert(t.HorizontalConflict() & (1u << 14));
+        }
+    }
     {   // Identical samples 10ms apart, different game read timing.
         for (int n = 0; n <= 2; ++n) {
             Tracker t;

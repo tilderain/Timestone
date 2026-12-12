@@ -113,6 +113,17 @@ following checkpoints rather than treating a zero miss count as proof.
   The masks use bit `1 << direction` (XInput down-right = 10, bit `0x400`).
   Neither proves a command should have succeeded. The poller and game read
   can overlap, so a sample near a boundary may fall in the adjacent window.
+- **D-pad L+R (dash-block investigation):** Wedge reported getting hit while
+  dash blocking. The old press counters couldn't catch a fast reversal where
+  both directions reached the latch but `ApplySOCD` kept left. Check `right`
+  first: the read ended on right or down/up-right, but the latch showed both
+  horizontal directions without a sample containing both. This could suppress
+  back when facing left. `left` is the mirrored case; `neutral` means neither
+  horizontal direction remained held. `sampled overlap` counts reads where a
+  sample did contain both. The first eight non-overlap examples include the
+  sampled direction bitset and raw/latched D-pad nibbles. This is before slot
+  merging and facing conversion; it cannot establish a failed block without
+  the replay, facing and hit timing. It does not cover analog stick movement.
 - **Scheduling:** compares the collected logical mask with the queued mask
   for frame + delay, then checks the first end-of-frame queue observation
   against the eventual record. Already advertised frames can win on a delay

@@ -1,6 +1,7 @@
 #include "../pch.h"
 #include "lag_diagnostics.h"
 #include "launchmenu_utils.h"
+#include "umvc3.h"
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
@@ -149,9 +150,9 @@ bool WriteReport(const ReportData& report, HANDLE file, double previousWriteMs) 
         if (n > 0) used += std::min((size_t)n, sizeof(text) - used - 1);
     };
     const double ms = 1000.0 / frequency;
-    append("LAGDIAG tid=%lu net_frame=%d window_ms=%.0f build=%s dirty=%d units=count/avg_ms/max_ms/over25",
+    append("LAGDIAG tid=%lu net_frame=%d window_ms=%.0f version=%s build=%s dirty=%d units=count/avg_ms/max_ms/over25",
            (unsigned long)report.threadId, window.frame,
-           (now - window.started) * ms, UMVC3HOOK_GIT_COMMIT, UMVC3HOOK_GIT_DIRTY);
+           (now - window.started) * ms, UMVC3HOOK_VERSION, UMVC3HOOK_GIT_COMMIT, UMVC3HOOK_GIT_DIRTY);
     for (unsigned i = 0; i < (unsigned)LagMetric::Count; ++i) {
         const auto& c = window.costs[i];
         if (c.count) append(" %s=%llu/%.3f/%.3f/%llu", names[i],

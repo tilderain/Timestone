@@ -159,6 +159,10 @@ public:
         const unsigned currentDir = 1u << (shown & 15);
         missingDirs_ = directions_ & diagonals & ~currentDir & ~(1u << (shown_ & 15));
         newDirs_ = currentDir & diagonals & ~directions_;
+        // Dash-block reports: a quick reversal can latch both directions and
+        // lose right to ApplySOCD's left priority without any button going missing.
+        // Bits 12..15 represent samples with L+R, regardless of vertical input.
+        horizontalConflict_ = (shown & 0xC) == 0xC ? directions_ : 0;
         directions_ = 1u << (down & 15);
         counters_.edges += __builtin_popcount(shown & ~shown_);
         const uint32_t merged = window_ & shown & shown_;
@@ -222,11 +226,12 @@ public:
     uint32_t Pending() const { return __builtin_popcount(owed_); }
     unsigned MissingDirs() const { return missingDirs_; }
     unsigned NewDirs() const { return newDirs_; }
+    unsigned HorizontalConflict() const { return horizontalConflict_; }
     double LastReadMs() const { return lastRead_; }
 
 private:
     ButtonSpacing spacing_;
-    unsigned directions_ = 0, missingDirs_ = 0, newDirs_ = 0;
+    unsigned directions_ = 0, missingDirs_ = 0, newDirs_ = 0, horizontalConflict_ = 0;
     void NoteCollapse(uint32_t bit, double gap)
     {
         collapsed_ |= bit;
