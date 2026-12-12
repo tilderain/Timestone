@@ -5,6 +5,9 @@
 //   POST /upload/crash   a crash report, plain or gzip, up to 1 MB
 //   POST /upload/log     a session log, plain or gzip, up to 2 MB
 //
+// Secrets (wrangler secret put): DISCORD_WEBHOOK posts a line per crash and,
+// unless DISCORD_WEBHOOK_LOGS names another channel, per log.
+//
 // Headers: x-timestone-version (the mod's version) and x-timestone-install
 // (32 hex characters the mod made up on first run; not a Steam ID).
 
@@ -83,14 +86,20 @@ export default {
       httpMetadata: { contentType: gzipped ? "application/gzip" : "text/plain" },
     });
 
-    if (kind === "crash" && env.DISCORD_WEBHOOK) {
-      ctx.waitUntil(fetch(env.DISCORD_WEBHOOK, {
+    // A line in Discord for each upload. Logs go to DISCORD_WEBHOOK_LOGS when
+    // that is set (they are many more than crashes), else to the same channel.
+    const webhook = kind === "crash"
+      ? env.DISCORD_WEBHOOK
+      : env.DISCORD_WEBHOOK_LOGS || env.DISCORD_WEBHOOK;
+    if (webhook) {
+      const size = `${Math.max(1, Math.round(bytes.byteLength / 1024))} KB`;
+      const content = kind === "crash"
+        ? crashLine(head, version, key)
+        : `Log from ${version} (${size}, install ${install.slice(0, 8)})\n\`${key}\``;
+      ctx.waitUntil(fetch(webhook, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          content: crashLine(head, version, key),
-          allowed_mentions: { parse: [] },
-        }),
+        body: JSON.stringify({ content, allowed_mentions: { parse: [] } }),
       }).catch(() => {}));
     }
     return new Response("ok");
