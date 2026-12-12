@@ -169,7 +169,7 @@ bool DecodeMember(const char* text, Member& member)
     member.team = team;
     member.wins = static_cast<int16_t>(wins < 0 ? 0 : wins > 999 ? 999 : wins);
     member.losses = static_cast<int16_t>(losses < 0 ? 0 : losses > 999 ? 999 : losses);
-    member.setWins = static_cast<int8_t>(setWins < 0 ? 0 : setWins > kMaxFirstTo ? kMaxFirstTo : setWins);
+    member.setWins = static_cast<int8_t>(setWins < 0 ? 0 : setWins > 127 ? 127 : setWins);
     member.setFormat = static_cast<int8_t>(
         status != static_cast<int>(MemberStatus::Fighting) || setFormat < 0 ||
         setFormat > kMaxFirstTo + 1 ? 0 : setFormat);

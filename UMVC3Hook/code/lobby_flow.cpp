@@ -1895,6 +1895,13 @@ void UpdateWatchInfo(const RoomState& room, int slot)
     memcpy(&g_watchInfo, &info, sizeof(info));
 }
 
+void SelectScoreText(char* out, size_t size, int firstTo, int p1, int p2)
+{
+    if (firstTo == 1) out[0] = '\0';
+    else if (firstTo > 0) snprintf(out, size, "FT%d    %d - %d", firstTo, p1, p2);
+    else snprintf(out, size, "%d - %d", p1, p2);
+}
+
 // Who is being watched, for the overlay and the in-battle name plates.
 void UpdateWatchText()
 {
@@ -1916,7 +1923,9 @@ void UpdateWatchText()
     const int firstTo = SetFirstTo(*players[0], room.settings.firstTo);
     // The set score alone: the name plates under the life bars say who is
     // playing. A first-to-1 has no score to show.
-    if (firstTo == 1)
+    if (g_charSelInMatch)
+        SelectScoreText(line, sizeof(line), firstTo, players[0]->setWins, players[1]->setWins);
+    else if (firstTo == 1)
         line[0] = '\0';
     else
         snprintf(line, sizeof(line), "%d - %d", players[0]->setWins, players[1]->setWins);
@@ -2520,8 +2529,8 @@ void UpdateMatchStart(bool cancelPressed)
 }
 
 // A player's set score over a room match in its two parts: the format
-// ("FT3"; empty for a set with no length) and the score ("0 - 0", the local
-// player's wins first). Both empty, and false, when there is none to show
+// ("FT3"; empty for a set with no length) and the score ("0 - 0",
+// player 1's wins first). Both empty, and false, when there is none to show
 // (not playing a room match, a first-to-1, or turned off with F4 or the
 // settings screen's SCORE DISPLAY).
 bool ScoreParts(char* format, size_t formatSize, char* score, size_t scoreSize)
@@ -2536,14 +2545,10 @@ bool ScoreParts(char* format, size_t formatSize, char* score, size_t scoreSize)
     return true;
 }
 
-// The two as one line, "FT3    0 - 0": how the character select shows it.
-bool ScoreText(char* out, size_t size)
+SpectateSelectScore PlayerSelectScore()
 {
-    char format[12], score[32];
-    out[0] = '\0';
-    if (!ScoreParts(format, sizeof(format), score, sizeof(score))) return false;
-    snprintf(out, size, "%s%s%s", format, format[0] ? "    " : "", score);
-    return true;
+    const int p1 = g_pairing.localSide == 0 ? 0 : 1;
+    return {g_setFirstTo + 1, {g_setWins[p1], g_setWins[1 - p1]}};
 }
 
 // The lobby's own part of the select screen, drawn over it: the preset list
@@ -2579,9 +2584,12 @@ void CharSelScreenFrame(const Input& input)
     if (canvas) {
         // The set score, under the status bar: the screen's clock has the
         // top centre. First, so the preset list is in front of it.
-        char score[48];
-        if (ScoreText(score, sizeof(score)))
-            canvas->Text(score, 640.0f, kSelectOverlayY, 0.68f, A_MC, kWhite);
+        if (g_charSelInMatch && g_scoreDisplay.load(std::memory_order_relaxed)) {
+            const auto score = PlayerSelectScore();
+            char line[48];
+            SelectScoreText(line, sizeof(line), g_setFirstTo, score.wins[0], score.wins[1]);
+            if (line[0]) canvas->Text(line, 640.0f, kSelectOverlayY, 0.68f, A_MC, kWhite);
+        }
         if (g_ui->PresetPickerOpen()) {
             g_ui->DrawPresetPicker(*canvas);
         } else if (const int picker = charsel::StagePicker(); picker >= 0) {
@@ -2705,8 +2713,14 @@ bool WatchOverlayText(char* line, size_t size, const char** note, bool* desynced
     const SpectateStatus status = Spectate_GetStatus();
     *desynced = status.desynced;
     if (level == 2) {
-        memcpy(line, g_watchLine, size < sizeof(g_watchLine) ? size : sizeof(g_watchLine));
-        line[size - 1] = '\0';
+        SpectateSelectScore score;
+        if (g_charSelInMatch && Spectate_GetSelectScore(&score) &&
+            score.format <= lobby::kMaxFirstTo + 1) {
+            SelectScoreText(line, size, score.format - 1, score.wins[0], score.wins[1]);
+        } else {
+            memcpy(line, g_watchLine, size < sizeof(g_watchLine) ? size : sizeof(g_watchLine));
+            line[size - 1] = '\0';
+        }
     }
     const bool trouble = status.feedLost || (status.waiting && !status.catchingUp);
     // (The character select has its own status bar where the note would be.)
@@ -3795,7 +3809,7 @@ bool LobbyFlow_BeginMatchCharSelect()
     g_selectResultTick = 0;
     g_ui->ClosePresetPicker();
     if (g_spectating) Spectate_OnSelectApplied();
-    else Spectate_RecSelectBegin();
+    else Spectate_RecSelectBegin(PlayerSelectScore());
     HookLog("LobbyFlow: character select opened from the match (%s, set %d-%d of FT%d)\n",
             g_spectating ? "watching" : MatchLocalTeam() == 0 ? "P1" : "P2", g_setWins[0],
             g_setWins[1], g_setFirstTo);
@@ -4044,6 +4058,7 @@ void LobbyFlow_GameTick()
         return;
     }
 
+    if (g_spectating && !g_replaying) UpdateWatchText();
     if (matchSelect) MatchCharSelFrame();
     if (g_replaying) {
         // The pad runs the replay (not while the pause menu has it).
@@ -4057,7 +4072,6 @@ void LobbyFlow_GameTick()
         controls.normal = input.pageLeft;
         Replay_PlayControls(controls);
     } else if (g_spectating) {
-        UpdateWatchText();
         const Member* local = LocalRoomMember();
         const ULONGLONG now = GetTickCount64();
         if (local && local->slot >= 0) {

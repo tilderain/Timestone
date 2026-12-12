@@ -211,6 +211,7 @@ struct SelectState {
     bool pre = false;
     bool ended = false;       // ...and it closed without one (the players backed out)
     uint32_t begun = 0;       // version of "it has opened"
+    SpectateSelectScore score = {};
     bool have[2] = {};
     CharSelPacket side[2] = {};
     uint32_t version[2] = {}; // changes with the side
@@ -497,6 +498,9 @@ void PumpChild(Link& link, int budget)
             // changes.
             MsgSelect message = {MSG_SELECT, game->id, kSelectBegun, {}};
             if (cursor.selectBegun != g_select.begun) {
+                // Older feeds leave the opening message's state zeroed.
+                static_assert(sizeof(g_select.score) <= sizeof(message.state));
+                memcpy(message.state, &g_select.score, sizeof(g_select.score));
                 if (!Send(link.id, message)) return;
                 cursor.selectBegun = g_select.begun;
             }
@@ -670,7 +674,15 @@ void OnFeed(const uint8_t* data, int size)
             HookLog("Spectate: the players went to the character select after game %u\n",
                     message.game);
         }
-        if (message.team < 2) {
+        if (message.team == kSelectBegun) {
+            SpectateSelectScore score;
+            memcpy(&score, message.state, sizeof(score));
+            if (!g_select.score.format && score.format > 0 && score.wins[0] >= 0 &&
+                score.wins[1] >= 0) {
+                g_select.score = score;
+                g_select.begun = ++g_selectVersions; // forward to downstream viewers too
+            }
+        } else {
             // Checked where it is used (charsel::OnTeamPacket), as a player's is.
             memcpy(&g_select.side[message.team], message.state, sizeof(CharSelPacket));
             g_select.have[message.team] = true;
@@ -906,11 +918,12 @@ void Spectate_RecRestart(uint32_t restartSeed)
     Replay_RecGameEnd();
 }
 
-void Spectate_RecSelectBegin()
+void Spectate_RecSelectBegin(SpectateSelectScore score)
 {
     if (!g_recording || g_games.empty() || g_games.back().finish != FINISH_NONE) return;
     g_select = SelectState{};
     g_select.game = g_games.back().id;
+    g_select.score = score;
     g_select.begun = ++g_selectVersions;
     HookLog("Spectate: character select after game %u\n", g_select.game);
     Replay_RecGameEnd(); // the game is played out
@@ -1234,6 +1247,13 @@ void Spectate_OnSelectApplied()
     g_comparisonsLogged = 0;
     HookLog("Spectate: following the players to the character select after game %u\n",
             g_selectView);
+}
+
+bool Spectate_GetSelectScore(SpectateSelectScore* score)
+{
+    if (!g_selectView || g_select.game != g_selectView || !g_select.score.format) return false;
+    *score = g_select.score;
+    return true;
 }
 
 bool Spectate_PreSelectOpen()

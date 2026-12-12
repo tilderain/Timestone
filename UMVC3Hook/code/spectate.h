@@ -44,7 +44,11 @@ void Spectate_RecRestart(uint32_t restartSeed);
 // The players left the game for the character select; and, from then until
 // the restart that ends it, what a team's side of that screen shows (0 =
 // player 1). Each player records both sides: its own and the one it is sent.
-void Spectate_RecSelectBegin();
+struct SpectateSelectScore {
+    int32_t format; // first-to + 1; zero means the feed supplied no score
+    int32_t wins[2]; // P1, P2
+};
+void Spectate_RecSelectBegin(SpectateSelectScore score);
 void Spectate_RecSelect(int team, const CharSelPacket& packet);
 // The same for the select screen a match is started from, before its first
 // game: recording begins here (Spectate_RecBegin at the launch then goes on
@@ -106,6 +110,7 @@ bool Spectate_PreSelectEnded();
 // a team's side of the screen as the feed last had it (`version` changes
 // with it), and how the screen ends.
 void Spectate_OnSelectApplied();
+bool Spectate_GetSelectScore(SpectateSelectScore* score);
 bool Spectate_GetSelect(int team, CharSelPacket* packet, uint32_t* version);
 enum class SpectateSelectEnd : uint8_t {
     Running, // the players are still on it
