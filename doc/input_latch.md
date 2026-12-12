@@ -95,6 +95,14 @@ following checkpoints rather than treating a zero miss count as proof.
   bins describe measured gaps, not intent. Detail masks use XInput button
   bits plus LT/RT at bits 16/17. `frame` on a device line is the executing
   frame at observation, not necessarily the eventual delayed target.
+- **Action pairs:** consecutive disjoint XInput face/shoulder/trigger press
+  groups sampled up to 50 ms apart, by distance in pad reads. Zero means
+  separate samples appeared together; a same-sample chord has no observed
+  order. Groups missing a fresh edge or containing a collapsed press are
+  excluded. Examples flag gaps >=8 ms landing together or <16 ms landing
+  two or more reads apart. These are timing examples, not failed plinks:
+  even steady 60 Hz reads can combine staggered buttons. Compare a clip and
+  bindings against the replay before interpreting the player's intent.
 - **Coverage:** a pending press has not yet reached the two-read deadline.
   Abandoned presses lost tracking during a gap or ring overflow. Neither
   is a confirmed loss. Read intervals pool all XInput users. Keyboard and

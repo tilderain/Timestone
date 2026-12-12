@@ -33,6 +33,7 @@ uint8_t g_threshold[XUSER_MAX_COUNT] = {30, 30, 30, 30};
 uint32_t g_overflows = 0, g_gapResets = 0, g_fast = 0, g_slow = 0, g_intervals = 0;
 double g_maxGap = 0;
 int g_collapseLines = 0;
+int g_spacingLines = 0;
 TimelineRead g_live;
 ScheduleAudit g_schedule;
 uint32_t g_missingDirs = 0, g_newDirs = 0;
@@ -156,6 +157,13 @@ void InputDropCheck_Read(uint32_t user, uint8_t triggerThreshold,
     }
     count = pad.Read(now, down, shown, misses, kInputs);
     if (!Netplay_IsActive()) return;
+    const auto& pair = pad.Spacing().example;
+    if (pair.first && g_spacingLines < 8) {
+        ++g_spacingLines;
+        HookLog("Input check: frame=%d XInput=%u pair=%05X->%05X sampled=%.1fms readsApart=%u "
+                "lastReadGap=%.1fms\n", Controller_GetExecutingFrame(), user, pair.first,
+                pair.second, pair.ms, pair.apart, gap);
+    }
     if (pad.MissingDirs() || pad.NewDirs()) {
         if (g_missingDirs + g_newDirs < 8)
             HookLog("Input check: frame=%d XInput=%u D-pad raw=%X shown=%X intermediate=%04X "
@@ -279,6 +287,13 @@ void InputDropCheck_LogGameSummary()
 {
     if (!kInputDropCheck) return;
     const Counters total = Total();
+    for (unsigned user = 0; user < XUSER_MAX_COUNT; ++user) {
+        if (!g_pads[user].Count().presses) continue;
+        const auto& s = g_pads[user].Spacing();
+        HookLog("Input check: XInput=%u action pairs <=50ms apart, 0/1/2/3+ reads=%u/%u/%u/%u "
+                "same-sample chords=%u excluded groups=%u\n", user, s.spacing[0], s.spacing[1],
+                s.spacing[2], s.spacing[3], s.chords, s.excluded);
+    }
     HookLog("Input check: queued vs record mismatches=%u/%u frames, no capture target=%u | "
             "XInput D-pad intermediate diagonals=%u unsampled diagonals shown=%u\n",
             g_delivery.queueDiff, g_delivery.queued, g_delivery.noQueue, g_missingDirs, g_newDirs);
@@ -315,6 +330,7 @@ void InputDropCheck_Reset()
     g_overflows = g_gapResets = g_intervals = g_fast = g_slow = 0;
     g_maxGap = 0;
     g_collapseLines = 0;
+    g_spacingLines = 0;
     g_live = {};
     g_delivery = {};
     g_schedule = {};

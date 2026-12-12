@@ -65,6 +65,47 @@ struct Counters {
     uint32_t releaseGaps[3]; // <=8, (8,16], >16 ms before a collapsed press
 };
 
+// Consecutive action-button samples, not inferred commands. Several buttons
+// first seen together are one chord; there is no observed order within it.
+struct ButtonSpacing {
+    struct Group { double ms; uint32_t mask; };
+    static constexpr uint32_t actions = 0xF300 | kLeftTrigger | kRightTrigger;
+    Group groups[8] = {}, previous{};
+    unsigned count = 0, reads = 0, chords = 0, excluded = 0;
+    unsigned spacing[4] = {}; // same read, next read, two apart, three or more
+    struct Example { uint32_t first, second; double ms; unsigned apart; } example{};
+
+    void Press(double ms, uint32_t first)
+    {
+        // Only the first press of each of eight buttons can have a new edge.
+        if (first & actions) groups[count++] = {ms, first & actions};
+    }
+
+    void Read(uint32_t edges, uint32_t ambiguous)
+    {
+        example = {};
+        if (previous.mask) ++reads;
+        for (unsigned i = 0; i < count; ++i) {
+            const Group next = groups[i];
+            if ((next.mask & edges) != next.mask || (next.mask & ambiguous)) {
+                ++excluded;
+                previous = {};
+                continue;
+            }
+            if (next.mask & (next.mask - 1)) ++chords;
+            const double delta = next.ms - previous.ms;
+            if (previous.mask && !(previous.mask & next.mask) && delta > 0 && delta <= 50) {
+                ++spacing[reads < 3 ? reads : 3];
+                if ((reads == 0 && delta >= 8) || (reads >= 2 && delta < 16))
+                    example = {previous.mask, next.mask, delta, reads};
+            }
+            previous = next;
+            reads = 0;
+        }
+        count = 0;
+    }
+};
+
 class Tracker {
 public:
     // A sample of the controller as it is, from the poller or a pad read.
@@ -72,6 +113,7 @@ public:
     {
         directions_ |= 1u << (down & 15);
         const uint32_t pressed = down & ~down_, released = ~down & down_;
+        spacing_.Press(ms, pressed & ~window_);
         for (int i = 0; i < kInputs; ++i) {
             const uint32_t bit = 1u << i;
             if (pressed & bit) {
@@ -126,6 +168,7 @@ public:
             NoteCollapse(1u << i, firstReleaseGap_[i]);
         }
         collapsedLast_ = collapsed_ | merged;
+        spacing_.Read(shown & ~shown_, collapsedLast_);
         longestLast_ = longest_;
         ClearWindow();
         int count = 0;
@@ -162,6 +205,8 @@ public:
     void Forget(uint32_t down)
     {
         counters_.abandoned += __builtin_popcount(owed_);
+        spacing_.previous = {};
+        spacing_.count = 0;
         ClearWindow();
         owed_ = 0;
         down_ = down;
@@ -171,6 +216,7 @@ public:
     }
 
     const Counters& Count() const { return counters_; }
+    const ButtonSpacing& Spacing() const { return spacing_; }
     uint32_t CollapsedLast() const { return collapsedLast_; }
     double LongestReleaseMs() const { return longestLast_; }
     uint32_t Pending() const { return __builtin_popcount(owed_); }
@@ -179,6 +225,7 @@ public:
     double LastReadMs() const { return lastRead_; }
 
 private:
+    ButtonSpacing spacing_;
     unsigned directions_ = 0, missingDirs_ = 0, newDirs_ = 0;
     void NoteCollapse(uint32_t bit, double gap)
     {

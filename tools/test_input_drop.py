@@ -16,6 +16,34 @@ int main()
 {
     Miss out[kInputs];
     const uint32_t A = 1u << 12;
+    const uint32_t B = 1u << 13;
+    {   // Identical samples 10ms apart, different game read timing.
+        for (int n = 0; n <= 2; ++n) {
+            Tracker t;
+            t.Read(0, 0, 0, out, kInputs);
+            t.Raw(10, A);
+            if (n >= 1) t.Read(12, A, A, out, kInputs);
+            if (n == 2) t.Read(16, A, A, out, kInputs);
+            t.Raw(20, A | B);
+            t.Read(24, A | B, A | B, out, kInputs);
+            const auto& s = t.Spacing();
+            assert(s.spacing[n] == 1 && s.chords == 0 && s.excluded == 0);
+            if (n == 1) assert(!s.example.first);
+            else assert(s.example.first == A && s.example.second == B && s.example.ms == 10);
+        }
+    }
+    {
+        Tracker t;
+        t.Read(0, 0, 0, out, kInputs);
+        t.Raw(4, A | B); t.Raw(8, A | B | 2);
+        t.Read(16, A | B | 2, A | B | 2, out, kInputs);
+        assert(t.Spacing().chords == 1 && !t.Spacing().spacing[0]);
+        t.Raw(18, 0); t.Raw(20, A);
+        t.Read(32, A, A, out, kInputs);
+        assert(t.Spacing().excluded == 1 && !t.Spacing().spacing[1]);
+        t.Raw(35, B); t.Forget(0); t.Read(40, A, A, out, kInputs);
+        assert(!t.Spacing().spacing[0] && !t.Spacing().spacing[1]);
+    }
     {
         ScheduleAudit audit;
         audit.Queue(102, A); audit.Queue(102, 0);
