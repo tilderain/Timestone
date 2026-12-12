@@ -86,6 +86,7 @@ CPP_SRC   := \
 	$(SRCDIR)/code/xinput_discovery.cpp \
 	$(SRCDIR)/code/input_latch.cpp \
 	$(SRCDIR)/code/input_drop_check.cpp \
+	$(SRCDIR)/code/sanitize_log.cpp \
 	$(SRCDIR)/code/input_suggest.cpp \
 	$(SRCDIR)/code/mouse_disable.cpp \
 	$(SRCDIR)/code/lag_diagnostics.cpp \

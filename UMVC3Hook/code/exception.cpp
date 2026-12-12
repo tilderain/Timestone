@@ -2,6 +2,7 @@
 
 #include "../pch.h"
 #include "exception.h"
+#include "sanitize_log.h"
 #include "framestepper.h"
 #include "LaunchMenu.h"
 #include "netplay.h"
@@ -1440,6 +1441,12 @@ LONG HandleException(PEXCEPTION_POINTERS info, bool catastrophicOnly, const char
     SayGoodbyeOnExit();
 
     if (!IsAutoTestProcess()) {
+        // The copy to post: names, IDs and the account's folder name taken
+        // out. The report itself stays beside it, and is what opens if the
+        // copy cannot be made.
+        Exception_RunGuarded([](void* path) {
+            SanitizeLog_Export(static_cast<char*>(path), MAX_PATH);
+        }, crashLogPath);
         char message[MAX_PATH + 96] = {};
         std::snprintf(message, sizeof(message),
             "The game just freaking crashed! Please upload the crash log to the bug-report channel!! Crash log available at %s", crashLogPath);

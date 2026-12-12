@@ -22,6 +22,7 @@
 #include <vector>
 
 extern bool HookLogOpenInViewer();
+extern bool HookLogOpenSanitized();
 
 extern bool ChrSelImGui_IsOpen();
 extern bool ChrSelImGui_Open();
@@ -278,6 +279,8 @@ void EscMenuImGui_Draw()
     ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImGui::GetStyleColorVec4(ImGuiCol_FrameBgActive));
     if (ImGui::Button("Open Timestone Log"))
         logOpenFailed = !HookLogOpenInViewer();
+    if (ImGui::Button("Open Sanitized Log"))
+        logOpenFailed = !HookLogOpenSanitized();
     ImGui::PopStyleColor(3);
     if (logOpenFailed) ImGui::TextUnformatted("Could not open the log.");
     const ImVec2 settingsPos = ImGui::GetWindowPos();

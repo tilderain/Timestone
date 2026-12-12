@@ -135,3 +135,44 @@ following checkpoints rather than treating a zero miss count as proof.
 
 These checks do not validate physical inputs absent from the driver, analog
 motion, DirectInput hats, bindings, or the game's command and cancel rules.
+
+## Sanitized text log
+
+Use **Open Sanitized Log** in the Esc menu to create and view a local
+`Timestone.sanitized.log` from the current log. The ordinary viewer still
+opens the unsanitized log.
+
+Nothing is uploaded.
+
+The export keeps every line of the log and replaces only what says who or
+where someone is:
+
+- player names (`<name>`), wherever they appear, taken from the lines that
+  name the opponent and from replay names; lobby names (`<lobby>`) and replay
+  names (`<replay>`);
+- Steam and lobby IDs (`<id1>`, `<id2>`, ...: the same ID gets the same
+  number through the file, so who is who can still be followed);
+- a path's folders, except the ones everybody has: Windows, Program Files,
+  ProgramData, an account's AppData (`C:\Users\<user>\AppData\...`) and a
+  Steam library from `steamapps\common` on. Elsewhere the folders become
+  `<path>` and the file's own name stays;
+- IP addresses (`<ip>`), the ping-location list and the command line.
+
+Relay codes such as `ord#14` and `pop=ord` stay, and so do CPU, GPU and
+controller model names unless one holds a path or a long number. Review the
+export before sharing: a name the log wrote somewhere without ever naming it
+on a line of a known shape is not recognised.
+
+A crash report gets the same treatment: `umvc3_crash.sanitized.log` is
+written beside `umvc3_crash.log` and is the one the crash message names and
+opens. Registers, stack words, memory dumps and the module list are unchanged.
+
+For an existing file, including `Timestone.previous.log`, run from the repo:
+
+```sh
+g++ -std=c++20 -O2 -DSANITIZE_LOG_CLI UMVC3Hook/code/sanitize_log.cpp -o /tmp/sanitize-log
+/tmp/sanitize-log < Timestone.previous.log > Timestone.previous.sanitized.log
+```
+
+Use a different output file. Oversized and NUL-containing lines are skipped.
+A nonzero exit status means the log was empty or could not be read or written.
