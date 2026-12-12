@@ -162,7 +162,7 @@ where someone is:
 - IP addresses (`<ip>`), the ping-location list and the command line.
 
 Relay codes such as `ord#14` and `pop=ord` stay, and so do CPU, GPU and
-controller model names unless one holds a path or a long number. Review the
+controller names as the drivers give them. Review the
 export before sharing: a name the log wrote somewhere without ever naming it
 on a line of a known shape is not recognised.
 

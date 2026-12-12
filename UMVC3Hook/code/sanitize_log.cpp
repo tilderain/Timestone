@@ -24,24 +24,6 @@ bool IsAlpha(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); 
 bool IsAlnum(char c) { return IsDigit(c) || IsAlpha(c); }
 bool IsHex(char c) { return IsDigit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'); }
 
-// Hardware names come from drivers. One with a path, an address or a long
-// number in it is replaced.
-bool SafeModel(View name)
-{
-    if (name.empty() || name.size() > 256 || name.find_first_not_of(
-            "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 ()[]-_.+,@&") != View::npos)
-        return false;
-    unsigned digits = 0, dots = 0;
-    for (size_t i = 0; i < name.size(); ++i) {
-        const char c = name[i];
-        if (c == '@' && (i == 0 || name[i - 1] != ' ' || i + 1 == name.size() || name[i + 1] != ' ')) return false;
-        if (c == '.' && ++dots >= 3) return false;
-        digits = IsDigit(c) ? digits + 1 : 0;
-        if (digits >= 12) return false;
-    }
-    return true;
-}
-
 // Player names the log gives away in lines of a known shape; Scrub then takes
 // them out of every other line too. A replay is named date_time_A_vs_B_Pn.
 void CollectNames(View line, std::vector<std::string>& names)
@@ -90,14 +72,6 @@ bool RewriteLine(View line, std::string& out)
         if (end != View::npos && end >= prefix.size()) out.append(line.substr(end));
         return true;
     };
-    auto hardware = [&](View prefix, View suffix) {
-        if (!line.starts_with(prefix)) return false;
-        const auto end = line.rfind(suffix);
-        if (end != View::npos && end >= prefix.size() &&
-            SafeModel(line.substr(prefix.size(), end - prefix.size()))) out.assign(line);
-        else middle(prefix, suffix, "<name>");
-        return true;
-    };
     if (fixed("UMVC3Hook: Raw Command Line:", " <removed>") ||
         fixed("SteamLobby: published ping location ", "<removed>") ||
         fixed("UMVC3Hook: Auto-connecting to host ", "<removed>") ||
@@ -105,9 +79,7 @@ bool RewriteLine(View line, std::string& out)
         fixed("SteamLobby: Connected to ", "<name>") ||
         middle("SteamLobby: peer connected username=", " steamid=", "<name>") ||
         middle("LobbyFlow: launching match vs ", " as P", "<name>") ||
-        middle("LocalLobby: test lobby enabled (", ", id=", "<name>") ||
-        hardware("Input: controller \"", "\" ") ||
-        hardware("D3D9Ex: adapter \"", "\" driver "))
+        middle("LocalLobby: test lobby enabled (", ", id=", "<name>"))
         return true;
     if (line.starts_with("LobbyRoom:   ")) {
         const auto open = line.find('"'), close = line.rfind('"');

@@ -17,6 +17,7 @@ Replay: recording game 2 as 2026-12-11_20-30-36_Player_vs_OtherGuy_P1
 Spectate: feed source is now 76561198000000001
 A line nobody listed: Other Guy beat Player, not Players
 Input: controller "C:\Users\Player" 045E:02FF XInput
+Input: controller "Bob's Pro Controller #2 (Bluetooth)" 057E:2009 DirectInput only
 Environment: processor "AMD Ryzen 7 5800X 8-Core Processor             " signature=0x00A20F12 microcode=0x00000000/0x0A20120E logical cores=16 memory=32692 MB
 Environment: 2 DLLs from outside Windows and the game (of 9 loaded): DINPUT8.dll, C:\Program Files (x86)\Steam\overlay.dll
 D3D9Ex: d3d9.dll is not the system one (C:\Users\Player\Games (x86)\d3d9.dll)
@@ -54,17 +55,18 @@ Environment: 1 DLLs: C:\Users\Bob Smith\AppData\Local\Medal\medal-hook64-v2.dll,
                 'Replay: recording game 2 as <replay>',
                 'Spectate: feed source is now <id2>',
                 'A line nobody listed: <name> beat <name>, not Players',
-                'Input: controller "<name>" 045E:02FF XInput',
+                'Input: controller "<path>" 045E:02FF XInput',
                 lines[9],
                 lines[10],
+                lines[11],
                 'D3D9Ex: d3d9.dll is not the system one (<path>\\d3d9.dll)',
-                lines[12],
+                lines[13],
                 'Updater: Wine install "<path>/update.zip" -> "<path>" status=0',
                 'SteamLobby: published ping location <removed>',
-                lines[15], lines[16],
+                lines[16], lines[17],
                 'Primary router: ord#14 (<ip>)  Ping to relay = 23',
                 'Backup router: iad#470 ([<ip>]:27028)  Ping = 10+-1=9 (front+back=total)',
-                *lines[19:28],
+                *lines[20:29],
                 '  <path>\\steamapps\\common\\ULTIMATE MARVEL VS. CAPCOM 3\\d3d9.dll base=0x1',
                 '  <path>\\umvc3.exe base=0x0000000140000000 size=0xF06000',
                 'Environment: 1 DLLs: C:\\Users\\<user>\\AppData\\Local\\Medal\\medal-hook64-v2.dll, B:\\Program Files\\Steam\\tier0_s64.dll',
