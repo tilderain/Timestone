@@ -3,11 +3,13 @@
 #include "../IniSafe.h"
 
 #include "launchmenu_dark.h"
+#include "launchmenu_controls.h"
 #include "launchmenu_utils.h"
 #include "mk10utils.h"
 #include "d3d9reset.h"
 #include "discord_presence.h"
 #include "text_filter.h"
+#include "upload.h"
 #include "../kiero/minhook/include/MinHook.h"
 
 #include <atomic>
@@ -36,6 +38,7 @@ constexpr int ID_STEAM_ROUTING = 110;
 constexpr int ID_VSYNC = 111;
 constexpr int ID_DISCORD_PRESENCE = 112;
 constexpr int ID_TEXT_FILTER = 113;
+constexpr int ID_UPLOAD_LOG = 121;
 // The text filter's list, top to bottom, as TextFilterMode values.
 constexpr TextFilterMode kTextFilterChoices[] = {TextFilterMode::Auto, TextFilterMode::Off};
 constexpr char SETTINGS_CLASS[] = "TimestoneAdvancedConfig";
@@ -373,6 +376,11 @@ LRESULT CALLBACK SettingsWndProc(HWND window, UINT message,
             nullptr, nullptr);
         SendMessageA(discordPresence, BM_SETCHECK,
                      DiscordPresence_IsEnabled() ? BST_CHECKED : BST_UNCHECKED, 0);
+        // The log goes to the server as it stands; the dialog stays open.
+        namespace ui = LaunchMenuControls;
+        ui::Button(window, "Upload Log",
+            WS_VISIBLE | WS_CHILD | WS_TABSTOP | BS_PUSHBUTTON,
+            134, buttonsY, 82, 28, ID_UPLOAD_LOG);
         HWND save = CreateWindowA(
             "BUTTON", "Save", WS_VISIBLE | WS_CHILD | WS_TABSTOP | BS_DEFPUSHBUTTON,
             222, buttonsY, 82, 28, window,
@@ -405,6 +413,10 @@ LRESULT CALLBACK SettingsWndProc(HWND window, UINT message,
                                       BM_GETCHECK, 0, 0) == BST_CHECKED;
             ApplyLaunchMenuDarkTheme(GetWindow(window, GW_OWNER));
             ApplyLaunchMenuDarkTheme(window);
+            return 0;
+        }
+        if (LOWORD(wParam) == ID_UPLOAD_LOG && HIWORD(wParam) == BN_CLICKED) {
+            Upload_LogAsync("Timestone.log", "manual");
             return 0;
         }
         if (LOWORD(wParam) == ID_SAVE) {

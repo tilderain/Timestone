@@ -10,6 +10,7 @@
 #include "rollback_diagnostics.h"
 #include "rollback_unit.h"
 #include "umvc3.h"
+#include "upload.h"
 
 #include <cstdint>
 #include <csignal>
@@ -1272,6 +1273,11 @@ void OpenCrashLog(const char* crashLogPath)
     }
 }
 
+// Whether the crash log reached the server; the dialog only offers the file
+// when it did not. Set by the guarded call in HandleException, which cannot
+// capture a local.
+static bool g_crashUploadOk = false;
+
 LONG HandleException(PEXCEPTION_POINTERS info, bool catastrophicOnly, const char* reason = nullptr)
 {
     if (!info || !info->ExceptionRecord || !info->ContextRecord)
@@ -1427,10 +1433,24 @@ LONG HandleException(PEXCEPTION_POINTERS info, bool catastrophicOnly, const char
     // own it, and the opponent is looking at a frozen game.
     SayGoodbyeOnExit();
 
+    // Uploaded before the dialog, while the game is already frozen, so a
+    // player reading the message box is not also waiting on a transfer.
+    // Guarded like the replay mark above: a fault in here must still leave
+    // the dialog. Upload_Log does not flush the log (HookLog may own that
+    // lock), and the report it carries is already closed.
+    g_crashUploadOk = false;
+    Exception_RunGuarded([](void* argument) {
+        g_crashUploadOk = Upload_Log(static_cast<const char*>(argument), "crash", 8000);
+    }, crashLogPath);
+
     if (!IsAutoTestProcess()) {
         char message[MAX_PATH + 96] = {};
-        std::snprintf(message, sizeof(message),
-            "The game just freaking crashed! Please upload the crash log to the bug-report channel!! Crash log available at %s", crashLogPath);
+        if (g_crashUploadOk)
+            std::snprintf(message, sizeof(message),
+                "The game just freaking crashed! The crash log was uploaded automatically; if that failed it is at %s", crashLogPath);
+        else
+            std::snprintf(message, sizeof(message),
+                "The game just freaking crashed! Please upload the crash log to the bug-report channel!! Crash log available at %s", crashLogPath);
         MessageBoxA(nullptr, message, "UMVC3Hook Crash",
                     MB_OK | MB_ICONERROR | MB_SYSTEMMODAL);
         OpenCrashLog(crashLogPath);
