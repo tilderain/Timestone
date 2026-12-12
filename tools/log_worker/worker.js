@@ -1,6 +1,7 @@
 // Takes the sanitized crash reports and logs the mod uploads and puts them in
 // the R2 bucket bound as LOGS. Write-only: nothing here reads the bucket back,
-// and the sender's address is not stored.
+// and the sender's address is not stored. One address gets a few uploads a
+// minute (the UPLOADS rate limit in wrangler.toml).
 //
 //   POST /upload/crash   a crash report, plain or gzip, up to 1 MB
 //   POST /upload/log     a session log, plain or gzip, up to 2 MB
@@ -60,6 +61,13 @@ export default {
       return new Response("not found", { status: 404 });
     const kind = match[1];
     const { limit, looksRight } = KINDS[kind];
+
+    // The sender's address is the counting key only; it is not stored.
+    if (env.UPLOADS) {
+      const address = request.headers.get("cf-connecting-ip") || "unknown";
+      const { success } = await env.UPLOADS.limit({ key: address });
+      if (!success) return new Response("too many uploads", { status: 429 });
+    }
 
     const declared = Number(request.headers.get("content-length"));
     if (!declared || declared > limit)

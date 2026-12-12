@@ -11,3 +11,13 @@ routes = [
 [[r2_buckets]]
 binding = "LOGS"
 bucket_name = "timestone-logs"
+
+# At most 4 uploads a minute from one address (worker.js). The count is kept
+# per Cloudflare location and is approximate. Needs Wrangler 4.36 or later.
+[[ratelimits]]
+name = "UPLOADS"
+namespace_id = "1001"
+
+  [ratelimits.simple]
+  limit = 4
+  period = 60
