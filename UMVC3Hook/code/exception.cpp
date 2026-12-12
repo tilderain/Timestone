@@ -1460,8 +1460,10 @@ LONG HandleException(PEXCEPTION_POINTERS info, bool catastrophicOnly, const char
                 "The game just freaking crashed! Send the crash log to the developer? "
                 "(Player names, Steam IDs and folder names are taken out of it.)\n\n"
                 "Crash log available at %s", crashLogPath);
-            if (MessageBoxA(nullptr, message, "UMVC3Hook Crash",
-                            MB_YESNO | MB_ICONERROR | MB_SYSTEMMODAL) == IDYES) {
+            // AutoUploadLogs already holds the answer; otherwise this crash is asked about.
+            const bool automatic = LogUpload_AutoEnabled();
+            if (automatic || MessageBoxA(nullptr, message, "UMVC3Hook Crash",
+                                         MB_YESNO | MB_ICONERROR | MB_SYSTEMMODAL) == IDYES) {
                 struct Send { const char* path; bool sent; } send = {crashLogPath, false};
                 Exception_RunGuarded([](void* argument) {
                     Send* what = static_cast<Send*>(argument);
@@ -1469,9 +1471,11 @@ LONG HandleException(PEXCEPTION_POINTERS info, bool catastrophicOnly, const char
                 }, &send);
                 sent = send.sent;
                 MessageBoxA(nullptr, send.sent
-                    ? "Crash log sent. Thank you!"
-                    : "The crash log could not be sent. Please upload it to the bug-report channel!!",
-                    "UMVC3Hook Crash", MB_OK | MB_SYSTEMMODAL);
+                    ? (automatic ? "The game just freaking crashed! The crash log was sent to the developer. Thank you!"
+                                 : "Crash log sent. Thank you!")
+                    : "The game just freaking crashed, and the crash log could not be sent. "
+                      "Please upload it to the bug-report channel!!",
+                    "UMVC3Hook Crash", MB_OK | MB_ICONERROR | MB_SYSTEMMODAL);
             }
         } else {
             std::snprintf(message, sizeof(message),

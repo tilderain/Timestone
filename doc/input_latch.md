@@ -141,6 +141,14 @@ motion, DirectInput hats, bindings, or the game's command and cancel rules.
 **Send Log to Developer** in the Esc menu writes `Timestone.sanitized.log`
 beside the log and sends that copy; **Open Timestone Log** opens the log
 itself. The crash dialog asks before it sends the sanitized crash report.
+
+`[Diagnostics] AutoUploadLogs` in `Timestone.ini` makes both automatic: with
+it on, the sanitized log is sent when the game is closed and the sanitized
+crash report when the game crashes, without asking each time. While the ini
+holds no answer the lobby asks once each start (SEND LOGS or NO THANKS;
+backing out leaves it unanswered); AUTO UPLOAD LOGS on the lobby's settings
+screen changes it later.
+
 Nothing leaves the machine unasked, and the log and the report themselves
 are never sent.
 Uploads go gzip-compressed to `logs.hero.rehab` (`tools/log_worker`) with the

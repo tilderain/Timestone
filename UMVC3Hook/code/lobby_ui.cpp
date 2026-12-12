@@ -397,6 +397,12 @@ void LobbyUi::OfferUpdate(const char* installed, const char* available)
     confirmCursor_ = 0; // default to "Yes"
 }
 
+void LobbyUi::AskAutoUpload()
+{
+    confirm_ = Confirm::AutoUpload;
+    confirmCursor_ = 0;
+}
+
 bool LobbyUi::TakeUpdateAccepted()
 {
     const bool accepted = updateAccepted_;
@@ -627,7 +633,12 @@ void LobbyUi::Update(const Input& input)
             confirmCursor_ ^= 1;
             Play(SFX_MOVE);
         }
-        if (input.cancel || (input.confirm && confirmCursor_ == 1)) {
+        if (confirm_ == Confirm::AutoUpload && input.confirm && !input.cancel) {
+            // Both answers are answers; only backing out leaves it open.
+            confirm_ = Confirm::None;
+            Play(SFX_CONFIRM);
+            if (settings_.set) settings_.set(Setting::AutoUploadLogs, confirmCursor_ == 0);
+        } else if (input.cancel || (input.confirm && confirmCursor_ == 1)) {
             confirm_ = Confirm::None;
             Play(SFX_CANCEL);
         } else if (input.confirm) {
@@ -4006,6 +4017,12 @@ bool LobbyUi::DrawModal(Canvas& canvas) const
         message = "Leave the queue?";
     else if (confirm_ == Confirm::Update)
         message = updateOffer_;
+    else if (confirm_ == Confirm::AutoUpload)
+        message = "Help fix crashes and dropped inputs?\n"
+                  "Send the game log when you close the game,\n"
+                  "and the crash log if the game crashes.\n"
+                  "Names and Steam IDs are removed first.\n"
+                  "Turn it off any time in SETTINGS.";
     char kick[160];
     if (!message && confirm_ == Confirm::DeletePreset) {
         snprintf(kick, sizeof(kick), "Delete %.*s?", kPresetNameCapacity,
@@ -4105,7 +4122,8 @@ bool LobbyUi::DrawModal(Canvas& canvas) const
                    WithAlpha(kYellow, 0.35f + 0.65f * Clamp01(phase)));
         }
     } else if (!notice_[0] && confirm_ != Confirm::None) {
-        const char* const options[2] = {"YES", "NO"};
+        const bool upload = confirm_ == Confirm::AutoUpload;
+        const char* const options[2] = {upload ? "SEND LOGS" : "YES", upload ? "NO THANKS" : "NO"};
         for (int i = 0; i < 2; ++i) {
             const float optionX = kScreenW * 0.5f + (i == 0 ? -110.0f : 110.0f);
             if (i == confirmCursor_) {
@@ -4113,8 +4131,8 @@ bool LobbyUi::DrawModal(Canvas& canvas) const
                 p.Box(TEX_ROW_SEL, optionX - 90.0f, y + h - 82.0f, 180.0f, 50.0f,
                       WithAlpha(kWhite, pulse));
             }
-            p.Text(options[i], optionX, y + h - 57.0f, 0.4f, A_MC,
-                   i == confirmCursor_ ? kText : kDim, FONT_HEADING);
+            p.TextFit(options[i], optionX, y + h - 57.0f, 0.4f, 168.0f, A_MC,
+                      i == confirmCursor_ ? kText : kDim, FONT_HEADING);
         }
     }
     return true;

@@ -2,6 +2,7 @@
 #include "log_upload.h"
 #include "gzip_logic.h"
 #include "launchmenu_utils.h"
+#include <atomic>
 #include <bcrypt.h>
 #include <cstdio>
 #include <cstring>
@@ -44,6 +45,43 @@ bool ReadFile(const char* path, std::vector<uint8_t>& data)
     std::fclose(file);
     return ok;
 }
+}
+
+namespace {
+constexpr char kSection[] = "Diagnostics", kAutoKey[] = "AutoUploadLogs";
+// -2 not read yet, -1 no answer in the ini, 0 off, 1 on.
+std::atomic<int> g_auto{-2};
+
+int AutoChoice()
+{
+    int choice = g_auto.load();
+    if (choice != -2) return choice;
+    char ini[MAX_PATH] = {};
+    LaunchMenuUtils::GetSettingsPath(ini, sizeof(ini));
+    choice = ini[0] ? static_cast<int>(GetPrivateProfileIntA(kSection, kAutoKey, -1, ini)) : -1;
+    if (choice != 0 && choice != 1) choice = -1;
+    g_auto.store(choice);
+    return choice;
+}
+}
+
+bool LogUpload_AutoEnabled()
+{
+    return AutoChoice() == 1;
+}
+
+bool LogUpload_AutoAnswered()
+{
+    return AutoChoice() != -1;
+}
+
+bool LogUpload_SetAuto(bool on)
+{
+    char ini[MAX_PATH] = {};
+    LaunchMenuUtils::GetSettingsPath(ini, sizeof(ini));
+    if (!ini[0] || !WritePrivateProfileStringA(kSection, kAutoKey, on ? "1" : "0", ini)) return false;
+    g_auto.store(on ? 1 : 0);
+    return true;
 }
 
 bool LogUpload_SendFile(LogUploadKind kind, const char* sanitizedPath)

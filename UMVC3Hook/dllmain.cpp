@@ -320,6 +320,26 @@ int HookLogSendState()
 	return g_hookLogSendState.load();
 }
 
+// AutoUploadLogs: the session's log, sanitized, as the game is closed. Once,
+// on the thread closing the window, after the network has said goodbye; the
+// upload gives up after a few seconds and the exit watchdog starts after it.
+void HookLogTryWriteFatal(const char* text);
+static void HookLogUploadOnExit()
+{
+	static volatile LONG done = 0;
+	if (!LogUpload_AutoEnabled() || InterlockedExchange(&done, 1) != 0) return;
+	char path[MAX_PATH] = {};
+	AcquireSRWLockExclusive(&g_hookLogLock);
+	const bool flushed = HookLogFlushLocked();
+	const DWORD length = g_hookLogFilename[0] && flushed
+		? GetFullPathNameA(g_hookLogFilename, MAX_PATH, path, nullptr) : 0;
+	ReleaseSRWLockExclusive(&g_hookLogLock);
+	if (!length || length >= MAX_PATH) return;
+	const bool sent = SanitizeLog_Export(path, MAX_PATH) && LogUpload_SendFile(LogUploadKind::Log, path);
+	HookLogTryWriteFatal(sent ? "UMVC3Hook: sanitized log sent to the developer (AutoUploadLogs)\n"
+		: "UMVC3Hook: the sanitized log could not be sent (AutoUploadLogs)\n");
+}
+
 void HookLogSendToDeveloper()
 {
 	int idle = g_hookLogSendState.load();
@@ -1016,6 +1036,7 @@ LRESULT __stdcall WndProc(const HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lPar
             D3D9ResetDiagnostics_LogAllThreads("window closing");
         }
         PrepareForGameExit();
+        HookLogUploadOnExit();
         StartExitWatchdog();
     }
     else if (uMsg == WM_ENDSESSION && wParam != FALSE) {
@@ -2206,6 +2227,7 @@ void OnInitializeHook()
 	CheckTrampolinePlacement((uintptr_t)Trampoline::MakeTrampoline(GetModuleHandle(nullptr)));
 	WarnAboutOtherInstalledAsiModules();
 	WarnAboutLocalD3D9();
+	LogUpload_AutoEnabled(); // reads the ini now, so a crash handler never has to
 
 	// Patch single-instance mutex check: JNZ -> JMP to allow multiple instances
 	Memory::VP::Patch<uint8_t>(_addr(0x14051E1CB), 0xEB);
