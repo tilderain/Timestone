@@ -22,6 +22,7 @@
 #include "code/keyboard_input.h"
 #include "code/lag_diagnostics.h"
 #include "code/sanitize_log.h"
+#include "code/log_upload.h"
 #include "code/trainingboot.h"
 #include "code/lobby_flow.h"
 #include "code/lobby_ime.h"
@@ -312,6 +313,45 @@ bool HookLogOpenInViewer()
 bool HookLogOpenSanitized()
 {
 	return HookLogOpenInViewerImpl(0, true);
+}
+
+// The Esc menu's "Send Log to Developer": the log is written out, a sanitized
+// copy made and that copy sent, on a thread of its own. 0 nothing sent yet,
+// 1 sending, 2 sent, 3 failed.
+static std::atomic<int> g_hookLogSendState{0};
+
+static DWORD WINAPI HookLogSendThread(LPVOID parameter)
+{
+	char* path = static_cast<char*>(parameter);
+	const bool sent = SanitizeLog_Export(path, MAX_PATH) && LogUpload_SendFile(LogUploadKind::Log, path);
+	g_hookLogSendState.store(sent ? 2 : 3);
+	delete[] path;
+	return 0;
+}
+
+int HookLogSendState()
+{
+	return g_hookLogSendState.load();
+}
+
+void HookLogSendToDeveloper()
+{
+	int idle = g_hookLogSendState.load();
+	if (idle == 1 || !g_hookLogSendState.compare_exchange_strong(idle, 1)) return;
+	char* path = new char[MAX_PATH]();
+	AcquireSRWLockExclusive(&g_hookLogLock);
+	const bool flushed = HookLogFlushLocked();
+	const DWORD length = g_hookLogFilename[0] && flushed
+		? GetFullPathNameA(g_hookLogFilename, MAX_PATH, path, nullptr) : 0;
+	ReleaseSRWLockExclusive(&g_hookLogLock);
+	HANDLE thread = length && length < MAX_PATH
+		? CreateThread(nullptr, 0, HookLogSendThread, path, 0, nullptr) : nullptr;
+	if (!thread) {
+		delete[] path;
+		g_hookLogSendState.store(3);
+		return;
+	}
+	CloseHandle(thread);
 }
 
 // For a fatal error the player has just acknowledged: the log is written out

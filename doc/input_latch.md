@@ -142,7 +142,12 @@ Use **Open Sanitized Log** in the Esc menu to create and view a local
 `Timestone.sanitized.log` from the current log. The ordinary viewer still
 opens the unsanitized log.
 
-Nothing is uploaded.
+Nothing leaves the machine unasked. **Send Log to Developer** in the Esc menu
+sends the sanitized copy, and the crash dialog asks before it sends the
+sanitized crash report; the log and the report themselves are never sent.
+Uploads go gzip-compressed to `logs.hero.rehab` (`tools/log_worker`) with the
+mod's version and a random install ID kept in `Timestone.ini`
+(`[Diagnostics] InstallId`), which is not derived from the Steam account.
 
 The export keeps every line of the log and replaces only what says who or
 where someone is:

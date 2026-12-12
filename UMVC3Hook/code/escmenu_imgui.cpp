@@ -23,6 +23,8 @@
 
 extern bool HookLogOpenInViewer();
 extern bool HookLogOpenSanitized();
+extern void HookLogSendToDeveloper();
+extern int HookLogSendState();
 
 extern bool ChrSelImGui_IsOpen();
 extern bool ChrSelImGui_Open();
@@ -281,8 +283,15 @@ void EscMenuImGui_Draw()
         logOpenFailed = !HookLogOpenInViewer();
     if (ImGui::Button("Open Sanitized Log"))
         logOpenFailed = !HookLogOpenSanitized();
+    // Sends the sanitized copy, never the log itself.
+    const int sendState = HookLogSendState();
+    if (ImGui::Button(sendState == 1 ? "Sending Log..." : "Send Log to Developer") && sendState != 1)
+        HookLogSendToDeveloper();
     ImGui::PopStyleColor(3);
     if (logOpenFailed) ImGui::TextUnformatted("Could not open the log.");
+    if (sendState == 2) ImGui::TextDisabled("Sanitized log sent. Thank you!");
+    else if (sendState == 3) ImGui::TextUnformatted("Could not send the log.");
+    else ImGui::TextDisabled("Sends the log with names and IDs taken out.");
     const ImVec2 settingsPos = ImGui::GetWindowPos();
     const ImVec2 settingsSize = ImGui::GetWindowSize();
     ImGui::End();

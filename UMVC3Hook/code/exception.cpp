@@ -3,6 +3,7 @@
 #include "../pch.h"
 #include "exception.h"
 #include "sanitize_log.h"
+#include "log_upload.h"
 #include "framestepper.h"
 #include "LaunchMenu.h"
 #include "netplay.h"
@@ -1447,12 +1448,39 @@ LONG HandleException(PEXCEPTION_POINTERS info, bool catastrophicOnly, const char
         Exception_RunGuarded([](void* path) {
             SanitizeLog_Export(static_cast<char*>(path), MAX_PATH);
         }, crashLogPath);
-        char message[MAX_PATH + 96] = {};
-        std::snprintf(message, sizeof(message),
-            "The game just freaking crashed! Please upload the crash log to the bug-report channel!! Crash log available at %s", crashLogPath);
-        MessageBoxA(nullptr, message, "UMVC3Hook Crash",
-                    MB_OK | MB_ICONERROR | MB_SYSTEMMODAL);
-        OpenCrashLog(crashLogPath);
+        // Only the copy is ever offered for sending, and only on a yes.
+        const size_t length = std::strlen(crashLogPath);
+        constexpr char kCopy[] = ".sanitized.log";
+        const bool copied = length >= sizeof(kCopy) - 1 &&
+            std::strcmp(crashLogPath + length - (sizeof(kCopy) - 1), kCopy) == 0;
+        char message[MAX_PATH + 256] = {};
+        bool sent = false;
+        if (copied) {
+            std::snprintf(message, sizeof(message),
+                "The game just freaking crashed! Send the crash log to the developer? "
+                "(Player names, Steam IDs and folder names are taken out of it.)\n\n"
+                "Crash log available at %s", crashLogPath);
+            if (MessageBoxA(nullptr, message, "UMVC3Hook Crash",
+                            MB_YESNO | MB_ICONERROR | MB_SYSTEMMODAL) == IDYES) {
+                struct Send { const char* path; bool sent; } send = {crashLogPath, false};
+                Exception_RunGuarded([](void* argument) {
+                    Send* what = static_cast<Send*>(argument);
+                    what->sent = LogUpload_SendFile(LogUploadKind::Crash, what->path);
+                }, &send);
+                sent = send.sent;
+                MessageBoxA(nullptr, send.sent
+                    ? "Crash log sent. Thank you!"
+                    : "The crash log could not be sent. Please upload it to the bug-report channel!!",
+                    "UMVC3Hook Crash", MB_OK | MB_SYSTEMMODAL);
+            }
+        } else {
+            std::snprintf(message, sizeof(message),
+                "The game just freaking crashed! Please upload the crash log to the bug-report channel!! Crash log available at %s", crashLogPath);
+            MessageBoxA(nullptr, message, "UMVC3Hook Crash",
+                        MB_OK | MB_ICONERROR | MB_SYSTEMMODAL);
+        }
+        // Opened for the player to post by hand; one that was sent needs no posting.
+        if (!sent) OpenCrashLog(crashLogPath);
     } else if (!reason) {
         // An abort may originate while HookLog owns its lock. The report has
         // already been written and appended using the nonblocking path above.
