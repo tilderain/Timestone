@@ -14,6 +14,10 @@ The db was brought to you in part by [Mario Party Challenge World](https://www.y
 
 AI has been used extensively throughout this project for reverse engineering, code generation, debugging, investigation, and repetitive work. The generated output is tested, modified, or discarded as needed.
 
+# Logs and privacy
+
+Timestone can send logs and crash reports to the developers to help fix bugs. It is off unless you choose SEND LOGS when the lobby asks, and SETTINGS > AUTO UPLOAD LOGS changes it. Names, Steam IDs and IP addresses are removed before anything is sent, and uploads are deleted after 30 days. See [PRIVACY.md](PRIVACY.md).
+
 # Compilation
 
 Primary development is done on linux, with MinGW-w64. 
