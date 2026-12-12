@@ -12,11 +12,9 @@ to the question after a crash.
 **What.** A copy of the log with player and lobby names, Steam IDs, IP
 addresses and personal folder names removed. What remains is what the game
 did, your PC's hardware, the overlays loaded into the game and, for a crash,
-the game's memory at the crash. Removal is automatic and can miss something;
-the copy that was sent is saved next to the log as `Timestone.sanitized.log`
-so you can read it. Each upload carries a random install ID
-(`[Diagnostics] InstallId` in `Timestone.ini`), not derived from your Steam
-account.
+the game's memory at the crash. To see exactly what was sent, open
+`Timestone.sanitized.log` in the game folder. Each upload carries a random ID
+(`[Diagnostics] InstallId` in `Timestone.ini`).
 
 **Who.** Only the mod's developers can read uploads. They are used to fix
 bugs and are not shared with anyone else.
@@ -24,5 +22,4 @@ bugs and are not shared with anyone else.
 **How long.** Uploads are deleted after 30 days.
 
 **Deleting yours.** Send your `InstallId` to a developer on the Timestone
-Discord or open an issue at
-https://github.com/tilderain/UMVC3Rollback/issues.
+Discord, or add `rain3321` on Discord.
