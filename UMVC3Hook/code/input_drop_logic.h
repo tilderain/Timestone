@@ -16,6 +16,35 @@ namespace InputDropLogic {
 constexpr int kInputs = 18; // the 16 button bits, then the left and right trigger
 constexpr uint32_t kLeftTrigger = 1u << 16, kRightTrigger = 1u << 17;
 
+// The local mask may be resolved more than once in a tick. Compare every
+// resolution, not just the last, to the record finalized at frame end.
+struct TimelineRead {
+    int32_t frame = -1;
+    uint32_t any = 0, all = ~0u;
+    void Observe(int32_t tick, uint32_t mask)
+    {
+        if (frame != tick) *this = TimelineRead{tick};
+        any |= mask;
+        all &= mask;
+    }
+    bool Matches(uint32_t expected) const { return any == expected && all == expected; }
+};
+
+// First advertised value wins, including when a delay decrease reuses a slot.
+struct ScheduleAudit {
+    struct Entry { int32_t frame = -1; uint32_t mask = 0; } entries[256];
+    void Queue(int32_t target, uint32_t value)
+    {
+        Entry& e = entries[static_cast<uint32_t>(target) % 256];
+        if (e.frame != target) e = {target, value};
+    }
+    const Entry* Find(int32_t frame) const
+    {
+        const Entry& e = entries[static_cast<uint32_t>(frame) % 256];
+        return e.frame == frame ? &e : nullptr;
+    }
+};
+
 enum class MissKind : uint8_t {
     NeverShown,   // up before, pressed, and no read showed it down
     SecondPress,  // shown held from before, let go and pressed again inside one read interval
@@ -32,6 +61,8 @@ struct Miss {
 
 struct Counters {
     uint32_t presses, kept, missed, secondPresses;
+    uint32_t edges, compressed, merged, abandoned;
+    uint32_t releaseGaps[3]; // <=8, (8,16], >16 ms before a collapsed press
 };
 
 class Tracker {
@@ -39,11 +70,27 @@ public:
     // A sample of the controller as it is, from the poller or a pad read.
     void Raw(double ms, uint32_t down)
     {
+        directions_ |= 1u << (down & 15);
         const uint32_t pressed = down & ~down_, released = ~down & down_;
         for (int i = 0; i < kInputs; ++i) {
             const uint32_t bit = 1u << i;
             if (pressed & bit) {
                 ++counters_.presses;
+                if (window_ & bit) {
+                    ++counters_.compressed;
+                    NoteCollapse(bit, ms - released_[i]);
+                } else if ((shown_ & bit) && (releasedMask_ & bit)) {
+                    firstReleaseGap_[i] = ms - released_[i];
+                    repressed_ |= bit;
+                }
+                window_ |= bit;
+                // A new press cannot pay for an older tap that already
+                // went through an empty read. Keep the newer press pending.
+                if ((owed_ & bit) && age_[i]) {
+                    ++counters_.missed;
+                    if (heldBefore_[i]) ++counters_.secondPresses;
+                    owed_ &= ~bit;
+                }
                 if (!(owed_ & bit)) { // an unpaid press keeps its own start
                     owed_ |= bit;
                     start_[i] = ms;
@@ -51,7 +98,11 @@ public:
                     age_[i] = 0;
                 }
             }
-            if ((released & bit) && (owed_ & bit) && end_[i] < 0.0) end_[i] = ms;
+            if (released & bit) {
+                releasedMask_ |= bit;
+                released_[i] = ms;
+                if ((owed_ & bit) && end_[i] < 0.0) end_[i] = ms;
+            }
         }
         down_ = down;
     }
@@ -61,6 +112,22 @@ public:
     int Read(double ms, uint32_t down, uint32_t shown, Miss* out, int limit)
     {
         Raw(ms, down);
+        // A diagonal is a simultaneous pair, not just two individually seen bits.
+        constexpr unsigned diagonals = (1u << 5) | (1u << 6) | (1u << 9) | (1u << 10);
+        const unsigned currentDir = 1u << (shown & 15);
+        missingDirs_ = directions_ & diagonals & ~currentDir & ~(1u << (shown_ & 15));
+        newDirs_ = currentDir & diagonals & ~directions_;
+        directions_ = 1u << (down & 15);
+        counters_.edges += __builtin_popcount(shown & ~shown_);
+        const uint32_t merged = window_ & shown & shown_;
+        counters_.merged += __builtin_popcount(merged);
+        for (uint32_t bits = merged & repressed_; bits; bits &= bits - 1) {
+            const int i = __builtin_ctz(bits);
+            NoteCollapse(1u << i, firstReleaseGap_[i]);
+        }
+        collapsedLast_ = collapsed_ | merged;
+        longestLast_ = longest_;
+        ClearWindow();
         int count = 0;
         const double gap = lastRead_ >= 0.0 ? ms - lastRead_ : 0.0;
         for (int i = 0; i < kInputs; ++i) {
@@ -94,16 +161,39 @@ public:
     // Nothing is owed across a break in the reads (loading, focus lost).
     void Forget(uint32_t down)
     {
+        counters_.abandoned += __builtin_popcount(owed_);
+        ClearWindow();
         owed_ = 0;
         down_ = down;
         shown_ = down;
+        directions_ = 1u << (down & 15);
         lastRead_ = -1.0;
     }
 
     const Counters& Count() const { return counters_; }
+    uint32_t CollapsedLast() const { return collapsedLast_; }
+    double LongestReleaseMs() const { return longestLast_; }
+    uint32_t Pending() const { return __builtin_popcount(owed_); }
+    unsigned MissingDirs() const { return missingDirs_; }
+    unsigned NewDirs() const { return newDirs_; }
     double LastReadMs() const { return lastRead_; }
 
 private:
+    unsigned directions_ = 0, missingDirs_ = 0, newDirs_ = 0;
+    void NoteCollapse(uint32_t bit, double gap)
+    {
+        collapsed_ |= bit;
+        if (gap < 0) return; // overlapping poller and game samples
+        ++counters_.releaseGaps[gap <= 8 ? 0 : gap <= 16 ? 1 : 2];
+        if (gap > longest_) longest_ = gap;
+    }
+    void ClearWindow()
+    {
+        window_ = repressed_ = releasedMask_ = collapsed_ = 0;
+        longest_ = 0;
+    }
+    uint32_t window_ = 0, repressed_ = 0, releasedMask_ = 0, collapsed_ = 0, collapsedLast_ = 0;
+    double released_[kInputs] = {}, firstReleaseGap_[kInputs] = {}, longest_ = 0, longestLast_ = 0;
     uint32_t down_ = 0, shown_ = 0, owed_ = 0;
     double start_[kInputs] = {}, end_[kInputs] = {}, firstRead_[kInputs] = {}, firstGap_[kInputs] = {};
     int age_[kInputs] = {};
@@ -128,14 +218,15 @@ template<typename Mask>
 struct EventPresses {
     Mask once{}, twice{}, carried{};
 
-    void Begin() { once = twice = Mask{}; }
-    void Down(const Mask& bit) { twice |= once & bit; once |= bit; }
+    uint32_t presses = 0;
+    void Begin() { once = twice = Mask{}; presses = 0; }
+    void Down(const Mask& bit) { ++presses; twice |= once & bit; once |= bit; }
 
     struct Result { uint32_t presses, lost; int firstLost; }; // firstLost: bit index, -1 if none
 
     // previousShown, shown: what the read before and this read gave the game.
     // end: where the events left each input.
-    Result Finish(const Mask& previousShown, const Mask& shown, const Mask& end)
+    Result Finish(const Mask& /*previousShown*/, const Mask& shown, const Mask& end)
     {
         Result result = {0, 0, -1};
         const Mask next = end & ~shown;
@@ -145,15 +236,15 @@ struct EventPresses {
         }
         const Mask unseen = (once | carried) & ~(shown | next);
         const Mask doubled = twice | (once & carried);
-        result.presses = Bits(once) + Bits(twice);
-        result.lost = Bits(unseen) + Bits(doubled);
+        result.presses = presses;
+        result.lost = Bits(unseen) + (presses - Bits(once)) + Bits(once & carried);
         result.firstLost = First(unseen | doubled);
         carried = next;
         return result;
     }
 
     // The window was not latched (a break in the reads, events missing).
-    void Reset() { once = twice = carried = Mask{}; }
+    void Reset() { Begin(); carried = Mask{}; }
 
 private:
     static constexpr int kWords = sizeof(Mask) / sizeof(uint32_t);

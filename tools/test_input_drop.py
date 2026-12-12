@@ -16,6 +16,61 @@ int main()
 {
     Miss out[kInputs];
     const uint32_t A = 1u << 12;
+    {
+        ScheduleAudit audit;
+        audit.Queue(102, A); audit.Queue(102, 0);
+        assert(audit.Find(102)->mask == A && !audit.Find(103));
+        audit.Queue(358, 0);
+        assert(!audit.Find(102) && audit.Find(358)->mask == 0);
+    }
+    {   // XInput down -> down-right -> right, then disjoint down and right.
+        Tracker t;
+        t.Read(0, 2, 2, out, kInputs);
+        t.Raw(5, 10); t.Read(16, 8, 8, out, kInputs);
+        assert(t.MissingDirs() == (1u << 10) && !t.NewDirs());
+        t.Read(33, 0, 0, out, kInputs);
+        t.Raw(35, 2); t.Raw(39, 0); t.Read(50, 8, 10, out, kInputs);
+        assert(!t.MissingDirs() && t.NewDirs() == (1u << 10));
+        t.Read(66, 10, 10, out, kInputs); t.Read(83, 8, 8, out, kInputs);
+        assert(!t.MissingDirs() && !t.NewDirs());
+    }
+    {   // Two complete taps inside a stall, only one visible edge.
+        Tracker t;
+        t.Read(0, 0, 0, out, kInputs);
+        t.Raw(4, A); t.Raw(16, 0); t.Raw(34, A); t.Raw(46, 0);
+        t.Read(50, 0, A, out, kInputs);
+        assert(t.Count().presses == 2 && t.Count().edges == 1);
+        assert(t.Count().compressed == 1 && t.Count().merged == 0);
+        assert(t.CollapsedLast() == A && t.LongestReleaseMs() == 18);
+        t.Read(67, 0, 0, out, kInputs);
+        assert(!t.CollapsedLast() && !t.Pending());
+    }
+    {   // Held across both reads: an actual release gap, not a fresh edge.
+        Tracker t;
+        t.Read(0, A, A, out, kInputs);
+        t.Raw(5, 0); t.Raw(45, A);
+        t.Read(50, A, A, out, kInputs);
+        assert(t.Count().edges == 1 && t.Count().merged == 1);
+        assert(t.Count().releaseGaps[2] == 1 && t.LongestReleaseMs() == 40);
+        t.Raw(51, 0); t.Raw(59, A); t.Raw(60, 0);
+        t.Read(76, A, A, out, kInputs);
+        assert(t.Count().releaseGaps[0] == 1 && t.Count().releaseGaps[1] == 1);
+        assert(t.Count().compressed == 1 && t.Count().merged == 2);
+    }
+    {   // A later press must not erase a tap missed at the previous read.
+        Tracker t;
+        t.Read(0, 0, 0, out, kInputs);
+        t.Raw(2, A); t.Raw(8, 0); t.Read(16, 0, 0, out, kInputs);
+        t.Read(33, A, A, out, kInputs);
+        assert(t.Count().missed == 1 && t.Count().edges == 1 && !t.Pending());
+    }
+    {
+        TimelineRead reads;
+        reads.Observe(20, A); reads.Observe(20, 0); reads.Observe(20, A);
+        assert(!reads.Matches(A) && !reads.Matches(0));
+        reads.Observe(21, A); reads.Observe(21, A);
+        assert(reads.frame == 21 && reads.Matches(A));
+    }
     {   // Held across a read: shown, nothing missed, not counted as kept.
         Tracker t;
         assert(t.Read(0, 0, 0, out, kInputs) == 0);
@@ -81,6 +136,7 @@ int main()
         t.Raw(5, A | kLeftTrigger);
         t.Raw(9, 0);
         t.Forget(0);
+        assert(t.Count().abandoned == 2);
         assert(t.Read(400, 0, 0, out, kInputs) == 0 && t.Read(416, 0, 0, out, kInputs) == 0);
         assert(t.Count().presses == 2 && t.Count().missed == 0);
     }
@@ -98,6 +154,9 @@ int main()
         e.Begin(); e.Down(A); e.Down(A);            // two taps in one window: one step
         r = e.Finish(0, A, 0);
         assert(r.presses == 2 && r.lost == 1 && r.firstLost == 12);
+        e.Begin(); e.Down(A); e.Down(A); e.Down(A);
+        r = e.Finish(0, A, 0);
+        assert(r.presses == 3 && r.lost == 2);
         e.Begin(); e.Down(A);                       // shown down before, tapped again: shown up
         r = e.Finish(A, 0, 0);
         assert(r.presses == 1 && r.lost == 1);
@@ -151,12 +210,14 @@ class InputDropTests(unittest.TestCase):
         self.assertEqual(latch.count("InputDropCheck_Merged("), 3)
         self.assertIn("InputDropCheck_Frame(g_netFrameCount,", controller)
         self.assertIn("InputDropCheck_LogGameSummary();", controller)
+        self.assertIn("InputDropCheck_Reset();", controller)
+        self.assertIn("InputDropCheck_Resolved(context->frame,", controller)
 
     def test_one_switch_turns_all_of_it_off(self):
         header = (ROOT / "UMVC3Hook" / "code" / "input_drop_check.h").read_text()
         source = (ROOT / "UMVC3Hook" / "code" / "input_drop_check.cpp").read_text()
         self.assertIn("constexpr bool kInputDropCheck = true;", header)
-        self.assertEqual(source.count("if (!kInputDropCheck"), 6)
+        self.assertEqual(source.count("if (!kInputDropCheck"), source.count("void InputDropCheck_"))
 
 
 if __name__ == "__main__":

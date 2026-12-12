@@ -2,19 +2,19 @@
 
 // Input drop check: does every press reach a frame?
 //
-// Two places an input can be lost inside the plugin, each watched:
+// Three checkpoints, not proof that the game accepted a command:
 //
-//  1. Controller to pad read. The 1 ms poller (input_latch.cpp) sees every
-//     state of an XInput pad. Each press it sees must be shown down by a pad
+//  1. Controller to pad read. The 1 ms poller samples XInput. Each press
+//     it sees must be shown down by a pad
 //     read of the game. One that is not is logged with the button, how long
 //     it was held, how long before the pad read it was pressed and how far
 //     apart the reads were.
 //  2. Pad read to frame. What a frame collects from the pad must be what the
-//     frame it is scheduled on (frame + delay) plays. A frame whose slot held
+//     target frame (frame + delay) queues. A frame whose slot held
 //     something else is logged with both values.
-//
-// Lines start "Input check:", at most kLinesPerGame a game, and each netplay
-// game ends with a summary line. On unless kInputDropCheck below is false.
+//  3. Local timeline resolution versus the finalized local frame record,
+//     before facing conversion, separately for live play and resimulation.
+// Detail lines are capped per game; totals keep counting.
 //
 // The keyboard and DirectInput pad buttons have an event queue the latch
 // already reads in order, so for them the latch's own window is the source
@@ -27,7 +27,7 @@
 
 #include <cstdint>
 
-// The whole check: false makes the four calls below do nothing at all.
+// The whole check: false disables all collection.
 constexpr bool kInputDropCheck = true;
 
 // Poller thread: the controller as it is now.
@@ -46,7 +46,10 @@ void InputDropCheck_Events(InputDropDevice device, InputDropWindow window, uint3
 // go and pressed again between two reads; on a worn pad, switch bounce).
 void InputDropCheck_Merged(uint32_t count);
 // Game thread, at the end of a live netplay frame: what it collected from
-// the pad and what the frame it is scheduled on will play.
-void InputDropCheck_Frame(int32_t frame, int32_t delay, uint32_t collected, uint32_t scheduled);
+// the pad, what was scheduled, and the finalized record for the current tick.
+void InputDropCheck_Frame(int32_t frame, int32_t delay, uint32_t collected, uint32_t scheduled,
+                          uint32_t recorded, bool playable);
+void InputDropCheck_Resolved(int32_t frame, uint32_t mask, bool resim, uint32_t recorded);
+void InputDropCheck_Reset();
 // Where a netplay game ends (controller.cpp).
 void InputDropCheck_LogGameSummary();

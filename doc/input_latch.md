@@ -81,3 +81,38 @@ other local input.
 `Input latch: XInput poller at 1 ms (<timer>)` at startup, `... input buffer on`
 per DirectInput device, and `Input latch: <device> change inside one frame kept`
 for the first 8 recoveries and every 256th after that.
+
+## Reading `Input check:` in Timestone.log
+
+For a report, keep the log through the end of the match, the `.tsr`, and
+the clip time, controller mode, bindings and intended command. Compare the
+following checkpoints rather than treating a zero miss count as proof.
+
+- **XInput:** sampled presses are transitions seen through the driver, not
+  physical switch measurements. Shown edges count up-to-down changes at the
+  latch output. Two taps between reads can yield one edge and one extra
+  press. A release and re-press shown as one hold is a merge. The release
+  bins describe measured gaps, not intent. Detail masks use XInput button
+  bits plus LT/RT at bits 16/17. `frame` on a device line is the executing
+  frame at observation, not necessarily the eventual delayed target.
+- **Coverage:** a pending press has not yet reached the two-read deadline.
+  Abandoned presses lost tracking during a gap or ring overflow. Neither
+  is a confirmed loss. Read intervals pool all XInput users. Keyboard and
+  DirectInput buttons use separate event counts. Do not add the all-device
+  latch merge count to the XInput count; they overlap.
+- **D-pad:** intermediate diagonals were sampled between reads but shown at
+  neither endpoint. Unsampled diagonals were shown without a matching sample.
+  The masks use bit `1 << direction` (XInput down-right = 10, bit `0x400`).
+  Neither proves a command should have succeeded. The poller and game read
+  can overlap, so a sample near a boundary may fall in the adjacent window.
+- **Scheduling:** compares the collected logical mask with the queued mask
+  for frame + delay, then checks the first end-of-frame queue observation
+  against the eventual record. Already advertised frames can win on a delay
+  decrease. A delay increase can produce fill frames without a capture target.
+- **Timeline:** compares local masks at resolution before facing conversion
+  with the finalized frame record. Live counts frames; rollback counts reads.
+  A frame without a read is unverified, not necessarily a drop. Startup and
+  quiet intro frames are excluded. Details are capped; summaries are not.
+
+These checks do not validate physical inputs absent from the driver, analog
+motion, DirectInput hats, bindings, or the game's command and cancel rules.

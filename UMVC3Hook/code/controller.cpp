@@ -539,6 +539,7 @@ extern "C" void Controller_ResetFrameEpoch()
     if (sReplay)
         *(int32_t*)(sReplay + 0x54) = 0;
     LogGameNetSummary();
+    InputDropCheck_Reset();
     g_gameFrameBase = 0;
     g_netFrameCount = 0;
     g_fightFrameBase = -1;
@@ -1289,6 +1290,10 @@ static uint32_t ResolveTimelineInput(FrameInputRemapContext* context,
     // was pressed is still captured and sent, which is what the skip reads.
     if (IsIntroQuietFrame(context->frame))
         resolved = 0;
+    else if (kInputDropCheck && isLocal && !Spectate_IsViewing() && !AutoTest_IsActive() &&
+             context->frame > g_delayFrames + g_rollbackFrames)
+        InputDropCheck_Resolved(context->frame, resolved, g_isResimulating,
+                                g_recordedLocalInput[idx] & ~TIMELINE_SKIP_FLAG);
 
     context->timelineInput = resolved;
     context->timelineResolved = true;
@@ -2796,7 +2801,9 @@ static void PublishFrameInput(bool frameComplete)
     // collected for it is said (input_drop_check.h).
     if (frameComplete && !AutoTest_IsActive() && !Netplay_IsSpectator())
         InputDropCheck_Frame(g_netFrameCount, g_delayFrames, g_localPending & ~TIMELINE_SKIP_FLAG,
-                             g_scheduledLocalInput[scheduledIdx] & ~TIMELINE_SKIP_FLAG);
+                             g_scheduledLocalInput[scheduledIdx] & ~TIMELINE_SKIP_FLAG,
+                             g_recordedLocalInput[(uint32_t)g_netFrameCount % RING_SIZE] & ~TIMELINE_SKIP_FLAG,
+                             !IsIntroQuietFrame(g_netFrameCount) && g_netFrameCount > g_delayFrames + g_rollbackFrames);
 
     // Keep the legacy history populated for rollback save/restore diagnostics.
     if (frameComplete) {
