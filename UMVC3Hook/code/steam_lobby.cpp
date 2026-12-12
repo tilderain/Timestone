@@ -2611,14 +2611,10 @@ struct SpecLink {
     int state = 0;
     ULONGLONG nextAttempt = 0;
     ULONGLONG deadline = 0;
-    ULONGLONG opened = 0;
     bool dial = false;
     unsigned polls = 0;
 };
 SpecLink g_specLinks[kMaxSpecLinks];
-// The answering end dials after all if no call has arrived by then (the
-// caller's request can be lost, or the callback that reports it missing).
-constexpr ULONGLONG kSpecAnswerWaitMs = 4000;
 HSteamListenSocket g_specListen = k_HSteamListenSocket_Invalid;
 
 SpecLink* FindSpecLink(uint64_t id)
@@ -2651,11 +2647,10 @@ void CloseSpecConnection(SpecLink& link, const char* reason)
 void SpectatorConnectionOptions(SteamNetworkingConfigValue_t (&options)[4])
 {
     ConnectionOptions(options);
+    options[0].m_val.m_int32 = 0; // SymmetricConnect: only the viewer dials its source.
     options[1].m_val.m_int32 = 0; // k_ESteamNetworkingConfig_P2P_Transport_ICE_Enable
 }
 
-// Symmetric connect, as for the match: both ends dial and Steam pairs the two
-// attempts into one connection.
 void EnsureSpecListenSocket()
 {
     if (g_specListen != k_HSteamListenSocket_Invalid || !g_sockets) return;
@@ -2670,14 +2665,6 @@ void DialSpecLink(SpecLink& link)
 {
     SteamNetworkingConfigValue_t options[4];
     SpectatorConnectionOptions(options);
-    EnsureSpecListenSocket();
-    if (g_specListen == k_HSteamListenSocket_Invalid) {
-        link.nextAttempt = GetTickCount64() + 1000;
-        return;
-    }
-    // The other end may have dialled first.
-    link.connection = AcceptIncomingConnection(link.id, g_specListen);
-    if (link.connection != k_HSteamNetConnection_Invalid) return;
     SteamNetworkingIdentity identity = {};
     identity.m_eType = k_ESteamNetworkingIdentityType_SteamID;
     identity.m_cbSize = sizeof(uint64_t);
@@ -2699,8 +2686,7 @@ void SteamRoom_SpecOpen(uint64_t memberId, bool dial)
         link.id = memberId;
         link.state = 1;
         link.dial = dial;
-        link.opened = GetTickCount64();
-        link.deadline = link.opened + kSpecConnectTimeoutMs;
+        link.deadline = GetTickCount64() + kSpecConnectTimeoutMs;
         return;
     }
 }
@@ -2778,10 +2764,10 @@ void SteamRoom_SpecPump()
                 link.state = 3;
                 continue;
             }
-            if (!link.dial && now - link.opened < kSpecAnswerWaitMs) {
-                // The answering end: take the call when it comes.
+            if (!link.dial) {
                 EnsureSpecListenSocket();
-                link.connection = AcceptIncomingConnection(link.id, g_specListen);
+                if (g_specListen != k_HSteamListenSocket_Invalid)
+                    link.connection = AcceptIncomingConnection(link.id, g_specListen);
             } else if (now >= link.nextAttempt) {
                 DialSpecLink(link);
             }
@@ -2802,7 +2788,7 @@ void SteamRoom_SpecPump()
                 HookLog("SteamLobby: spectator link to %llu connected\n",
                         static_cast<unsigned long long>(link.id));
             } else if (ended) {
-                // The other end may simply not have dialled yet: try again.
+                // Only the viewer retries; the source waits for the next request.
                 CloseSpecConnection(link, "Timestone spectator link retry");
                 link.nextAttempt = now + 1000;
             } else if (now >= link.deadline) {
