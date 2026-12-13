@@ -4,6 +4,7 @@
 #include "exception.h"
 #include "sanitize_log.h"
 #include "thread_watch.h" // THREAD_WATCH
+#include "environment_log.h"
 #include "log_upload.h"
 #include "framestepper.h"
 #include "LaunchMenu.h"
@@ -1346,6 +1347,7 @@ LONG HandleException(PEXCEPTION_POINTERS info, bool catastrophicOnly, const char
             reason ? reason : "Windows exception",
             static_cast<unsigned long>(code),
             exception->ExceptionAddress, static_cast<unsigned long>(GetCurrentThreadId()));
+        std::fprintf(file, "%s\n", EnvironmentLog_ProcessorLine());
         std::fprintf(file,
             "RIP=0x%016llX RSP=0x%016llX RBP=0x%016llX\n"
             "RAX=0x%016llX RBX=0x%016llX RCX=0x%016llX RDX=0x%016llX\n"

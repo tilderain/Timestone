@@ -8,6 +8,10 @@
 // Once, at process start: processor, memory, Windows build, power.
 void EnvironmentLog_Boot();
 
+// The processor line from start-up (name, signature, microcode, cores,
+// memory), for the crash report. Only reads a buffer filled at start-up.
+const char* EnvironmentLog_ProcessorLine();
+
 // The DLLs in the process that are neither Windows' own nor the game's:
 // overlays, injectors, other mods. Written only when the list differs from
 // the one last written, so it can be called wherever something may have been

@@ -16,6 +16,9 @@ extern void HookLog(const char* fmt, ...);
 
 namespace {
 
+// The processor line as written at start-up, kept for the crash report.
+char g_processorLine[256] = "processor: not read yet";
+
 void LogProcessor()
 {
     char brand[49] = {};
@@ -42,11 +45,13 @@ void LogProcessor()
     DWORD microcodeSize = sizeof(microcode);
     RegGetValueA(HKEY_LOCAL_MACHINE, "HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0",
                  "Update Revision", RRF_RT_REG_BINARY, nullptr, microcode, &microcodeSize);
-    HookLog("Environment: processor \"%s\" signature=0x%08X microcode=0x%08X/0x%08X "
-            "logical cores=%lu memory=%llu MB\n",
+    std::snprintf(g_processorLine, sizeof(g_processorLine),
+            "processor \"%s\" signature=0x%08X microcode=0x%08X/0x%08X "
+            "logical cores=%lu memory=%llu MB",
             *name ? name : "unknown", signature, static_cast<unsigned>(microcode[1]),
             static_cast<unsigned>(microcode[0]), GetActiveProcessorCount(ALL_PROCESSOR_GROUPS),
             static_cast<unsigned long long>(memory.ullTotalPhys >> 20));
+    HookLog("Environment: %s\n", g_processorLine);
 }
 
 void LogWindows()
@@ -207,6 +212,8 @@ void EnvironmentLog_Memory(const char* when)
             GetGuiResources(self, GR_USEROBJECTS), video, D3D9Ex_StagedTextures(),
             static_cast<double>(modBytes) / (1024.0 * 1024.0), modBlocks, held);
 }
+
+const char* EnvironmentLog_ProcessorLine() { return g_processorLine; }
 
 void EnvironmentLog_Boot()
 {
