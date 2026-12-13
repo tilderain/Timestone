@@ -12,17 +12,17 @@ namespace {
 enum SettingsRow {
     SETTINGS_RESOLUTION, SETTINGS_FULLSCREEN, SETTINGS_VSYNC, SETTINGS_ROUTING, SETTINGS_NET_STATS,
     SETTINGS_SPECTATOR, SETTINGS_SCORE, SETTINGS_TEXT_FILTER, SETTINGS_DISCORD,
-    SETTINGS_PAIN_VOICE,
+    SETTINGS_PAIN_VOICE, SETTINGS_AUTO_UPLOAD,
     SETTINGS_ROWS
 };
 constexpr Setting kSettingsRowSource[SETTINGS_ROWS] = {
     Setting::Count, Setting::Fullscreen, Setting::Vsync, Setting::RelayOnly, Setting::Count,
     Setting::Count, Setting::ScoreDisplay, Setting::TextFilter, Setting::DiscordPresence,
-    Setting::PainVoiceFix};
+    Setting::PainVoiceFix, Setting::AutoUploadLogs};
 // The rows that are a Level, and what each calls its values (0, 1, 2).
 constexpr Level kSettingsRowLevel[SETTINGS_ROWS] = {
     Level::Count, Level::Count, Level::Count, Level::Count, Level::NetStats,
-    Level::SpectatorOverlay, Level::Count, Level::Count, Level::Count, Level::Count};
+    Level::SpectatorOverlay, Level::Count, Level::Count, Level::Count, Level::Count, Level::Count};
 // Rows on screen at once: the rest are scrolled to, and a bar on the panel's
 // right edge shows where the window is in the list.
 constexpr int kSettingsVisible = SETTINGS_ROWS < 8 ? SETTINGS_ROWS : 8;
@@ -268,7 +268,7 @@ const char* LobbyUi::DrawSettings(Canvas& canvas) const
                                                "STEAM ROUTING", "NETWORK STATS",
                                                "SPECTATOR OVERLAY", "SCORE DISPLAY",
                                                "CHAT FILTER", "DISCORD RICH PRESENCE",
-                                               "PAIN VOICE FIX"};
+                                               "PAIN VOICE FIX", "AUTO UPLOAD LOGS"};
     char resolution[32] = "-";
     int width = 0, height = 0;
     if (settings_.resolution && settings_.resolution(-1, &width, &height))
@@ -319,6 +319,7 @@ const char* LobbyUi::DrawSettings(Canvas& canvas) const
         "Go to Steam settings->Friends & Chat->Chat Filtering to change.",
         "Displays joinable lobby, and match stats on Discord profile.",
         "Restores the character pain sound from the Xbox 360 version.",
+        "Sends the game log on exit and the crash log on a crash. Names and Steam IDs are removed.",
     };
     if (!SettingAvailable(kSettingsRowSource[settingsCursor_]))
         return "Disabled on Wine: the Discord app cannot be reached from Wine or Proton.";

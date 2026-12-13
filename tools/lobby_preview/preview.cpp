@@ -732,6 +732,17 @@ int main(int argc, char** argv)
         Settle(ui, 2);
         ok &= Capture(ui, directory, "confirm_exit");
     }
+    {   // The question about sending logs automatically, and its second answer.
+        FakeService service;
+        LobbyUi ui(service, kRoster, DefaultPrefs());
+        Settle(ui);
+        ui.AskAutoUpload();
+        Settle(ui, 2);
+        ok &= Capture(ui, directory, "ask_auto_upload");
+        ui.Update(Press(&Input::right));
+        Settle(ui, 2);
+        ok &= Capture(ui, directory, "ask_auto_upload_no");
+    }
     {   // Lobby browser with results.
         FakeService service;
         service.results = {

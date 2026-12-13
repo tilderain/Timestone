@@ -57,7 +57,6 @@ CPP_SRC   := \
 	$(SRCDIR)/code/umvc3.cpp \
 	$(SRCDIR)/code/umvc3menu.cpp \
 	$(SRCDIR)/code/updater.cpp \
-	$(SRCDIR)/code/upload.cpp \
 	$(SRCDIR)/code/LaunchMenu.cpp \
 	$(SRCDIR)/code/launchmenu_utils.cpp \
 	$(SRCDIR)/code/connect_roster.cpp \
@@ -87,6 +86,8 @@ CPP_SRC   := \
 	$(SRCDIR)/code/xinput_discovery.cpp \
 	$(SRCDIR)/code/input_latch.cpp \
 	$(SRCDIR)/code/input_drop_check.cpp \
+	$(SRCDIR)/code/sanitize_log.cpp \
+	$(SRCDIR)/code/log_upload.cpp \
 	$(SRCDIR)/code/input_suggest.cpp \
 	$(SRCDIR)/code/mouse_disable.cpp \
 	$(SRCDIR)/code/lag_diagnostics.cpp \
@@ -96,6 +97,7 @@ CPP_SRC   := \
 	$(SRCDIR)/code/diag.cpp \
 	$(SRCDIR)/code/rollback_snapdump.cpp \
 	$(SRCDIR)/code/exception.cpp \
+	$(SRCDIR)/code/thread_watch.cpp \
 	$(SRCDIR)/code/rollback.cpp \
 	$(SRCDIR)/code/rollback_cleanup.cpp \
 	$(SRCDIR)/code/rollback_character_restore.cpp \

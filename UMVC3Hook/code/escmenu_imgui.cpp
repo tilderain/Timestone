@@ -22,6 +22,8 @@
 #include <vector>
 
 extern bool HookLogOpenInViewer();
+extern void HookLogSendToDeveloper();
+extern int HookLogSendState();
 
 extern bool ChrSelImGui_IsOpen();
 extern bool ChrSelImGui_Open();
@@ -278,8 +280,28 @@ void EscMenuImGui_Draw()
     ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImGui::GetStyleColorVec4(ImGuiCol_FrameBgActive));
     if (ImGui::Button("Open Timestone Log"))
         logOpenFailed = !HookLogOpenInViewer();
+    // Sends the sanitized copy, never the log itself.
+    // One send every 30 seconds: each press uploads the whole log again.
+    const int sendState = HookLogSendState();
+    static ULONGLONG lastSend = 0;
+    const ULONGLONG now = GetTickCount64();
+    const int waitSeconds = lastSend && now - lastSend < 30000
+        ? static_cast<int>((30000 - (now - lastSend) + 999) / 1000) : 0;
+    char sendLabel[64];
+    if (sendState == 1) snprintf(sendLabel, sizeof(sendLabel), "Sending Log...###SendLog");
+    else if (waitSeconds) snprintf(sendLabel, sizeof(sendLabel), "Send Log to Developer (%d s)###SendLog", waitSeconds);
+    else snprintf(sendLabel, sizeof(sendLabel), "Send Log to Developer###SendLog");
+    ImGui::BeginDisabled(sendState == 1 || waitSeconds > 0);
+    if (ImGui::Button(sendLabel)) {
+        lastSend = now;
+        HookLogSendToDeveloper();
+    }
+    ImGui::EndDisabled();
     ImGui::PopStyleColor(3);
     if (logOpenFailed) ImGui::TextUnformatted("Could not open the log.");
+    if (sendState == 2) ImGui::TextDisabled("Sanitized log sent. Thank you!");
+    else if (sendState == 3) ImGui::TextUnformatted("Could not send the log.");
+    else ImGui::TextDisabled("Sends the log with names and IDs taken out.");
     const ImVec2 settingsPos = ImGui::GetWindowPos();
     const ImVec2 settingsSize = ImGui::GetWindowSize();
     ImGui::End();

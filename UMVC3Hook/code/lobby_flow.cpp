@@ -22,6 +22,7 @@
 #include "native_charsel.h"
 #include "native_result.h"
 #include "netplay.h"
+#include "log_upload.h"
 #include "savedata.h"
 #include "spectate.h"
 #include "replay.h"
@@ -781,6 +782,7 @@ bool SettingGet(lobby::Setting setting)
     case lobby::Setting::DiscordPresence: return DiscordPresence_IsEnabled();
     case lobby::Setting::TextFilter: return TextFilter_GetMode() == TextFilterMode::Auto;
     case lobby::Setting::PainVoiceFix: return PainVoice_IsEnabled();
+    case lobby::Setting::AutoUploadLogs: return LogUpload_AutoEnabled();
     default: return false;
     }
 }
@@ -796,6 +798,7 @@ bool SettingSet(lobby::Setting setting, bool on)
         return TextFilter_SetMode(on ? TextFilterMode::Auto : TextFilterMode::Off);
     case lobby::Setting::DiscordPresence: return DiscordPresence_SetEnabled(on);
     case lobby::Setting::PainVoiceFix: return PainVoice_SetEnabled(on);
+    case lobby::Setting::AutoUploadLogs: return LogUpload_SetAuto(on);
     default: return false;
     }
 }
@@ -3150,6 +3153,14 @@ void RunLobbyFrame(uint64_t titleArea)
     if (g_mainMenuReleaseAt) input = Input{};
     g_ui->Update(input);
     PumpUpdate();
+    // Once per start, on the idle top menu and after any update offer, while
+    // Timestone.ini holds no answer.
+    static bool askedAutoUpload = false;
+    if (!askedAutoUpload && !g_mainMenuReleaseAt && !g_entrancePending && g_phase == Phase::Lobby &&
+        g_updateFlow == UpdateFlow::Idle && !g_updateOfferPending && g_ui->CanShowStartupTip()) {
+        askedAutoUpload = true;
+        if (!LogUpload_AutoAnswered()) g_ui->AskAutoUpload();
+    }
     static bool checkedSteamInput = false;
     static ULONGLONG recheckPadAt = 0;
     if ((!checkedSteamInput || recheckPadAt) && !g_mainMenuReleaseAt && !g_entrancePending &&

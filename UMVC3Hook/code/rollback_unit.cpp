@@ -1203,15 +1203,20 @@ void CollectGraphGenerations()
 // A changed instruction pointer (the 0.6.69 report) cannot be caught this way.
 // ===========================================================================
 [[noreturn]] __attribute__((noinline, cold)) void LeaseTripwireFailed(
-    const char* what, uintptr_t inUse, uintptr_t kept, void* owner, uint64_t ownerId, size_t offset)
+    const char* what, uintptr_t inUse, uintptr_t kept, uintptr_t keptReadAgain, void* owner, uint64_t ownerId,
+    size_t offset)
 {
-    LIFE_FAIL(what, LIFE_VALUE(inUse), LIFE_VALUE(kept), LIFE_VALUE(owner), LIFE_VALUE(ownerId),
-        LIFE_VALUE(offset));
+    // keptReadAgain is the same memory copy read a second time after the
+    // mismatch (report of 2026-12-12: the copy read back as 0 beside a valid
+    // register). Equal to inUse: memory was right and the first read was not.
+    // Equal to kept: the stored copy itself was overwritten.
+    LIFE_FAIL(what, LIFE_VALUE(inUse), LIFE_VALUE(kept), LIFE_VALUE(keptReadAgain), LIFE_VALUE(owner),
+        LIFE_VALUE(ownerId), LIFE_VALUE(offset));
 }
 #define LEASE_TRIPWIRE(value, kept, what) do { \
         const uintptr_t tripwireKept = uintptr_t(kept); \
         if (uintptr_t(value) != tripwireKept) \
-            LeaseTripwireFailed(what, uintptr_t(value), tripwireKept, owner, ownerId, offset); \
+            LeaseTripwireFailed(what, uintptr_t(value), tripwireKept, uintptr_t(kept), owner, ownerId, offset); \
     } while (false)
 
 // Caller holds g_lock at the quiescent capture fence. These are typed borrowed
@@ -1928,6 +1933,7 @@ void RollbackUnit_SaveSnapshot(int32_t frame, std::shared_ptr<RollbackUnitSnapsh
     for (size_t i = 0; unitGuard.manager && i < manifest.members.size(); ++i) {
         const Identity owner = manifest.members[i];
         if (owner.kind != Kind::Shot || owner.extent < ShotCpuCommonSize) continue;
+        RollbackUnitFailureScope shotScope("shot.dependencies.capture", owner.object, owner.id, frame);
         if (!constraintAddresses) constraintAddresses = &SortedConstraints();
         VisitShotUnitReferences(owner.object, [&](size_t field, void* object) {
             LeaseUnitDependency(manifest, object, owner.object, owner.id, field, uint32_t(1) << slot, true);

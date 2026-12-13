@@ -135,3 +135,55 @@ following checkpoints rather than treating a zero miss count as proof.
 
 These checks do not validate physical inputs absent from the driver, analog
 motion, DirectInput hats, bindings, or the game's command and cancel rules.
+
+## Sanitized text log
+
+**Send Log to Developer** in the Esc menu writes `Timestone.sanitized.log`
+beside the log and sends that copy; **Open Timestone Log** opens the log
+itself. The crash dialog asks before it sends the sanitized crash report.
+
+`[Diagnostics] AutoUploadLogs` in `Timestone.ini` makes both automatic: with
+it on, the sanitized log is sent when the game is closed and the sanitized
+crash report when the game crashes, without asking each time. While the ini
+holds no answer the lobby asks once each start (SEND LOGS or NO THANKS;
+backing out leaves it unanswered); AUTO UPLOAD LOGS on the lobby's settings
+screen changes it later.
+
+Nothing leaves the machine unasked, and the log and the report themselves
+are never sent.
+Uploads go gzip-compressed to `logs.hero.rehab` (`tools/log_worker`) with the
+mod's version and a random install ID kept in `Timestone.ini`
+(`[Diagnostics] InstallId`), which is not derived from the Steam account.
+
+The export keeps every line of the log and replaces only what says who or
+where someone is:
+
+- player names (`<name>`), wherever they appear, taken from the lines that
+  name the opponent and from replay names; lobby names (`<lobby>`) and replay
+  names (`<replay>`);
+- Steam and lobby IDs (`<id1>`, `<id2>`, ...: the same ID gets the same
+  number through the file, so who is who can still be followed);
+- a path's folders, except the ones everybody has: Windows, Program Files,
+  ProgramData, an account's AppData (`C:\Users\<user>\AppData\...`) and a
+  Steam library from `steamapps\common` on. Elsewhere the folders become
+  `<path>` and the file's own name stays;
+- IP addresses (`<ip>`), the ping-location list and the command line.
+
+Relay codes such as `ord#14` and `pop=ord` stay, and so do CPU, GPU and
+controller names as the drivers give them. Review the
+export before sharing: a name the log wrote somewhere without ever naming it
+on a line of a known shape is not recognised.
+
+A crash report gets the same treatment: `umvc3_crash.sanitized.log` is
+written beside `umvc3_crash.log` and is the one the crash message names and
+opens. Registers, stack words, memory dumps and the module list are unchanged.
+
+For an existing file, including `Timestone.previous.log`, run from the repo:
+
+```sh
+g++ -std=c++20 -O2 -DSANITIZE_LOG_CLI UMVC3Hook/code/sanitize_log.cpp -o /tmp/sanitize-log
+/tmp/sanitize-log < Timestone.previous.log > Timestone.previous.sanitized.log
+```
+
+Use a different output file. Oversized and NUL-containing lines are skipped.
+A nonzero exit status means the log was empty or could not be read or written.

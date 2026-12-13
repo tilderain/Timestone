@@ -2,6 +2,9 @@
 
 #include "../pch.h"
 #include "exception.h"
+#include "sanitize_log.h"
+#include "thread_watch.h" // THREAD_WATCH
+#include "log_upload.h"
 #include "framestepper.h"
 #include "LaunchMenu.h"
 #include "netplay.h"
@@ -10,7 +13,6 @@
 #include "rollback_diagnostics.h"
 #include "rollback_unit.h"
 #include "umvc3.h"
-#include "upload.h"
 
 #include <cstdint>
 #include <csignal>
@@ -1273,11 +1275,6 @@ void OpenCrashLog(const char* crashLogPath)
     }
 }
 
-// Whether the crash log reached the server; the dialog only offers the file
-// when it did not. Set by the guarded call in HandleException, which cannot
-// capture a local.
-static bool g_crashUploadOk = false;
-
 LONG HandleException(PEXCEPTION_POINTERS info, bool catastrophicOnly, const char* reason = nullptr)
 {
     if (!info || !info->ExceptionRecord || !info->ContextRecord)
@@ -1370,6 +1367,18 @@ LONG HandleException(PEXCEPTION_POINTERS info, bool catastrophicOnly, const char
         }
 
         ResolveAddress(file, "fault: ", context->Rip);
+        // Keep the faulting instruction even when the exact build is unavailable.
+        if (IsExecutableAddress(context->Rip)) {
+            uint8_t instruction[15]; // Maximum x86-64 instruction length.
+            SIZE_T count = 0;
+            ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<LPCVOID>(context->Rip),
+                              instruction, sizeof(instruction), &count);
+            if (count) {
+                std::fprintf(file, "bytes at RIP:");
+                for (SIZE_T i = 0; i < count; ++i) std::fprintf(file, " %02X", unsigned(instruction[i]));
+                std::fprintf(file, "\n");
+            }
+        }
         WriteNameEqualsFaultDetails(file, context);
         CrashCharacter loadedCharacters[kMaxLoadedCharacters] = {};
         const size_t loadedCharacterCount = CollectLoadedCharacters(
@@ -1401,6 +1410,7 @@ LONG HandleException(PEXCEPTION_POINTERS info, bool catastrophicOnly, const char
         WriteRealStackWhenPivoted(file, context);
         WriteOwnCodeIntegrity(file);
         WriteThreadInterference(file, exception);
+        ThreadWatch_Report(file, GetCurrentThreadId()); // THREAD_WATCH
         HookLogWriteRecent(file);
         // After everything a report already had: this reads object memory and
         // the lifetime tables, so a fault in here costs none of the above.
@@ -1433,27 +1443,50 @@ LONG HandleException(PEXCEPTION_POINTERS info, bool catastrophicOnly, const char
     // own it, and the opponent is looking at a frozen game.
     SayGoodbyeOnExit();
 
-    // Uploaded before the dialog, while the game is already frozen, so a
-    // player reading the message box is not also waiting on a transfer.
-    // Guarded like the replay mark above: a fault in here must still leave
-    // the dialog. Upload_Log does not flush the log (HookLog may own that
-    // lock), and the report it carries is already closed.
-    g_crashUploadOk = false;
-    Exception_RunGuarded([](void* argument) {
-        g_crashUploadOk = Upload_Log(static_cast<const char*>(argument), "crash", 8000);
-    }, crashLogPath);
-
     if (!IsAutoTestProcess()) {
-        char message[MAX_PATH + 96] = {};
-        if (g_crashUploadOk)
+        // The copy to post: names, IDs and the account's folder name taken
+        // out. The report itself stays beside it, and is what opens if the
+        // copy cannot be made.
+        Exception_RunGuarded([](void* path) {
+            SanitizeLog_Export(static_cast<char*>(path), MAX_PATH);
+        }, crashLogPath);
+        // Only the copy is ever offered for sending, and only on a yes.
+        const size_t length = std::strlen(crashLogPath);
+        constexpr char kCopy[] = ".sanitized.log";
+        const bool copied = length >= sizeof(kCopy) - 1 &&
+            std::strcmp(crashLogPath + length - (sizeof(kCopy) - 1), kCopy) == 0;
+        char message[MAX_PATH + 256] = {};
+        bool sent = false;
+        if (copied) {
             std::snprintf(message, sizeof(message),
-                "The game just freaking crashed! The crash log was uploaded automatically; if that failed it is at %s", crashLogPath);
-        else
+                "The game just freaking crashed! Send the crash log to the developer? "
+                "(Player names, Steam IDs and folder names are taken out of it.)\n\n"
+                "Crash log available at %s", crashLogPath);
+            // AutoUploadLogs already holds the answer; otherwise this crash is asked about.
+            const bool automatic = LogUpload_AutoEnabled();
+            if (automatic || MessageBoxA(nullptr, message, "UMVC3Hook Crash",
+                                         MB_YESNO | MB_ICONERROR | MB_SYSTEMMODAL) == IDYES) {
+                struct Send { const char* path; bool sent; } send = {crashLogPath, false};
+                Exception_RunGuarded([](void* argument) {
+                    Send* what = static_cast<Send*>(argument);
+                    what->sent = LogUpload_SendFile(LogUploadKind::Crash, what->path);
+                }, &send);
+                sent = send.sent;
+                MessageBoxA(nullptr, send.sent
+                    ? (automatic ? "The game just freaking crashed! The crash log was sent to the developer. Thank you!"
+                                 : "Crash log sent. Thank you!")
+                    : "The game just freaking crashed, and the crash log could not be sent. "
+                      "Please upload it to the bug-report channel!!",
+                    "UMVC3Hook Crash", MB_OK | MB_ICONERROR | MB_SYSTEMMODAL);
+            }
+        } else {
             std::snprintf(message, sizeof(message),
                 "The game just freaking crashed! Please upload the crash log to the bug-report channel!! Crash log available at %s", crashLogPath);
-        MessageBoxA(nullptr, message, "UMVC3Hook Crash",
-                    MB_OK | MB_ICONERROR | MB_SYSTEMMODAL);
-        OpenCrashLog(crashLogPath);
+            MessageBoxA(nullptr, message, "UMVC3Hook Crash",
+                        MB_OK | MB_ICONERROR | MB_SYSTEMMODAL);
+        }
+        // Opened for the player to post by hand; one that was sent needs no posting.
+        if (!sent) OpenCrashLog(crashLogPath);
     } else if (!reason) {
         // An abort may originate while HookLog owns its lock. The report has
         // already been written and appended using the nonblocking path above.

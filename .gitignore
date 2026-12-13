@@ -382,3 +382,9 @@ Timestone.zip
 rollback_profile_runs/**
 
 result
+# Wrangler (tools/log_worker): local cache with the Cloudflare account, and local secrets
+.wrangler/
+.dev.vars
+
+# Testers' raw logs
+TNSLogs/

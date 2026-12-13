@@ -1472,10 +1472,12 @@ HRESULT D3D9Ex_Create(UINT adapter, D3DDEVTYPE type, HWND window, DWORD behavior
     const bool identified = SUCCEEDED(core->GetAdapterIdentifier(adapter, 0, &identifier));
     if (identified)
         HookLog("D3D9Ex: adapter \"%s\" driver %s vendor=0x%04lX device=0x%04lX "
-                "d3d9on12=%d d3d12=%d dxvk=%d\n",
+                "d3d9on12=%d d3d12=%d dxvk=%d driver_version=%u.%u.%u.%u\n",
                 identifier.Description, identifier.Driver, identifier.VendorId, identifier.DeviceId,
                 GetModuleHandleA("d3d9on12.dll") ? 1 : 0, GetModuleHandleA("d3d12.dll") ? 1 : 0,
-                GetModuleHandleA("dxvk_d3d9.dll") || GetModuleHandleA("winevulkan.dll") ? 1 : 0);
+                GetModuleHandleA("dxvk_d3d9.dll") || GetModuleHandleA("winevulkan.dll") ? 1 : 0,
+                unsigned(HIWORD(identifier.DriverVersion.HighPart)), unsigned(LOWORD(identifier.DriverVersion.HighPart)),
+                unsigned(HIWORD(identifier.DriverVersion.LowPart)), unsigned(LOWORD(identifier.DriverVersion.LowPart)));
     if (!forced && identified && identifier.VendorId == 0x8086) {
         HookLog("D3D9Ex: Intel adapter; using the ordinary backend "
                 "(set [Graphics] ExperimentalD3D9Ex=2 to use 9Ex anyway)\n");

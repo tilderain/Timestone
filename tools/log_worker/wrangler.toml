@@ -1,0 +1,23 @@
+name = "timestone-logs"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+
+# The address the mod uploads to. hero.rehab is a domain in the same
+# Cloudflare account; the DNS record and certificate are made on deploy.
+routes = [
+  { pattern = "logs.hero.rehab", custom_domain = true }
+]
+
+[[r2_buckets]]
+binding = "LOGS"
+bucket_name = "timestone-logs"
+
+# At most 4 uploads a minute from one address (worker.js). The count is kept
+# per Cloudflare location and is approximate. Needs Wrangler 4.36 or later.
+[[ratelimits]]
+name = "UPLOADS"
+namespace_id = "1001"
+
+  [ratelimits.simple]
+  limit = 4
+  period = 60

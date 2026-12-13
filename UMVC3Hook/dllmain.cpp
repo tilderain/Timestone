@@ -21,6 +21,8 @@
 #include "code/live_benchmark.h"
 #include "code/keyboard_input.h"
 #include "code/lag_diagnostics.h"
+#include "code/sanitize_log.h"
+#include "code/log_upload.h"
 #include "code/trainingboot.h"
 #include "code/lobby_flow.h"
 #include "code/lobby_ime.h"
@@ -42,6 +44,7 @@
 #include "code/mod_heap.h"
 #include "code/exception.h"
 #include "code/environment_log.h"
+#include "code/thread_watch.h" // THREAD_WATCH
 #include "code/mk10utils.h"
 #include <Windows.h>
 #include <atomic>
@@ -297,6 +300,81 @@ static bool HookLogOpenInViewerImpl(DWORD waitMs)
 bool HookLogOpenInViewer()
 {
 	return HookLogOpenInViewerImpl(0);
+}
+
+// The Esc menu's "Send Log to Developer": the log is written out, a sanitized
+// copy made and that copy sent, on a thread of its own. 0 nothing sent yet,
+// 1 sending, 2 sent, 3 failed.
+static std::atomic<int> g_hookLogSendState{0};
+
+static DWORD WINAPI HookLogSendThread(LPVOID parameter)
+{
+	char* path = static_cast<char*>(parameter);
+	const bool sent = SanitizeLog_Export(path, MAX_PATH) && LogUpload_SendFile(LogUploadKind::Log, path);
+	g_hookLogSendState.store(sent ? 2 : 3);
+	delete[] path;
+	return 0;
+}
+
+int HookLogSendState()
+{
+	return g_hookLogSendState.load();
+}
+
+// AutoUploadLogs: the session's log, sanitized, as the game is closed. Once,
+// after the network has said goodbye. The upload runs on a thread of its own
+// and closing waits at most five seconds for it, so a dead connection cannot
+// hold the window open; the exit watchdog starts after that.
+void HookLogTryWriteFatal(const char* text);
+static DWORD WINAPI HookLogExitUploadThread(LPVOID parameter)
+{
+	char* path = static_cast<char*>(parameter);
+	const bool sent = SanitizeLog_Export(path, MAX_PATH) && LogUpload_SendFile(LogUploadKind::Log, path);
+	HookLogTryWriteFatal(sent ? "UMVC3Hook: sanitized log sent to the developer (AutoUploadLogs)\n"
+		: "UMVC3Hook: the sanitized log could not be sent (AutoUploadLogs)\n");
+	delete[] path;
+	return 0;
+}
+
+static void HookLogUploadOnExit()
+{
+	static volatile LONG done = 0;
+	if (!LogUpload_AutoEnabled() || InterlockedExchange(&done, 1) != 0) return;
+	char* path = new char[MAX_PATH]();
+	AcquireSRWLockExclusive(&g_hookLogLock);
+	const bool flushed = HookLogFlushLocked();
+	const DWORD length = g_hookLogFilename[0] && flushed
+		? GetFullPathNameA(g_hookLogFilename, MAX_PATH, path, nullptr) : 0;
+	ReleaseSRWLockExclusive(&g_hookLogLock);
+	HANDLE thread = length && length < MAX_PATH
+		? CreateThread(nullptr, 0, HookLogExitUploadThread, path, 0, nullptr) : nullptr;
+	if (!thread) {
+		delete[] path;
+		return;
+	}
+	if (WaitForSingleObject(thread, 5000) == WAIT_TIMEOUT)
+		HookLogTryWriteFatal("UMVC3Hook: the sanitized log was not sent within 5 s; closing without it (AutoUploadLogs)\n");
+	CloseHandle(thread);
+}
+
+void HookLogSendToDeveloper()
+{
+	int idle = g_hookLogSendState.load();
+	if (idle == 1 || !g_hookLogSendState.compare_exchange_strong(idle, 1)) return;
+	char* path = new char[MAX_PATH]();
+	AcquireSRWLockExclusive(&g_hookLogLock);
+	const bool flushed = HookLogFlushLocked();
+	const DWORD length = g_hookLogFilename[0] && flushed
+		? GetFullPathNameA(g_hookLogFilename, MAX_PATH, path, nullptr) : 0;
+	ReleaseSRWLockExclusive(&g_hookLogLock);
+	HANDLE thread = length && length < MAX_PATH
+		? CreateThread(nullptr, 0, HookLogSendThread, path, 0, nullptr) : nullptr;
+	if (!thread) {
+		delete[] path;
+		g_hookLogSendState.store(3);
+		return;
+	}
+	CloseHandle(thread);
 }
 
 // For a fatal error the player has just acknowledged: the log is written out
@@ -975,6 +1053,7 @@ LRESULT __stdcall WndProc(const HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lPar
             D3D9ResetDiagnostics_LogAllThreads("window closing");
         }
         PrepareForGameExit();
+        HookLogUploadOnExit();
         StartExitWatchdog();
     }
     else if (uMsg == WM_ENDSESSION && wParam != FALSE) {
@@ -2165,6 +2244,7 @@ void OnInitializeHook()
 	CheckTrampolinePlacement((uintptr_t)Trampoline::MakeTrampoline(GetModuleHandle(nullptr)));
 	WarnAboutOtherInstalledAsiModules();
 	WarnAboutLocalD3D9();
+	LogUpload_AutoEnabled(); // reads the ini now, so a crash handler never has to
 
 	// Patch single-instance mutex check: JNZ -> JMP to allow multiple instances
 	Memory::VP::Patch<uint8_t>(_addr(0x14051E1CB), 0xEB);
@@ -2744,6 +2824,7 @@ extern "C" __declspec(dllexport) void InitializeASI()
 	}*/
 
 	Exception_InstallHandler();
+	ThreadWatch_Install(); // THREAD_WATCH
 	EnvironmentLog_Boot();
 	BootTimer_Init();
 	BootTimer_Stamp("InitializeASI entry");

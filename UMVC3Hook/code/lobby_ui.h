@@ -56,6 +56,7 @@ enum class Setting : uint8_t {
     DiscordPresence, // activity on the player's Discord status (Windows only)
     TextFilter, // Steam's text filter over what other players wrote: auto or off
     PainVoiceFix, // the voices of characters being hit, which the PC version never plays
+    AutoUploadLogs, // sanitized log sent on closing the game, crash report on a crash
     Count
 };
 // Settings with three values: 0 off (none), 1 compact, 2 full.
@@ -137,6 +138,10 @@ public:
     void SetBusy(const char* text);
     // Asks whether to download and install a newer Timestone release.
     void OfferUpdate(const char* installed, const char* available);
+    // Asks whether logs may be sent to the developer automatically. SEND LOGS
+    // and NO THANKS set Setting::AutoUploadLogs; backing out stores nothing,
+    // so the question comes again at the next start.
+    void AskAutoUpload();
     // True once after the player said yes to OfferUpdate.
     bool TakeUpdateAccepted();
     // Shows (or with nullptr, clears) the update progress modal. It takes all
@@ -176,7 +181,8 @@ private:
     enum class Screen : uint8_t { Top, Browse, Create, Room, Team, Settings, Replays };
     enum class TextTarget : uint8_t { None, RoomName, Chat, PresetName };
     enum class Confirm : uint8_t {
-        None, LeaveRoom, LeaveSeat, KickMember, Update, DeletePreset, DeleteReplay
+        None, LeaveRoom, LeaveSeat, KickMember, Update, DeletePreset, DeleteReplay,
+        AutoUpload
     };
     // Pre-match steps shown as a modal once both seats of the local player's
     // match slot are taken. Each is answered by both players in turn.

@@ -1,0 +1,126 @@
+#include "../pch.h"
+#include "log_upload.h"
+#include "gzip_logic.h"
+#include "launchmenu_utils.h"
+#include <atomic>
+#include <bcrypt.h>
+#include <cstdio>
+#include <cstring>
+#include <vector>
+#include <winhttp.h>
+
+namespace {
+// tools/log_worker is what answers here.
+constexpr const wchar_t* kHost = L"logs.hero.rehab";
+constexpr const wchar_t* kUserAgent = L"Timestone/" UMVC3HOOK_VERSION;
+constexpr size_t kLargestFile = 32u << 20;
+
+// 32 hex characters made up on the first upload and kept in Timestone.ini
+// ([Diagnostics] InstallId). It says which uploads came from one install and
+// nothing about whose it is; deleting the line starts a new one.
+bool InstallId(wchar_t* id)
+{
+    char ini[MAX_PATH] = {}, text[40] = {};
+    LaunchMenuUtils::GetSettingsPath(ini, sizeof(ini));
+    if (!ini[0]) return false;
+    GetPrivateProfileStringA("Diagnostics", "InstallId", "", text, sizeof(text), ini);
+    if (std::strlen(text) != 32 || std::strspn(text, "0123456789abcdef") != 32) {
+        unsigned char bytes[16];
+        if (BCryptGenRandom(nullptr, bytes, sizeof(bytes), BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) return false;
+        for (unsigned i = 0; i < sizeof(bytes); ++i) std::snprintf(text + i * 2, 3, "%02x", unsigned(bytes[i]));
+        WritePrivateProfileStringA("Diagnostics", "InstallId", text, ini);
+    }
+    for (int i = 0; i <= 32; ++i) id[i] = static_cast<wchar_t>(text[i]);
+    return true;
+}
+
+bool ReadFile(const char* path, std::vector<uint8_t>& data)
+{
+    std::FILE* file = std::fopen(path, "rb");
+    if (!file) return false;
+    uint8_t block[65536];
+    for (size_t got; (got = std::fread(block, 1, sizeof(block), file)) != 0 && data.size() <= kLargestFile;)
+        data.insert(data.end(), block, block + got);
+    const bool ok = !std::ferror(file) && !data.empty() && data.size() <= kLargestFile;
+    std::fclose(file);
+    return ok;
+}
+}
+
+namespace {
+constexpr char kSection[] = "Diagnostics", kAutoKey[] = "AutoUploadLogs";
+// -2 not read yet, -1 no answer in the ini, 0 off, 1 on.
+std::atomic<int> g_auto{-2};
+
+int AutoChoice()
+{
+    int choice = g_auto.load();
+    if (choice != -2) return choice;
+    char ini[MAX_PATH] = {};
+    LaunchMenuUtils::GetSettingsPath(ini, sizeof(ini));
+    choice = ini[0] ? static_cast<int>(GetPrivateProfileIntA(kSection, kAutoKey, -1, ini)) : -1;
+    if (choice != 0 && choice != 1) choice = -1;
+    g_auto.store(choice);
+    return choice;
+}
+}
+
+bool LogUpload_AutoEnabled()
+{
+    return AutoChoice() == 1;
+}
+
+bool LogUpload_AutoAnswered()
+{
+    return AutoChoice() != -1;
+}
+
+bool LogUpload_SetAuto(bool on)
+{
+    char ini[MAX_PATH] = {};
+    LaunchMenuUtils::GetSettingsPath(ini, sizeof(ini));
+    if (!ini[0] || !WritePrivateProfileStringA(kSection, kAutoKey, on ? "1" : "0", ini)) return false;
+    g_auto.store(on ? 1 : 0);
+    return true;
+}
+
+bool LogUpload_SendFile(LogUploadKind kind, const char* sanitizedPath)
+{
+    std::vector<uint8_t> text, packed;
+    if (!ReadFile(sanitizedPath, text)) return false;
+    GzipLogic::Gzip(text.data(), text.size(), packed);
+
+    wchar_t headers[160] = L"Content-Type: application/gzip\r\nx-timestone-version: " UMVC3HOOK_VERSION L"\r\n";
+    wchar_t install[33] = {};
+    if (InstallId(install)) {
+        wcscat(headers, L"x-timestone-install: ");
+        wcscat(headers, install);
+        wcscat(headers, L"\r\n");
+    }
+
+    bool sent = false;
+    HINTERNET session = WinHttpOpen(kUserAgent, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
+                                    WINHTTP_NO_PROXY_BYPASS, 0);
+    HINTERNET connection = nullptr, request = nullptr;
+    if (session) {
+        WinHttpSetTimeouts(session, 5000, 5000, 10000, 10000);
+        connection = WinHttpConnect(session, kHost, INTERNET_DEFAULT_HTTPS_PORT, 0);
+    }
+    if (connection)
+        request = WinHttpOpenRequest(connection, L"POST",
+                                     kind == LogUploadKind::Crash ? L"/upload/crash" : L"/upload/log",
+                                     nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
+                                     WINHTTP_FLAG_SECURE);
+    DWORD status = 0, size = sizeof(status);
+    if (request &&
+        WinHttpSendRequest(request, headers, static_cast<DWORD>(-1), packed.data(),
+                           static_cast<DWORD>(packed.size()), static_cast<DWORD>(packed.size()), 0) &&
+        WinHttpReceiveResponse(request, nullptr) &&
+        WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                            WINHTTP_HEADER_NAME_BY_INDEX, &status, &size, WINHTTP_NO_HEADER_INDEX))
+        sent = status == 200;
+    if (request) WinHttpCloseHandle(request);
+    if (connection) WinHttpCloseHandle(connection);
+    if (session) WinHttpCloseHandle(session);
+    return sent;
+}
