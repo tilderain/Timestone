@@ -53,6 +53,20 @@ jobs:
         cp -L result/Timestone.asi result/TimestoneInstall.exe result/dinput8.dll result/Timestone-THIRDPARTYNOTICES dist/
         cp -L result-linux/TimestoneInstall.sh dist/   # the Linux installer; a release file of its own
 
+    # The log-upload key is a secret, so it is not in this repository: the binary
+    # ships with an empty slot (upload_key.h) and the bytes are written here,
+    # after the build and before the hashes are taken. Fork PRs get no secrets;
+    # their build still succeeds and simply cannot upload logs.
+    - name: Inject the log-upload key
+      env:
+        TIMESTONE_UPLOAD_KEY: ${{ secrets.TIMESTONE_UPLOAD_KEY }}
+      run: |
+        if [ -z "$TIMESTONE_UPLOAD_KEY" ]; then
+          echo "::warning title=No upload key::TIMESTONE_UPLOAD_KEY is unset; this build cannot upload logs."
+        else
+          python3 tools/set_upload_key.py dist/Timestone.asi "$TIMESTONE_UPLOAD_KEY"
+        fi
+
     # Hashes of the build output before signing, published with the release so
     # a rebuild from the same tag can be compared against it. Written outside
     # dist/ first so the list does not hash itself.
@@ -60,7 +74,8 @@ jobs:
       run: |
         {
           echo "# SHA-256 of the UNSIGNED Timestone.asi, TimestoneInstall.exe, TimestoneInstall.sh and dinput8.dll,"
-          echo "# so you can verify these are reproducible: rebuild from this release's tag and compare."
+          echo "# so you can verify these are reproducible: rebuild from this release's tag with the same"
+          echo "# TIMESTONE_UPLOAD_KEY and compare (without it the log-upload slot is zeroes and the hash differs)."
           echo "# The released Timestone.asi and TimestoneInstall.exe are signed, so their hashes differ from these."
           (cd dist && sha256sum Timestone.asi TimestoneInstall.exe TimestoneInstall.sh dinput8.dll)
         } > SHA256SUMS.unsigned
