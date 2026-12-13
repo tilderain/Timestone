@@ -17,7 +17,7 @@
 // thread_watch.cpp and this header, the thread_watch.cpp line in the Makefile,
 // and the lines marked THREAD_WATCH in dllmain.cpp, exception.cpp and
 // environment_log.cpp (an include and a call in each).
-#define THREAD_WATCH_ENABLED 1
+#define THREAD_WATCH_ENABLED 0
 
 #if THREAD_WATCH_ENABLED
 
