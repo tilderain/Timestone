@@ -1,13 +1,15 @@
 // Takes the sanitized crash reports and logs the mod uploads and puts them in
-// the R2 bucket bound as LOGS. Write-only: nothing here reads the bucket back,
-// and the sender's address is not stored. One address gets a few uploads a
-// minute (the UPLOADS rate limit in wrangler.toml).
+// the R2 bucket bound as LOGS. The sender's address is not stored. One address
+// gets a few uploads a minute (the UPLOADS rate limit in wrangler.toml).
 //
 //   POST /upload/crash   a crash report, plain or gzip, up to 1 MB
 //   POST /upload/log     a session log, plain or gzip, up to 2 MB
+//   GET  /view/<key>?sig=<signature>   one stored file as text
 //
 // Secrets (wrangler secret put): DISCORD_WEBHOOK posts a line per crash and,
-// unless DISCORD_WEBHOOK_LOGS names another channel, per log.
+// unless DISCORD_WEBHOOK_LOGS names another channel, per log. With LINK_KEY
+// set, that line carries a signed /view link; whoever can read the channel
+// can read the file. Without LINK_KEY nothing can be read back through here.
 //
 // Headers: x-timestone-version (the mod's version) and x-timestone-install
 // (32 hex characters the mod made up on first run; not a Steam ID).
@@ -46,17 +48,62 @@ async function readHead(bytes, gzipped) {
 
 // One line for Discord, built only from fields of a fixed shape, so an
 // upload cannot put text of its own choosing in the channel.
-function crashLine(head, version, key) {
+function crashLine(head, version, where) {
   const pick = (pattern) => (head.match(pattern) || [])[1] || "?";
   const code = pick(/\bcode=(0x[0-9A-Fa-f]{8})\b/);
   const fault = pick(/^fault: 0x[0-9A-Fa-f]+\s+([A-Za-z0-9_.-]{1,40}\+0x[0-9A-Fa-f]{1,12})$/m);
   const access = pick(/^access=([a-z]{1,8} address=0x[0-9A-Fa-f]{1,16})$/m);
-  return `Crash on ${version}: ${code} at ${fault} (${access})\n\`${key}\``;
+  return `Crash on ${version}: ${code} at ${fault} (${access})\n${where}`;
+}
+
+const KEY_SHAPE =
+  /^(crash|log)\/[0-9.a-z]{1,16}\/\d{4}-\d{2}-\d{2}\/[0-9a-z-]{1,80}\.log(\.gz)?$/;
+
+function hmacKey(secret) {
+  return crypto.subtle.importKey("raw", new TextEncoder().encode(secret),
+    { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
+}
+
+// The signature for one file's key, as hex.
+async function sign(secret, key) {
+  const mac = await crypto.subtle.sign("HMAC", await hmacKey(secret),
+    new TextEncoder().encode(key));
+  return [...new Uint8Array(mac)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+// GET /view/<key>?sig=...: the file as text, unpacked if it is gzip. Anything
+// wrong (no LINK_KEY, bad signature, no such file) is the same 404.
+async function view(url, env) {
+  const missing = new Response("not found", { status: 404 });
+  const key = decodeURIComponent(url.pathname.slice("/view/".length));
+  const sig = url.searchParams.get("sig") || "";
+  if (!env.LINK_KEY || !KEY_SHAPE.test(key) || !/^[0-9a-f]{64}$/.test(sig))
+    return missing;
+  const mac = Uint8Array.from(sig.match(/../g), (pair) => parseInt(pair, 16));
+  const valid = await crypto.subtle.verify("HMAC", await hmacKey(env.LINK_KEY),
+    mac, new TextEncoder().encode(key));
+  if (!valid) return missing;
+  const object = await env.LOGS.get(key);
+  if (!object) return missing;
+  const body = key.endsWith(".gz")
+    ? object.body.pipeThrough(new DecompressionStream("gzip"))
+    : object.body;
+  return new Response(body, {
+    headers: {
+      "content-type": "text/plain; charset=utf-8",
+      "cache-control": "private, no-store",
+      "x-content-type-options": "nosniff",
+      "x-robots-tag": "noindex",
+    },
+  });
 }
 
 export default {
   async fetch(request, env, ctx) {
-    const match = new URL(request.url).pathname.match(/^\/upload\/(crash|log)$/);
+    const url = new URL(request.url);
+    if (request.method === "GET" && url.pathname.startsWith("/view/"))
+      return view(url, env);
+    const match = url.pathname.match(/^\/upload\/(crash|log)$/);
     if (request.method !== "POST" || !match)
       return new Response("not found", { status: 404 });
     const kind = match[1];
@@ -101,9 +148,13 @@ export default {
       : env.DISCORD_WEBHOOK_LOGS || env.DISCORD_WEBHOOK;
     if (webhook) {
       const size = `${Math.max(1, Math.round(bytes.byteLength / 1024))} KB`;
+      // <...> keeps Discord from fetching the link for a preview.
+      const where = env.LINK_KEY
+        ? `<${url.origin}/view/${key}?sig=${await sign(env.LINK_KEY, key)}>`
+        : `\`${key}\``;
       const content = kind === "crash"
-        ? crashLine(head, version, key)
-        : `Log from ${version} (${size}, install ${install.slice(0, 8)})\n\`${key}\``;
+        ? crashLine(head, version, where)
+        : `Log from ${version} (${size}, install ${install.slice(0, 8)})\n${where}`;
       ctx.waitUntil(fetch(webhook, {
         method: "POST",
         headers: { "content-type": "application/json" },
