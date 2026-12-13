@@ -1057,6 +1057,12 @@ LRESULT __stdcall WndProc(const HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lPar
         PrepareForGameExit();
         HookLogUploadOnExit();
         StartExitWatchdog();
+        // The game's WM_CLOSE handler calls through sMain without checking it,
+        // and its shutdown loop still dispatches messages after sMain is
+        // destroyed (sApp__execute, 0x14051DA70). A second click on the close
+        // button lands there: the read of address 0 at umvc3.exe+0x51C50B.
+        if (uMsg == WM_CLOSE && *(void**)_addr(0x140E177E8) == nullptr)
+            return 0;
     }
     else if (uMsg == WM_ENDSESSION && wParam != FALSE) {
         CleanupNetworkOnExit();
