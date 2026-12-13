@@ -31,6 +31,10 @@
           name = "timestone";
           src = pkgs.lib.cleanSource self;
           nativeBuildInputs = [ pkgs.gnumake pkgs.zip ];
+          # Nix adds its own compiler flags to every build (register clearing
+          # before each return, checked memcpy, -fno-strict-overflow). Without
+          # them testers get the code a local `make` produces.
+          hardeningDisable = [ "all" ];
           buildPhase = "make clean && make release";
           installPhase = ''
             mkdir -p "$out"
