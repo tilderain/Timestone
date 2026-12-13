@@ -7,6 +7,7 @@
 #include "d3d9ex.h"
 #include "rollback.h"
 #include "mod_heap.h"
+#include "thread_watch.h" // THREAD_WATCH
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -174,6 +175,7 @@ uint64_t PrivateCommittedByRegions()
 
 void EnvironmentLog_Memory(const char* when)
 {
+    ThreadWatch_LogCost(when); // THREAD_WATCH
     const HANDLE self = GetCurrentProcess();
     PROCESS_MEMORY_COUNTERS_EX process = {};
     GetProcessMemoryInfo(self, reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&process),

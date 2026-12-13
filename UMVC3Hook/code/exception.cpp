@@ -3,6 +3,7 @@
 #include "../pch.h"
 #include "exception.h"
 #include "sanitize_log.h"
+#include "thread_watch.h" // THREAD_WATCH
 #include "log_upload.h"
 #include "framestepper.h"
 #include "LaunchMenu.h"
@@ -1409,6 +1410,7 @@ LONG HandleException(PEXCEPTION_POINTERS info, bool catastrophicOnly, const char
         WriteRealStackWhenPivoted(file, context);
         WriteOwnCodeIntegrity(file);
         WriteThreadInterference(file, exception);
+        ThreadWatch_Report(file, GetCurrentThreadId()); // THREAD_WATCH
         HookLogWriteRecent(file);
         // After everything a report already had: this reads object memory and
         // the lifetime tables, so a fault in here costs none of the above.

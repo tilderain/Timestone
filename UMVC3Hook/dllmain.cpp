@@ -44,6 +44,7 @@
 #include "code/mod_heap.h"
 #include "code/exception.h"
 #include "code/environment_log.h"
+#include "code/thread_watch.h" // THREAD_WATCH
 #include "code/mk10utils.h"
 #include <Windows.h>
 #include <atomic>
@@ -2823,6 +2824,7 @@ extern "C" __declspec(dllexport) void InitializeASI()
 	}*/
 
 	Exception_InstallHandler();
+	ThreadWatch_Install(); // THREAD_WATCH
 	EnvironmentLog_Boot();
 	BootTimer_Init();
 	BootTimer_Stamp("InitializeASI entry");

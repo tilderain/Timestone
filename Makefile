@@ -97,6 +97,7 @@ CPP_SRC   := \
 	$(SRCDIR)/code/diag.cpp \
 	$(SRCDIR)/code/rollback_snapdump.cpp \
 	$(SRCDIR)/code/exception.cpp \
+	$(SRCDIR)/code/thread_watch.cpp \
 	$(SRCDIR)/code/rollback.cpp \
 	$(SRCDIR)/code/rollback_cleanup.cpp \
 	$(SRCDIR)/code/rollback_character_restore.cpp \
