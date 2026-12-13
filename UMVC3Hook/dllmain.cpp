@@ -1043,15 +1043,6 @@ LRESULT __stdcall WndProc(const HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lPar
     if (uMsg == WM_QUERYENDSESSION)
         DisableReturnToLaunchMenuOnExit();
     if (uMsg == WM_CLOSE || uMsg == WM_DESTROY) {
-        // TEMPORARY (2026-11-21): where every thread is as the window is
-        // closed. A game that hung is closed by hand, and this is then the
-        // only record of what it was waiting for. Remove once the 0.6.4
-        // menu-change hang is found.
-        static bool listed = false;
-        if (!listed) {
-            listed = true;
-            D3D9ResetDiagnostics_LogAllThreads("window closing");
-        }
         PrepareForGameExit();
         HookLogUploadOnExit();
         StartExitWatchdog();
