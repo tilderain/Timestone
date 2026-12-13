@@ -315,6 +315,13 @@ static int32_t   g_introLastFrame = -1;
 static int32_t   g_netFrameCount   = -1;
 static uint32_t  g_localPending    = 0;   // accumulator, ORed across team chars
 static bool g_preRenderInputReady = false;
+// The input history last sent and the frame it was sent in. A frame whose
+// input left early (at the pad read, or before rendering) has nothing more to
+// send at its end; its checksum goes with the next frame's packet.
+static int32_t g_publishedFrame = -1;
+static uint32_t g_publishedGeneration = 0;
+static uint32_t g_publishedStartFrame = 0;
+static uint32_t g_publishedInputs[MAX_HISTORY] = {};
 
 // Newest received remote input; fallback when prediction finds no earlier confirmation.
 static int32_t   g_lastRemoteFrame = -1;
@@ -564,6 +571,7 @@ extern "C" void Controller_ResetFightTimer(uint64_t sAction)
 extern "C" void Controller_ResetBuffers()
 {
     g_preRenderInputReady = false;
+    g_publishedFrame = -1;
     std::memset(g_oldInputs,          0, sizeof(g_oldInputs));
     std::memset(g_scheduledLocalInput, 0, sizeof(g_scheduledLocalInput));
     std::memset(g_scheduledLocalFrame, -1, sizeof(g_scheduledLocalFrame));
@@ -2838,16 +2846,31 @@ static void PublishFrameInput(bool frameComplete)
         }
     }
 
-    if (frameComplete && FrameStepper_IsDesyncCheckReady() &&
+    const bool checksumsRunning = FrameStepper_IsDesyncCheckReady() &&
         !FrameStepper_IsMatchRestartPending() &&
-        g_netFrameCount >= DESYNC_SKIP_FRAMES)
+        g_netFrameCount >= DESYNC_SKIP_FRAMES;
+    if (frameComplete && checksumsRunning)
     {
         Controller_RecordFrameChecksum(g_netFrameCount);
         uint32_t liveChecksum = 0;
         if (Controller_GetFrameChecksum(g_netFrameCount, &liveChecksum))
             AutoTest_OnLiveFrame(g_netFrameCount, liveChecksum);
         UpdateConfirmedChecksums();
+    }
 
+    // The same history already left during this frame: nothing to send.
+    if (frameComplete && g_publishedFrame == g_netFrameCount &&
+        g_publishedGeneration == outPkt.battle_generation &&
+        g_publishedStartFrame == outPkt.start_frame &&
+        memcmp(g_publishedInputs, outPkt.inputs, sizeof(g_publishedInputs)) == 0)
+        return;
+    g_publishedFrame = g_netFrameCount;
+    g_publishedGeneration = outPkt.battle_generation;
+    g_publishedStartFrame = outPkt.start_frame;
+    memcpy(g_publishedInputs, outPkt.inputs, sizeof(g_publishedInputs));
+
+    if (checksumsRunning)
+    {
         // Send the oldest unsent confirmed checksum; corrected frames can be sent again.
         int32_t first = g_netFrameCount - RING_SIZE + 1;
         if (first < DESYNC_SKIP_FRAMES) first = DESYNC_SKIP_FRAMES;
@@ -3017,7 +3040,8 @@ extern "C" void Controller_OnFrameEnd()
     if (!Netplay_IsActive() || g_isResimulating || g_netFrameCount < 0)
         return;
     CheckCapturePublication();
-    // Also serves as the fallback for frames that never entered rendering.
+    // Sends only what has not left already: frames that published nothing
+    // earlier, or whose history changed since.
     PublishFrameInput(true);
     RecordSpectateFrames();
 

@@ -28,8 +28,10 @@ static bool                 g_active = false;
 static InputPacket              g_outboundPacket = {};
 static bool                     g_outboundNew    = false;
 static bool                     g_outboundValid  = false;
-static uint32_t                 g_outboundLastSendTick = 0;
-static constexpr uint32_t       INPUT_RESEND_INTERVAL_MS = 16;
+static uint64_t                 g_outboundLastSendMs = 0;
+// A frame and a half: a game that is publishing a packet every frame never
+// reaches it, so resends happen only while the game is held up.
+static constexpr uint64_t       INPUT_RESEND_INTERVAL_MS = 25;
 static CRITICAL_SECTION         g_outboundCS;
 
 static constexpr size_t         MAX_INBOUND_PACKETS = 256;
@@ -267,8 +269,15 @@ static DWORD WINAPI Netplay_ServiceThread(LPVOID)
 
         // --- Send outbound packet ---
         // Input delivery is unreliable. If both game threads wait for missing
-        // input, neither reaches frame end to publish another history packet.
-        // Resend the exact latest history independently of simulation progress.
+        // input, neither publishes another history packet. Resend the exact
+        // latest history once the game has gone longer than a frame without
+        // publishing one. Timed on the performance counter: GetTickCount moves
+        // in steps of about 16 ms, too coarse to tell a frame from a stall.
+        LARGE_INTEGER outboundCounter, outboundFrequency;
+        QueryPerformanceCounter(&outboundCounter);
+        QueryPerformanceFrequency(&outboundFrequency);
+        const uint64_t outboundNowMs = static_cast<uint64_t>(
+            outboundCounter.QuadPart * 1000 / outboundFrequency.QuadPart);
         bool hasNewOutbound = false;
         InputPacket outPkt = {};
         bool hasRepair = false, hasInputRequest = false, hasSuggestion = false;
@@ -294,12 +303,12 @@ static DWORD WINAPI Netplay_ServiceThread(LPVOID)
             }
             if (g_outboundValid &&
                 (g_outboundNew ||
-                 now - g_outboundLastSendTick >= INPUT_RESEND_INTERVAL_MS))
+                 outboundNowMs - g_outboundLastSendMs >= INPUT_RESEND_INTERVAL_MS))
             {
                 outPkt = g_outboundPacket;
                 hasNewOutbound = true;
                 g_outboundNew = false;
-                g_outboundLastSendTick = now;
+                g_outboundLastSendMs = outboundNowMs;
                 // Where the game's frame clock stands as this copy leaves. A
                 // game held up waiting for input stays at the end of its frame.
                 if ((outPkt.flags & INPUT_FLAG_REAL) && g_frameClockFrame >= 0) {
@@ -1016,7 +1025,7 @@ void Netplay_Init(ENetHost* host, ENetPeer* peer)
         g_outboundPacket = {};
         g_outboundNew = false;
         g_outboundValid = false;
-        g_outboundLastSendTick = 0;
+        g_outboundLastSendMs = 0;
         g_frameClockFrame = -1;
         g_repairNew = false;
         g_outboundInputRequestNew = false;
@@ -1104,7 +1113,7 @@ void Netplay_InitSpectator()
         g_outboundPacket = {};
         g_outboundNew = false;
         g_outboundValid = false;
-        g_outboundLastSendTick = 0;
+        g_outboundLastSendMs = 0;
         g_frameClockFrame = -1;
         g_repairNew = false;
         g_outboundInputRequestNew = false;
@@ -1600,7 +1609,7 @@ void Netplay_ClearInputQueues()
         ScopedCS lock(g_outboundCS);
         g_outboundNew = false;
         g_outboundValid = false;
-        g_outboundLastSendTick = 0;
+        g_outboundLastSendMs = 0;
         g_frameClockFrame = -1;
         g_repairNew = false;
         g_outboundInputRequestNew = false;
