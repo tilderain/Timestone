@@ -42,15 +42,44 @@ jobs:
       run: echo "tag=v${{ steps.version.outputs.version }}" >> "$GITHUB_OUTPUT"
 
     # The log-upload key is a build secret, so it is not in this repository:
-    # upload_key.h is committed with zeroes and is rewritten here from the
-    # TIMESTONE_UPLOAD_KEY secret, before the build that compiles it in. A fork
-    # PR gets no secrets, keeps the zeroes, and its binary refuses to upload.
+    # upload_key.h is committed with zeroes and the bytes are substituted here,
+    # before the build that compiles them in. A fork PR gets no secrets, keeps
+    # the zeroes, and its binary refuses to upload.
+    #
+    # The guard runs first: a real key in the tree is a leak, not a mistake to
+    # build on top of.
     - name: Key the log-upload build
       env:
         TIMESTONE_UPLOAD_KEY: ${{ secrets.TIMESTONE_UPLOAD_KEY }}
       run: |
-        python3 tools/gen_upload_key.py
-        git diff --stat -- UMVC3Hook/code/upload_key.h | tail -1
+        header=UMVC3Hook/code/upload_key.h
+        if grep -qE '0x[1-9a-fA-F][0-9a-fA-F]' "$header"; then
+          echo "::error file=$header::the key slot carries a key; it must stay zeroes in git"
+          exit 1
+        fi
+        if [ -z "$TIMESTONE_UPLOAD_KEY" ]; then
+          echo "::warning title=No upload key::TIMESTONE_UPLOAD_KEY is unset; this build cannot upload logs."
+          exit 0
+        fi
+        case "$TIMESTONE_UPLOAD_KEY" in
+          *[!0-9a-fA-F]*) echo "::error::TIMESTONE_UPLOAD_KEY is not hex"; exit 1 ;;
+        esac
+        if [ ${#TIMESTONE_UPLOAD_KEY} -ne 64 ]; then
+          echo "::error::TIMESTONE_UPLOAD_KEY must be 64 hex characters (32 bytes)"
+          exit 1
+        fi
+        awk -v key="$TIMESTONE_UPLOAD_KEY" 'BEGIN { n = length(key) } \
+          $0 == "static const unsigned char kTimestoneUploadKey[32] = {" {
+            print; for (r = 0; r < 4; r++) { line = "    "
+              for (c = 0; c < 8; c++) { at = (r * 8 + c) * 2 + 1
+                line = line "0x" substr(key, at, 2) (c < 7 ? ", " : ",") }
+              print line }
+            skipping = 1; next }
+          skipping && $0 == "};" { skipping = 0; print; next }
+          skipping { next }
+          { print }' "$header" > "$header.new"
+        mv "$header.new" "$header"
+        echo "key substituted; changed lines: $(git diff --numstat -- "$header" | cut -f1,2)"
 
     - name: Build package
       run: nix build .#timestone

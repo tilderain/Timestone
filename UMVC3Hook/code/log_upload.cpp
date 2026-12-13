@@ -12,6 +12,8 @@
 #include <vector>
 #include <winhttp.h>
 
+extern void HookLogTryWriteFatal(const char* text);
+
 namespace {
 // Our own server answers here (a pod in the timestone tenant), not the
 // Cloudflare Worker in tools/log_worker.
@@ -204,8 +206,14 @@ bool LogUpload_SetAuto(bool on)
 bool LogUpload_SendFile(LogUploadKind kind, const char* sanitizedPath)
 {
     // A build without the CI-injected key cannot sign, so it sends nothing
-    // rather than an upload the server would refuse anyway.
-    if (!KeyConfigured()) return false;
+    // rather than an upload the server would refuse anyway. Said once, through
+    // the try-lock writer, so the crash path cannot deadlock on the log lock.
+    if (!KeyConfigured()) {
+        static std::atomic<bool> said{false};
+        if (!said.exchange(true))
+            HookLogTryWriteFatal("UMVC3Hook: this build has no upload key; log uploads are off\n");
+        return false;
+    }
 
     std::vector<uint8_t> text, packed;
     if (!ReadFile(sanitizedPath, text)) return false;
