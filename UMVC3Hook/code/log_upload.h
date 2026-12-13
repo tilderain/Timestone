@@ -8,6 +8,12 @@
 enum class LogUploadKind { Crash, Log };
 bool LogUpload_SendFile(LogUploadKind kind, const char* sanitizedPath);
 
+// Whether the developer has paused uploads of that kind (tools/log_worker;
+// crash reports and logs are paused separately). One small request, asked
+// before anything is sent; true only when the answer is "paused", so an
+// address that cannot be reached still gets the upload's own attempt.
+bool LogUpload_Paused(LogUploadKind kind);
+
 // [Diagnostics] AutoUploadLogs in Timestone.ini. On: the sanitized log is sent
 // when the game is closed and the sanitized crash report when it crashes,
 // without asking each time. While the ini holds no answer the lobby asks once

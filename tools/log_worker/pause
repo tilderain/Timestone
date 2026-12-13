@@ -1,0 +1,57 @@
+#!/bin/sh
+# Pause or resume uploads of crash reports or logs, at once, for everyone.
+# The worker says so in Discord.
+#
+#   tools/log_worker/pause              what is paused now
+#   tools/log_worker/pause log on       logs are paused
+#   tools/log_worker/pause log off      logs are unpaused
+#   tools/log_worker/pause crash on     crash logs are paused
+#   tools/log_worker/pause crash off    crash logs are unpaused
+#
+# Nothing to set up. The first switch makes a key, deploys the worker and
+# stores the key with it as the PAUSE_KEY secret (wrangler must be logged in).
+# The key is kept in .wrangler/pause_key, which git ignores; delete that file
+# and the next switch makes a new one.
+set -eu
+site=https://logs.hero.rehab
+here=$(cd "$(dirname "$0")" && pwd)
+keyfile="$here/.wrangler/pause_key"
+
+if [ $# -eq 0 ]; then
+  for kind in log crash; do
+    case $(curl -s -o /dev/null -w '%{http_code}' "$site/upload/$kind") in
+      200) echo "$kind: taking uploads" ;;
+      503) echo "$kind: paused" ;;
+      *) echo "$kind: no answer (is the worker deployed with the pause switch?)" ;;
+    esac
+  done
+  exit 0
+fi
+
+case "${1:-}/${2:-}" in
+  crash/on|crash/off|log/on|log/off) ;;
+  *) echo "usage: pause [<crash|log> <on|off>]" >&2; exit 2 ;;
+esac
+
+tries=1
+if [ ! -s "$keyfile" ]; then
+  echo "First use: deploying the worker and storing a new key with it..." >&2
+  key=$(openssl rand -hex 32)
+  (cd "$here" && wrangler deploy >&2 && printf '%s' "$key" | wrangler secret put PAUSE_KEY >&2)
+  mkdir -p "$here/.wrangler"
+  (umask 077 && printf '%s\n' "$key" > "$keyfile")
+  # The new secret takes a few seconds to reach every Cloudflare location.
+  tries=6
+fi
+
+key=$(cat "$keyfile")
+while :; do
+  if curl -fsS -X POST -H "authorization: Bearer $key" "$site/pause/$1/$2" 2>/dev/null; then
+    exit 0
+  fi
+  tries=$((tries - 1))
+  [ $tries -gt 0 ] || break
+  sleep 3
+done
+echo "The worker refused. If its PAUSE_KEY was changed elsewhere, delete $keyfile and run this again." >&2
+exit 1

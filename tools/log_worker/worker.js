@@ -4,7 +4,19 @@
 //
 //   POST /upload/crash   a crash report, plain or gzip, up to 1 MB
 //   POST /upload/log     a session log, plain or gzip, up to 2 MB
+//   GET  /upload/crash, /upload/log   whether that kind is being taken:
+//                                     "ok", or 503 "paused"
 //   GET  /view/<key>?sig=<signature>   one stored file as text
+//   POST /pause/<crash|log>/<on|off>   pause or resume that kind (tools/log_worker/pause)
+//
+// Pausing: crash reports and logs are paused separately. A paused kind is
+// answered 503 "paused" before its body is read, and the mod asks with the
+// GET before it sends anything and stops there. The switch is the PAUSE_KEY
+// secret sent as "authorization: Bearer <key>"; without that secret set there
+// is no switch (tools/log_worker/pause makes and stores one on first use).
+// It acts at once, and says so in Discord: in the channel that
+// kind's uploads go to. What is paused is kept in the bucket as
+// control/paused-<kind>, which nothing here serves.
 //
 // Secrets (wrangler secret put): DISCORD_WEBHOOK posts a line per crash and,
 // unless DISCORD_WEBHOOK_LOGS names another channel, per log. With LINK_KEY
@@ -98,15 +110,47 @@ async function view(url, env) {
   });
 }
 
+const pauseMarker = (kind) => `control/paused-${kind}`;
+const webhookFor = (kind, env) => kind === "crash"
+  ? env.DISCORD_WEBHOOK
+  : env.DISCORD_WEBHOOK_LOGS || env.DISCORD_WEBHOOK;
+
+// POST /pause/<kind>/<on|off>. A wrong or missing key is the same 404 as no
+// such address.
+async function pause(request, env, kind, on) {
+  const given = (request.headers.get("authorization") || "").replace(/^Bearer /, "");
+  if (!env.PAUSE_KEY || !given ||
+      await sign(env.PAUSE_KEY, "pause") !== await sign(given, "pause"))
+    return new Response("not found", { status: 404 });
+  if (on) await env.LOGS.put(pauseMarker(kind), new Date().toISOString());
+  else await env.LOGS.delete(pauseMarker(kind));
+  const content = `${kind === "crash" ? "Crash logs" : "Logs"} are ${on ? "paused" : "unpaused"}`;
+  const webhook = webhookFor(kind, env);
+  const told = webhook && await fetch(webhook, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ content, allowed_mentions: { parse: [] } }),
+  }).then((answer) => answer.ok, () => false);
+  return new Response(`${content}${told ? "" : " (Discord was not told)"}\n`);
+}
+
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     if (request.method === "GET" && url.pathname.startsWith("/view/"))
       return view(url, env);
+    const switched = url.pathname.match(/^\/pause\/(crash|log)\/(on|off)$/);
+    if (request.method === "POST" && switched)
+      return pause(request, env, switched[1], switched[2] === "on");
     const match = url.pathname.match(/^\/upload\/(crash|log)$/);
-    if (request.method !== "POST" || !match)
+    if (!match || (request.method !== "POST" && request.method !== "GET"))
       return new Response("not found", { status: 404 });
     const kind = match[1];
+    // Before anything else, so a paused upload costs no read and no count.
+    if (await env.LOGS.head(pauseMarker(kind)))
+      return new Response("paused", { status: 503 });
+    if (request.method === "GET")
+      return new Response("ok", { headers: { "cache-control": "no-store" } });
     const { limit, looksRight } = KINDS[kind];
 
     // The sender's address is the counting key only; it is not stored.
@@ -143,9 +187,7 @@ export default {
 
     // A line in Discord for each upload. Logs go to DISCORD_WEBHOOK_LOGS when
     // that is set (they are many more than crashes), else to the same channel.
-    const webhook = kind === "crash"
-      ? env.DISCORD_WEBHOOK
-      : env.DISCORD_WEBHOOK_LOGS || env.DISCORD_WEBHOOK;
+    const webhook = webhookFor(kind, env);
     if (webhook) {
       const size = `${Math.max(1, Math.round(bytes.byteLength / 1024))} KB`;
       // <...> keeps Discord from fetching the link for a preview.

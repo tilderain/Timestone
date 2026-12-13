@@ -304,12 +304,18 @@ bool HookLogOpenInViewer()
 
 // The Esc menu's "Send Log to Developer": the log is written out, a sanitized
 // copy made and that copy sent, on a thread of its own. 0 nothing sent yet,
-// 1 sending, 2 sent, 3 failed.
+// 1 sending, 2 sent, 3 failed, 4 not sent: the developer has paused log
+// uploads (asked first, before anything is made or sent).
 static std::atomic<int> g_hookLogSendState{0};
 
 static DWORD WINAPI HookLogSendThread(LPVOID parameter)
 {
 	char* path = static_cast<char*>(parameter);
+	if (LogUpload_Paused(LogUploadKind::Log)) {
+		g_hookLogSendState.store(4);
+		delete[] path;
+		return 0;
+	}
 	const bool sent = SanitizeLog_Export(path, MAX_PATH) && LogUpload_SendFile(LogUploadKind::Log, path);
 	g_hookLogSendState.store(sent ? 2 : 3);
 	delete[] path;
@@ -329,6 +335,11 @@ void HookLogTryWriteFatal(const char* text);
 static DWORD WINAPI HookLogExitUploadThread(LPVOID parameter)
 {
 	char* path = static_cast<char*>(parameter);
+	if (LogUpload_Paused(LogUploadKind::Log)) {
+		HookLogTryWriteFatal("UMVC3Hook: log uploads are paused by the developer; nothing sent (AutoUploadLogs)\n");
+		delete[] path;
+		return 0;
+	}
 	const bool sent = SanitizeLog_Export(path, MAX_PATH) && LogUpload_SendFile(LogUploadKind::Log, path);
 	HookLogTryWriteFatal(sent ? "UMVC3Hook: sanitized log sent to the developer (AutoUploadLogs)\n"
 		: "UMVC3Hook: the sanitized log could not be sent (AutoUploadLogs)\n");

@@ -84,6 +84,49 @@ bool LogUpload_SetAuto(bool on)
     return true;
 }
 
+namespace {
+// One request to the upload address; the answer's status, or 0 for none.
+DWORD Request(const wchar_t* verb, const wchar_t* path, const wchar_t* headers,
+              const std::vector<uint8_t>& body)
+{
+    DWORD status = 0, size = sizeof(status);
+    HINTERNET session = WinHttpOpen(kUserAgent, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
+                                    WINHTTP_NO_PROXY_BYPASS, 0);
+    HINTERNET connection = nullptr, request = nullptr;
+    if (session) {
+        WinHttpSetTimeouts(session, 5000, 5000, 10000, 10000);
+        connection = WinHttpConnect(session, kHost, INTERNET_DEFAULT_HTTPS_PORT, 0);
+    }
+    if (connection)
+        request = WinHttpOpenRequest(connection, verb, path, nullptr, WINHTTP_NO_REFERER,
+                                     WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE);
+    if (!request ||
+        !WinHttpSendRequest(request, headers, headers ? static_cast<DWORD>(-1) : 0,
+                            body.empty() ? WINHTTP_NO_REQUEST_DATA : const_cast<uint8_t*>(body.data()),
+                            static_cast<DWORD>(body.size()), static_cast<DWORD>(body.size()), 0) ||
+        !WinHttpReceiveResponse(request, nullptr) ||
+        !WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                             WINHTTP_HEADER_NAME_BY_INDEX, &status, &size, WINHTTP_NO_HEADER_INDEX))
+        status = 0;
+    if (request) WinHttpCloseHandle(request);
+    if (connection) WinHttpCloseHandle(connection);
+    if (session) WinHttpCloseHandle(session);
+    return status;
+}
+}
+
+namespace {
+const wchar_t* UploadPath(LogUploadKind kind)
+{
+    return kind == LogUploadKind::Crash ? L"/upload/crash" : L"/upload/log";
+}
+}
+
+bool LogUpload_Paused(LogUploadKind kind)
+{
+    return Request(L"GET", UploadPath(kind), WINHTTP_NO_ADDITIONAL_HEADERS, {}) == 503;
+}
+
 bool LogUpload_SendFile(LogUploadKind kind, const char* sanitizedPath)
 {
     std::vector<uint8_t> text, packed;
@@ -97,30 +140,5 @@ bool LogUpload_SendFile(LogUploadKind kind, const char* sanitizedPath)
         wcscat(headers, install);
         wcscat(headers, L"\r\n");
     }
-
-    bool sent = false;
-    HINTERNET session = WinHttpOpen(kUserAgent, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
-                                    WINHTTP_NO_PROXY_BYPASS, 0);
-    HINTERNET connection = nullptr, request = nullptr;
-    if (session) {
-        WinHttpSetTimeouts(session, 5000, 5000, 10000, 10000);
-        connection = WinHttpConnect(session, kHost, INTERNET_DEFAULT_HTTPS_PORT, 0);
-    }
-    if (connection)
-        request = WinHttpOpenRequest(connection, L"POST",
-                                     kind == LogUploadKind::Crash ? L"/upload/crash" : L"/upload/log",
-                                     nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
-                                     WINHTTP_FLAG_SECURE);
-    DWORD status = 0, size = sizeof(status);
-    if (request &&
-        WinHttpSendRequest(request, headers, static_cast<DWORD>(-1), packed.data(),
-                           static_cast<DWORD>(packed.size()), static_cast<DWORD>(packed.size()), 0) &&
-        WinHttpReceiveResponse(request, nullptr) &&
-        WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                            WINHTTP_HEADER_NAME_BY_INDEX, &status, &size, WINHTTP_NO_HEADER_INDEX))
-        sent = status == 200;
-    if (request) WinHttpCloseHandle(request);
-    if (connection) WinHttpCloseHandle(connection);
-    if (session) WinHttpCloseHandle(session);
-    return sent;
+    return Request(L"POST", UploadPath(kind), headers, packed) == 200;
 }

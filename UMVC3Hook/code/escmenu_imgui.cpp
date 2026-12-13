@@ -301,6 +301,7 @@ void EscMenuImGui_Draw()
     if (logOpenFailed) ImGui::TextUnformatted("Could not open the log.");
     if (sendState == 2) ImGui::TextDisabled("Sanitized log sent. Thank you!");
     else if (sendState == 3) ImGui::TextUnformatted("Could not send the log.");
+    else if (sendState == 4) ImGui::TextUnformatted("Log uploads are paused for now. Nothing was sent.");
     else ImGui::TextDisabled("Sends the log with names and IDs taken out.");
     const ImVec2 settingsPos = ImGui::GetWindowPos();
     const ImVec2 settingsSize = ImGui::GetWindowSize();

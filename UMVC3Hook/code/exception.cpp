@@ -1468,15 +1468,21 @@ LONG HandleException(PEXCEPTION_POINTERS info, bool catastrophicOnly, const char
             const bool automatic = LogUpload_AutoEnabled();
             if (automatic || MessageBoxA(nullptr, message, "UMVC3Hook Crash",
                                          MB_YESNO | MB_ICONERROR | MB_SYSTEMMODAL) == IDYES) {
-                struct Send { const char* path; bool sent; } send = {crashLogPath, false};
+                // Asked first: while the developer has crash uploads paused, nothing is sent.
+                struct Send { const char* path; bool sent, paused; } send = {crashLogPath, false, false};
                 Exception_RunGuarded([](void* argument) {
                     Send* what = static_cast<Send*>(argument);
-                    what->sent = LogUpload_SendFile(LogUploadKind::Crash, what->path);
+                    what->paused = LogUpload_Paused(LogUploadKind::Crash);
+                    if (!what->paused)
+                        what->sent = LogUpload_SendFile(LogUploadKind::Crash, what->path);
                 }, &send);
                 sent = send.sent;
                 MessageBoxA(nullptr, send.sent
                     ? (automatic ? "The game just freaking crashed! The crash log was sent to the developer. Thank you!"
                                  : "Crash log sent. Thank you!")
+                    : send.paused
+                    ? "The game just freaking crashed, and crash log uploads are paused for now, so nothing was sent. "
+                      "Please upload it to the bug-report channel!!"
                     : "The game just freaking crashed, and the crash log could not be sent. "
                       "Please upload it to the bug-report channel!!",
                     "UMVC3Hook Crash", MB_OK | MB_ICONERROR | MB_SYSTEMMODAL);
