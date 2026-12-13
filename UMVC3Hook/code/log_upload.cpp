@@ -57,12 +57,13 @@ namespace {
 // --- signing -----------------------------------------------------------------
 // The server takes an upload only when it carries an HMAC-SHA256 over the
 // canonical string below, keyed by the id in upload_key.h. The key itself is
-// not in this repository; CI writes it into the slot after the build.
+// not in this repository: CI rewrites upload_key.h from a build secret, and
+// without one the file keeps its zeroes and nothing is sent.
 
 bool KeyConfigured()
 {
-    for (unsigned char byte : kTimestoneUploadKeySlot.key)
-        if (byte) return true;
+    for (unsigned int i = 0; i < kTimestoneUploadKeyBytes; ++i)
+        if (kTimestoneUploadKey[i]) return true;
     return false;
 }
 
@@ -229,7 +230,7 @@ bool LogUpload_SendFile(LogUploadKind kind, const char* sanitizedPath)
                                   std::to_string(size) + "\n" + name;
 
     unsigned char mac[32] = {};
-    if (!HmacSha256(kTimestoneUploadKeySlot.key, sizeof(kTimestoneUploadKeySlot.key),
+    if (!HmacSha256(kTimestoneUploadKey, kTimestoneUploadKeyBytes,
                     reinterpret_cast<const unsigned char*>(canonical.data()), canonical.size(), mac))
         return false;
     const std::string signature = Base64(mac, sizeof(mac));

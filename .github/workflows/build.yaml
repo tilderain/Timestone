@@ -41,6 +41,17 @@ jobs:
       id: tag
       run: echo "tag=v${{ steps.version.outputs.version }}" >> "$GITHUB_OUTPUT"
 
+    # The log-upload key is a build secret, so it is not in this repository:
+    # upload_key.h is committed with zeroes and is rewritten here from the
+    # TIMESTONE_UPLOAD_KEY secret, before the build that compiles it in. A fork
+    # PR gets no secrets, keeps the zeroes, and its binary refuses to upload.
+    - name: Key the log-upload build
+      env:
+        TIMESTONE_UPLOAD_KEY: ${{ secrets.TIMESTONE_UPLOAD_KEY }}
+      run: |
+        python3 tools/gen_upload_key.py
+        git diff --stat -- UMVC3Hook/code/upload_key.h | tail -1
+
     - name: Build package
       run: nix build .#timestone
 
@@ -52,20 +63,6 @@ jobs:
         mkdir -p dist
         cp -L result/Timestone.asi result/TimestoneInstall.exe result/dinput8.dll result/Timestone-THIRDPARTYNOTICES dist/
         cp -L result-linux/TimestoneInstall.sh dist/   # the Linux installer; a release file of its own
-
-    # The log-upload key is a secret, so it is not in this repository: the binary
-    # ships with an empty slot (upload_key.h) and the bytes are written here,
-    # after the build and before the hashes are taken. Fork PRs get no secrets;
-    # their build still succeeds and simply cannot upload logs.
-    - name: Inject the log-upload key
-      env:
-        TIMESTONE_UPLOAD_KEY: ${{ secrets.TIMESTONE_UPLOAD_KEY }}
-      run: |
-        if [ -z "$TIMESTONE_UPLOAD_KEY" ]; then
-          echo "::warning title=No upload key::TIMESTONE_UPLOAD_KEY is unset; this build cannot upload logs."
-        else
-          python3 tools/set_upload_key.py dist/Timestone.asi "$TIMESTONE_UPLOAD_KEY"
-        fi
 
     # Hashes of the build output before signing, published with the release so
     # a rebuild from the same tag can be compared against it. Written outside
