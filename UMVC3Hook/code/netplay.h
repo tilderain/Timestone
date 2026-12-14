@@ -413,6 +413,10 @@ uint32_t Netplay_GetRemoteInput();
 
 // Stop the service thread, disconnect the peer, and destroy the host.
 void Netplay_Shutdown();
+// Whether netplay still owns the ENet host handed to Netplay_Init. Stays true
+// after the opponent disconnects (when Netplay_IsActive turns false) until
+// Netplay_Shutdown has destroyed it.
+bool Netplay_HoldsHost();
 
 // Queue an input-delay change for the peer, optionally at a shared frame.
 void Netplay_SendDelay(int32_t delay, int32_t effectiveFrame = -1);

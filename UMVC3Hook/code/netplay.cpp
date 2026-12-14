@@ -1833,8 +1833,20 @@ void Netplay_FormatLinkLog(char* out, size_t size)
     if (relayEstimate >= 0) append(" relay-est=%.0f ms", relayEstimate);
 }
 
+bool Netplay_HoldsHost()
+{
+    return g_host != nullptr || g_serviceThread != nullptr;
+}
+
 void Netplay_Shutdown()
 {
+    // The window thread (closing the game) and the game thread (leaving the
+    // match) can both get here; the second finds nothing left to close.
+    static SRWLOCK shutdownLock = SRWLOCK_INIT;
+    struct Hold {
+        Hold() { AcquireSRWLockExclusive(&shutdownLock); }
+        ~Hold() { ReleaseSRWLockExclusive(&shutdownLock); }
+    } hold;
     HookLog("Netplay: Shutting down...\n");
     if (Netplay_IsActive())
         Netplay_SendPlayerDisconnect(250);

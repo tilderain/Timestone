@@ -719,9 +719,12 @@ void CleanupNetworkOnExit()
     // Before the netplay early return: both exit paths clear the presence.
     DiscordPresence_Shutdown();
 
-    // If netplay took over the host/peer, let it do the cleanup
-    if (Netplay_IsActive()) {
-        Spectate_RecNoResult("the game was closed");
+    // If netplay took over the host/peer, let it do the cleanup. It still
+    // owns them after the opponent has disconnected, until the game thread
+    // leaves the match: destroying the host here as well crashed in ENet when
+    // the window was closed in between.
+    if (Netplay_IsActive() || Netplay_HoldsHost()) {
+        if (Netplay_IsActive()) Spectate_RecNoResult("the game was closed");
         Netplay_Shutdown();
         g_dialogConfig.enetHost = nullptr;
         g_dialogConfig.enetPeer = nullptr;
