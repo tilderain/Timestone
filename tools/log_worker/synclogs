@@ -1,0 +1,65 @@
+#!/bin/sh
+# Mirror the uploaded logs and crash reports into TNSLogs/bucket/ (ignored by
+# git), unpacked, keeping the bucket's folders: <kind>/<version>/<day>/...
+# Only files not already there are fetched.
+#
+#   tools/log_worker/synclogs                 everything
+#   tools/log_worker/synclogs crash           one kind
+#   tools/log_worker/synclogs log/0.6.100     one version (or .../<day>)
+#
+# Needs the worker's LIST_KEY, in $TIMESTONE_LIST_KEY or in the file
+# ~/.config/timestone/list_key. To make one:
+#   mkdir -p ~/.config/timestone && openssl rand -hex 32 > ~/.config/timestone/list_key
+#   chmod 600 ~/.config/timestone/list_key
+#   (cd tools/log_worker && wrangler secret put LIST_KEY < ~/.config/timestone/list_key)
+set -eu
+host=https://logs.hero.rehab
+prefix=${1:-}
+root=$(cd "$(dirname "$0")/../.." && pwd)
+out="$root/TNSLogs/bucket"
+
+key=${TIMESTONE_LIST_KEY:-}
+keyfile="${XDG_CONFIG_HOME:-$HOME/.config}/timestone/list_key"
+[ -n "$key" ] || { [ -r "$keyfile" ] && key=$(tr -d ' \n' < "$keyfile"); } || true
+[ -n "$key" ] || { echo "no LIST_KEY: set TIMESTONE_LIST_KEY or write $keyfile" >&2; exit 2; }
+
+# The key goes to curl in a file, not on its command line.
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+(umask 077; printf 'authorization: Bearer %s\n' "$key" > "$work/header")
+
+cursor=
+: > "$work/keys"
+while :; do
+  curl -sS -f -G -H @"$work/header" --data-urlencode "prefix=$prefix" \
+    ${cursor:+--data-urlencode "cursor=$cursor"} "$host/list" > "$work/page"
+  grep -v '^cursor=' "$work/page" >> "$work/keys" || true
+  cursor=$(sed -n 's/^cursor=//p' "$work/page")
+  [ -n "$cursor" ] || break
+done
+
+# One "url / output file" pair for each key not on disk yet.
+: > "$work/todo"
+while read -r name; do
+  case "$name" in crash/*.log|crash/*.log.gz|log/*.log|log/*.log.gz) ;; *) continue ;; esac
+  file="$out/${name%.gz}"
+  [ -s "$file" ] && continue
+  mkdir -p "$(dirname "$file")"
+  printf 'url = "%s/view/%s"\noutput = "%s"\n' "$host" "$name" "$file" >> "$work/todo"
+done < "$work/keys"
+
+new=$(grep -c '^url' "$work/todo" || true)
+if [ "$new" -gt 0 ]; then
+  # curl's exit code is only the last transfer's; what failed is counted below.
+  curl -sS -f -Z --parallel-max 8 -H @"$work/header" -K "$work/todo" || true
+fi
+missing=0
+while read -r name; do
+  case "$name" in crash/*.log|crash/*.log.gz|log/*.log|log/*.log.gz) ;; *) continue ;; esac
+  [ -s "$out/${name%.gz}" ] && continue
+  rm -f "$out/${name%.gz}"
+  missing=$((missing + 1))
+  echo "not fetched: $name" >&2
+done < "$work/keys"
+cp "$work/keys" "$out/keys.txt"
+echo "$out: $(wc -l < "$work/keys") in the bucket under '$prefix', $new to fetch, $missing failed (run again to retry)"

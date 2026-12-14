@@ -7,6 +7,7 @@
 //   GET  /upload/crash, /upload/log   whether that kind is being taken:
 //                                     "ok", or 503 "paused"
 //   GET  /view/<key>?sig=<signature>   one stored file as text
+//   GET  /list?prefix=<prefix>         the stored keys, one a line (LIST_KEY)
 //   POST /pause/<crash|log>/<on|off>   pause or resume that kind (tools/log_worker/pause)
 //
 // Pausing: crash reports and logs are paused separately. A paused kind is
@@ -21,7 +22,9 @@
 // Secrets (wrangler secret put): DISCORD_WEBHOOK posts a line per crash and,
 // unless DISCORD_WEBHOOK_LOGS names another channel, per log. With LINK_KEY
 // set, that line carries a signed /view link; whoever can read the channel
-// can read the file. Without LINK_KEY nothing can be read back through here.
+// can read the file. LIST_KEY is for tools/log_worker/synclogs: sent as
+// "Authorization: Bearer <LIST_KEY>" it lists the bucket and opens /view
+// without a signature. With neither secret set nothing can be read back.
 //
 // Headers: x-timestone-version (the mod's version) and x-timestone-install
 // (32 hex characters the mod made up on first run; not a Steam ID).
@@ -83,18 +86,49 @@ async function sign(secret, key) {
   return [...new Uint8Array(mac)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+// Whether the request carries LIST_KEY. The two are compared as digests, so
+// the time taken says nothing about how much of a guess was right.
+async function hasListKey(request, env) {
+  const sent = (request.headers.get("authorization") || "").match(/^Bearer (.+)$/);
+  if (!env.LIST_KEY || !sent) return false;
+  const digest = async (text) => new Uint8Array(
+    await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)));
+  const [a, b] = await Promise.all([digest(sent[1]), digest(env.LIST_KEY)]);
+  let differ = 0;
+  for (let i = 0; i < a.length; ++i) differ |= a[i] ^ b[i];
+  return differ === 0;
+}
+
+// GET /list?prefix=...&cursor=...: up to 1000 keys, one a line; when there
+// are more, a last line "cursor=<value>" to ask for the next part with.
+async function list(request, url, env) {
+  const prefix = url.searchParams.get("prefix") || "";
+  if (!(await hasListKey(request, env)) || !/^[0-9a-z./-]{0,120}$/.test(prefix))
+    return new Response("not found", { status: 404 });
+  const page = await env.LOGS.list({
+    prefix, limit: 1000, cursor: url.searchParams.get("cursor") || undefined,
+  });
+  let text = page.objects.map((object) => object.key + "\n").join("");
+  if (page.truncated) text += `cursor=${page.cursor}\n`;
+  return new Response(text, {
+    headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "private, no-store" },
+  });
+}
+
 // GET /view/<key>?sig=...: the file as text, unpacked if it is gzip. Anything
-// wrong (no LINK_KEY, bad signature, no such file) is the same 404.
-async function view(url, env) {
+// wrong (bad signature and no LIST_KEY, no such file) is the same 404.
+async function view(request, url, env) {
   const missing = new Response("not found", { status: 404 });
   const key = decodeURIComponent(url.pathname.slice("/view/".length));
-  const sig = url.searchParams.get("sig") || "";
-  if (!env.LINK_KEY || !KEY_SHAPE.test(key) || !/^[0-9a-f]{64}$/.test(sig))
-    return missing;
-  const mac = Uint8Array.from(sig.match(/../g), (pair) => parseInt(pair, 16));
-  const valid = await crypto.subtle.verify("HMAC", await hmacKey(env.LINK_KEY),
-    mac, new TextEncoder().encode(key));
-  if (!valid) return missing;
+  if (!KEY_SHAPE.test(key)) return missing;
+  if (!(await hasListKey(request, env))) {
+    const sig = url.searchParams.get("sig") || "";
+    if (!env.LINK_KEY || !/^[0-9a-f]{64}$/.test(sig)) return missing;
+    const mac = Uint8Array.from(sig.match(/../g), (pair) => parseInt(pair, 16));
+    const valid = await crypto.subtle.verify("HMAC", await hmacKey(env.LINK_KEY),
+      mac, new TextEncoder().encode(key));
+    if (!valid) return missing;
+  }
   const object = await env.LOGS.get(key);
   if (!object) return missing;
   const body = key.endsWith(".gz")
@@ -138,7 +172,9 @@ export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     if (request.method === "GET" && url.pathname.startsWith("/view/"))
-      return view(url, env);
+      return view(request, url, env);
+    if (request.method === "GET" && url.pathname === "/list")
+      return list(request, url, env);
     const switched = url.pathname.match(/^\/pause\/(crash|log)\/(on|off)$/);
     if (request.method === "POST" && switched)
       return pause(request, env, switched[1], switched[2] === "on");
