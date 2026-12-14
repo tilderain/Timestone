@@ -17,9 +17,11 @@ the game's memory at the crash. To see exactly what was sent, open
 (`[Diagnostics] InstallId` in `Timestone.ini`).
 
 **Who.** Only the mod's developers can read uploads. They are used to fix
-bugs and are not shared with anyone else.
+bugs, and developers may use AI tools to help analyze them. They are not
+shared with anyone else.
 
-**How long.** Uploads are deleted after 30 days.
+**How long.** Uploads are deleted from the server after 30 days. Developers
+may keep copies longer to fix bugs.
 
 **Deleting yours.** Send your `InstallId` to a developer on the Timestone
 Discord, or add `rain3321` on Discord.
