@@ -552,13 +552,14 @@ static void __fastcall hkRenderCreateDevice(uint64_t render, uint64_t a2, uint64
 {
     oRenderCreateDevice(render, a2, a3, a4);
     // Initialization reads GRAPHICS/SLI directly, before the setter is involved.
-    if constexpr (FORCE_NATIVE_SLI_ON)
-        *(uint8_t*)(render + 0x867730) = 1;
+    if constexpr (NATIVE_SLI != NativeSli::Config)
+        *(uint8_t*)(render + 0x867730) = NATIVE_SLI == NativeSli::On ? 1 : 0;
 }
 static void(__fastcall* oRenderSetSli)(uint64_t, uint8_t) = nullptr;
 static void __fastcall hkRenderSetSli(uint64_t render, uint8_t enabled)
 {
-    oRenderSetSli(render, FORCE_NATIVE_SLI_ON ? 1 : enabled);
+    oRenderSetSli(render, NATIVE_SLI == NativeSli::Config ? enabled
+                                                          : NATIVE_SLI == NativeSli::On ? 1 : 0);
 }
 using RetireTiming = TimedNativeCall<LagMetric::RenderRetire, uint64_t>;
 using CaptureTiming = TimedNativeCall<LagMetric::RenderCapture, uint64_t>;
@@ -1369,11 +1370,14 @@ void Rollback_InitMainHooks(RollbackMainMoveFn* originalMove)
         EnableHook(0x14053b5a0, (void*)&CaptureTiming::Invoke, (void**)&CaptureTiming::original,
                    "Timing: render capture", "Timing: render capture failed (%d)\n");
     }
-    if constexpr (FORCE_NATIVE_SLI_ON) {
+    if constexpr (NATIVE_SLI != NativeSli::Config) {
+        const bool on = NATIVE_SLI == NativeSli::On;
         EnableHook(0x14053bc50, (void*)&hkRenderCreateDevice, (void**)&oRenderCreateDevice,
-                   "Renderer: forcing native SLI on", "Renderer: SLI initialization hook failed (%d)\n");
+                   on ? "Renderer: forcing native SLI on" : "Renderer: forcing native SLI off (GPU fence runs)",
+                   "Renderer: SLI initialization hook failed (%d)\n");
         EnableHook(0x14053f9d0, (void*)&hkRenderSetSli, (void**)&oRenderSetSli,
-                   "Renderer: native SLI setter forced on", "Renderer: SLI setter hook failed (%d)\n");
+                   on ? "Renderer: native SLI setter forced on" : "Renderer: native SLI setter forced off",
+                   "Renderer: SLI setter hook failed (%d)\n");
     }
     if constexpr (LAG_BACKEND_TIMING_ENABLED) {
         EnableHook(0x14053b650, (void*)&hkRenderGpuFence, (void**)&oRenderGpuFence,

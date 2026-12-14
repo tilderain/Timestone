@@ -268,8 +268,10 @@ int main() {
         source = (ROOT / "UMVC3Hook/code/rollback_hooks.cpp").read_text()
         hook = source[source.index("static void(__fastcall* oRenderGpuFence)"):
                       source.index("using RetireTiming")]
-        for enabled in (False, True):
-            with self.subTest(enabled=enabled), tempfile.TemporaryDirectory() as tmp:
+        header = (ROOT / "UMVC3Hook/code/lag_diagnostics.h").read_text()
+        self.assertIn("inline constexpr NativeSli NATIVE_SLI = NativeSli::Off;", header)
+        for mode in ("Config", "Off", "On"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
                 cpp = Path(tmp) / "fence.cpp"
                 exe = Path(tmp) / "fence"
                 cpp.write_text(r'''
@@ -278,13 +280,14 @@ int main() {
 #define __fastcall
 enum class LagMetric { RenderGpuFence };
 struct LagDiagnosticScope { explicit LagDiagnosticScope(LagMetric) {} };
-constexpr bool FORCE_NATIVE_SLI_ON = ''' + str(enabled).lower() + ";\n" + hook + r'''
+enum class NativeSli { Config, Off, On };
+constexpr NativeSli NATIVE_SLI = NativeSli::''' + mode + ";\n" + hook + r'''
 int calls = 0;
 void original(uint64_t render) { assert(render == 123); ++calls; }
 uint8_t renderer[0x867731]{};
 void create(uint64_t render, uint64_t a2, uint64_t a3, uint64_t a4) {
     assert(render == (uint64_t)renderer && a2 == 2 && a3 == 3 && a4 == 4);
-    renderer[0x867730] = 0;
+    renderer[0x867730] = 1; // the game's own configuration says on
 }
 void setSli(uint64_t render, uint8_t enabled) {
     assert(render == (uint64_t)renderer);
@@ -296,12 +299,13 @@ int main() {
     assert(calls == 1); // Never bypass the original fence function directly.
     oRenderCreateDevice = create;
     oRenderSetSli = setSli;
+    const bool config = NATIVE_SLI == NativeSli::Config, on = NATIVE_SLI == NativeSli::On;
     hkRenderCreateDevice((uint64_t)renderer, 2, 3, 4);
-    assert(renderer[0x867730] == (FORCE_NATIVE_SLI_ON ? 1 : 0));
+    assert(renderer[0x867730] == (config || on ? 1 : 0));
     hkRenderSetSli((uint64_t)renderer, 0);
-    assert(renderer[0x867730] == (FORCE_NATIVE_SLI_ON ? 1 : 0));
+    assert(renderer[0x867730] == (on ? 1 : 0));
     hkRenderSetSli((uint64_t)renderer, 1);
-    assert(renderer[0x867730] == 1);
+    assert(renderer[0x867730] == (config || on ? 1 : 0));
 }
 ''')
                 subprocess.run(["g++", "-std=c++17", str(cpp), "-o", str(exe)], check=True)

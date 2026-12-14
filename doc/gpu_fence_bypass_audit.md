@@ -7,12 +7,16 @@ were changed for this audit. Database persistence was not attempted.
 
 ## Findings
 
-Current experiment implementation: `FORCE_NATIVE_SLI_ON = true` replaces the
-old `RENDER_GPU_FENCE_ENABLED = false` direct bypass. The device-initialization
-hook forces +0x867730 after the native config read; the native SLI setter hook
-forces incoming values to on. The timing hook always calls gpuEventSync.
-Setting the new constexpr false respects native configuration, rather than
-forcing SLI off. No config file is rewritten. Gameplay-hook disabling removes
+Current implementation: `NATIVE_SLI` in `lag_diagnostics.h` (`Config`, `Off`,
+`On`). It is `Off` since 2026-12-14: the fence always runs, whatever the
+game's configuration says. It was `On` (fence skipped) from the experiment
+that replaced the old `RENDER_GPU_FENCE_ENABLED = false` direct bypass until
+then; with it on, the game can run ahead of the graphics card and frames queue
+in the driver, and the two were never compared on the same setup. The
+device-initialization hook forces +0x867730 after the native config read; the
+native SLI setter hook forces incoming values. The timing hook always calls
+gpuEventSync. `Config` respects native configuration. No config file is
+rewritten. Gameplay-hook disabling removes
 these detours; an already initialized SLI value is not retroactively restored.
 
 The executable already supports skipping this exact barrier: native

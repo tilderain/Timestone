@@ -7,8 +7,12 @@
 inline constexpr bool LAG_BACKEND_TIMING_ENABLED = true;
 // Automatic battle-start capture and exit; suppresses desync handling during the test.
 inline constexpr bool lagTest = false;
-// Experimental: force the native SLI setting on; false respects game configuration.
-inline constexpr bool FORCE_NATIVE_SLI_ON = true;
+// The game's GRAPHICS/SLI setting. On, the renderer skips its GPU fence (the
+// wait for the graphics card to finish a frame before it is presented): the
+// game can then run ahead of the card and frames queue in the driver. Forced
+// off here, so the fence always runs; Config leaves the game's own setting.
+enum class NativeSli { Config, Off, On };
+inline constexpr NativeSli NATIVE_SLI = NativeSli::Off;
 
 enum class LagMetric : unsigned {
     Frame, Native, Pacing, InputWait, BenchmarkUpdate, BenchmarkBegin,
