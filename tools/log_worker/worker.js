@@ -53,24 +53,27 @@ const KINDS = {
   },
 };
 
-// The first few thousand characters of the file, unpacked if it is gzip.
+// The first few thousand bytes of the file, unpacked if it is gzip. Only that
+// much is unpacked, whatever the file's size.
 async function readHead(bytes, gzipped) {
-  if (!gzipped) return new TextDecoder().decode(bytes.slice(0, 4096));
+  if (!gzipped) return bytes.slice(0, 4096);
   const reader = new Blob([bytes]).stream()
     .pipeThrough(new DecompressionStream("gzip")).getReader();
-  const decoder = new TextDecoder();
-  let text = "";
+  const head = new Uint8Array(4096);
+  let size = 0;
   try {
-    while (text.length < 4096) {
+    while (size < head.length) {
       const { value, done } = await reader.read();
       if (done) break;
-      text += decoder.decode(value, { stream: true });
+      const part = value.subarray(0, head.length - size);
+      head.set(part, size);
+      size += part.length;
     }
   } catch {
-    return "";
+    return new Uint8Array(0);
   }
   reader.cancel().catch(() => {});
-  return text;
+  return head.subarray(0, size);
 }
 
 // One line for Discord, built only from fields of a fixed shape, so an
@@ -81,6 +84,34 @@ function crashLine(head, version, where) {
   const fault = pick(/^fault: 0x[0-9A-Fa-f]+\s+([A-Za-z0-9_.-]{1,40}\+0x[0-9A-Fa-f]{1,12})$/m);
   const access = pick(/^access=([a-z]{1,8} address=0x[0-9A-Fa-f]{1,16})$/m);
   return `Crash on ${version}: ${code} at ${fault} (${access})\n${where}`;
+}
+
+// Character ids as the game numbers them (kCharNames in LaunchMenu.cpp).
+const CHARACTERS = [
+  "None", "Ryu", "Chun-Li", "Akuma", "Chris", "Wesker", "Viewtiful Joe", "Dante", "Trish",
+  "Frank West", "Spencer", "Arthur", "Amaterasu", "Zero", "Tron", "Morrigan", "Hsien-Ko",
+  "Felicia", "C. Viper", "Haggar", "Jill", "Strider", "Vergil", "Phoenix Wright", "Firebrand",
+  "Nemesis", "Spider-Man", "Captain America", "Wolverine", "Magneto", "Hulk", "She-Hulk",
+  "Taskmaster", "Iron Man", "Thor", "Dr. Doom", "Phoenix", "Shuma-Gorath", "MODOK", "Dormammu",
+  "Deadpool", "Storm", "Super-Skrull", "Sentinel", "X-23", "Nova", "Rocket Raccoon",
+  "Ghost Rider", "Iron Fist", "Dr. Strange", "Hawkeye", "Galactus",
+];
+
+// What a desync replay's header says, as a line for Discord: the two teams,
+// the frame the desync was noticed on and which player sent the file. Read
+// from fixed places in ReplayFileHeader (replay.h; little-endian, unpadded):
+// desyncFrame at 64, localSide at 84, config.chars[2][3] at 90. Numbers and
+// names from the list above only. Empty when the header is not all there.
+function desyncLine(head) {
+  if (head.length < 114) return "";
+  const view = new DataView(head.buffer, head.byteOffset, head.byteLength);
+  const team = (index) => [0, 1, 2]
+    .map((slot) => CHARACTERS[view.getInt32(90 + (index * 3 + slot) * 4, true)] || "?")
+    .join("/");
+  const frame = view.getInt32(64, true);
+  const side = view.getUint8(84);
+  return `${team(0)} vs ${team(1)}, desync at frame ${frame >= 0 ? frame : "?"}` +
+    (side < 2 ? `, sent by P${side + 1}` : "") + "\n";
 }
 
 const KEY_SHAPE =
@@ -224,7 +255,8 @@ export default {
       return new Response("too large", { status: 413 });
 
     const gzipped = bytes[0] === 0x1f && bytes[1] === 0x8b;
-    const head = await readHead(bytes, gzipped);
+    const headBytes = await readHead(bytes, gzipped);
+    const head = new TextDecoder().decode(headBytes);
     if (!looksRight(head))
       return new Response("not a Timestone file", { status: 400 });
 
@@ -262,7 +294,8 @@ export default {
       const content = kind === "crash"
         ? crashLine(head, version, where)
         : `${kind === "desync" ? "Desync replay" : "Log"} from ${version} ` +
-          `(${size}, install ${install.slice(0, 8)}${pairing && ", match " + pairing})\n${where}`;
+          `(${size}, install ${install.slice(0, 8)}${pairing && ", match " + pairing})\n` +
+          `${kind === "desync" ? desyncLine(headBytes) : ""}${where}`;
       ctx.waitUntil(fetch(webhook, {
         method: "POST",
         headers: { "content-type": "application/json" },
