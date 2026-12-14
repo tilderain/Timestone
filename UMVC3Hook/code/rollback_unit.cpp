@@ -1041,6 +1041,42 @@ size_t DescribeOwnedGraph(void* effect, GraphSpan (&spans)[GraphSpanLimit])
     return count;
 }
 
+// DIAGNOSTIC (added 2026-12-14; remove once the crash is explained). Three
+// reports ended on a generator of a snapshot-owned graph whose last words were
+// not what the game keeps there: +210 (mpExtendedBuff, freed by the destructor)
+// held a colour pair, +218 (the culling record, read on every move) held 1 or
+// 0xFFFFFFFF (umvc3.exe+0x8361D0 twice, +0x4CB374 once). The game leaves both
+// null or pointing at a block. This names the first place the bad words are
+// seen: in the live generator when it is captured, in the saved copy when it
+// is put back, or in the live generator a restore is about to replace.
+bool GeneratorTailIsSound(const void* image)
+{
+    for (size_t field : {size_t(0x210), size_t(0x218)}) {
+        const uintptr_t value = Read<uintptr_t>(image, field);
+        if (value && (value < 0x10000 || value >> 47)) return false;
+    }
+    return true;
+}
+
+[[noreturn]] __attribute__((noinline, cold)) void GeneratorTailFailed(
+    const char* what, const void* image, void* node, void* effect, uint64_t effectId, int32_t frame,
+    uint64_t generation, size_t span)
+{
+    RollbackUnitFailureScope failureScope("effect.generator_tail", effect, effectId, frame);
+    const uintptr_t vtable = Read<uintptr_t>(image, 0);
+    const uintptr_t at1C0 = Read<uintptr_t>(image, 0x1C0), at1D0 = Read<uintptr_t>(image, 0x1D0);
+    const uintptr_t at1E8 = Read<uintptr_t>(image, 0x1E8), at200 = Read<uintptr_t>(image, 0x200);
+    const uintptr_t at208 = Read<uintptr_t>(image, 0x208), at210 = Read<uintptr_t>(image, 0x210);
+    const uintptr_t at218 = Read<uintptr_t>(image, 0x218), at220 = Read<uintptr_t>(image, 0x220);
+    const uintptr_t at228 = Read<uintptr_t>(image, 0x228), at230 = Read<uintptr_t>(image, 0x230);
+    const uintptr_t at238 = Read<uintptr_t>(image, 0x238);
+    const uint32_t extra = Read<uint32_t>(image, 0xC4);
+    LIFE_FAIL(what, LIFE_VALUE(node), LIFE_VALUE(image), LIFE_VALUE(vtable), LIFE_VALUE(effect),
+        LIFE_VALUE(effectId), LIFE_VALUE(generation), LIFE_VALUE(span), LIFE_VALUE(extra), LIFE_VALUE(at1C0),
+        LIFE_VALUE(at1D0), LIFE_VALUE(at1E8), LIFE_VALUE(at200), LIFE_VALUE(at208), LIFE_VALUE(at210),
+        LIFE_VALUE(at218), LIFE_VALUE(at220), LIFE_VALUE(at228), LIFE_VALUE(at230), LIFE_VALUE(at238));
+}
+
 uint32_t EmptyEffectRejections(void* effect)
 {
     return (Read<uintptr_t>(effect, 0) != uintptr_t(_addr(0x140A8E180)) ? 1u : 0u) |
@@ -1376,6 +1412,12 @@ void CaptureEffects(SnapshotManifest& manifest, void* manager)
             }
         } else if (!ownedGraph(object)) continue;
         if (Read<void*>(object, 0x218)) spanCount = DescribeOwnedGraph(object, spans);
+        // DIAGNOSTIC: see GeneratorTailIsSound.
+        for (size_t i = 0; i < spanCount; ++i)
+            if (spans[i].size >= 0x240 && GeneratorLayoutFor(spans[i].address) &&
+                !GeneratorTailIsSound(spans[i].address))
+                GeneratorTailFailed("generator tail is not a pointer in the live object at capture",
+                    spans[i].address, spans[i].address, object, identity.id, manifest.frame, 0, i);
         const uint32_t category = (flags >> 3) & 0x7F;
         // Filled in place; every field is assigned below (root is copied whole).
         EffectState& saved = manifest.effects.emplace_back();
@@ -2373,6 +2415,27 @@ void RollbackUnit_RestoreEffects(int32_t frame)
             // The same payload commit runs for linked and quarantined identities.
             for (size_t j = 0; j < saved.spanCount; ++j) {
                 const auto& span = manifest.spans[saved.spanBegin + j];
+                // DIAGNOSTIC: see GeneratorTailIsSound. The saved copy was
+                // sound when captured, so a bad one was written over since.
+                // A bad live generator is only logged: this copy replaces it.
+                const uint8_t* image = manifest.payload.data() + span.offset;
+                if (span.size >= 0x240 && GeneratorLayoutFor(const_cast<uint8_t*>(image))) {
+                    if (!GeneratorTailIsSound(image))
+                        GeneratorTailFailed("generator tail is not a pointer in the saved copy at restore",
+                            image, span.address, saved.object, saved.id, manifest.frame, saved.generation, j);
+                    static uint32_t logged = 0;
+                    if (!GeneratorTailIsSound(span.address) && logged < 16) {
+                        ++logged;
+                        HookLog("RollbackUnit: generator %p of effect %p id=%llu had +210=%llX +218=%llX before "
+                                "the restore of frame %d replaced it (vtable %llX, saved +210=%llX +218=%llX)\n",
+                                span.address, saved.object, (unsigned long long)saved.id,
+                                (unsigned long long)Read<uintptr_t>(span.address, 0x210),
+                                (unsigned long long)Read<uintptr_t>(span.address, 0x218), manifest.frame,
+                                (unsigned long long)Read<uintptr_t>(span.address, 0),
+                                (unsigned long long)Read<uintptr_t>(image, 0x210),
+                                (unsigned long long)Read<uintptr_t>(image, 0x218));
+                    }
+                }
                 std::memcpy(span.address, manifest.payload.data() + span.offset, span.size);
             }
             CopyFixed<0x280>(static_cast<uint8_t*>(saved.object) + 0x40, saved.root + 0x40);
