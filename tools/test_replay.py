@@ -96,6 +96,9 @@ int main() {
             PutNum(out, 0xBBBB0000u + frame, packed != 0);
         }
         EndChunk(out, chunk);
+        const ReplayCheck own[2] = {{3999, 0xAAAA0000u + 3999, {1, 2, 3, 4}, {5, 6, 7, 8, 9, 10}},
+                                    {4000, 0xAAAA0000u + 4000, {11, 12, 13, 0xFFFFFFFF}, {0, 0, 0, 0, 0, 77}}};
+        PutChecks(out, own, 2, packed != 0, REPLAY_CHUNK_DESYNC_PARTS);
         PutEnd(out, REPLAY_END_RESULT, 1, 5000, packed != 0);
         assert(out.ok);
         file.insert(file.end(), more.begin(), more.begin() + out.size);
@@ -113,6 +116,10 @@ int main() {
         assert(!read.rollbacks[0].misprediction && read.rollbacks[0].frame == 100 && read.rollbacks[0].used == 7);
         assert(read.rollbacks[1].misprediction && read.rollbacks[1].used == 0x10 && read.rollbacks[1].actual == 0x8010);
         assert(read.desync.size() == 2 && read.desync[1].frame == 4000 && read.desync[1].remote == 0xBBBB0000u + 4000);
+        // The desync's own parts are kept apart from the game's checks.
+        assert(read.desyncParts.size() == 2 && read.desyncParts[0].frame == 3999 && read.desyncParts[0].rng[0] == 5);
+        assert(read.desyncParts[1].checksum == 0xAAAA0000u + 4000 && read.desyncParts[1].parts[3] == 0xFFFFFFFF &&
+               read.desyncParts[1].rng[5] == 77);
         assert(read.ended);
         // The header was not closed, so the end chunk fills it in.
         assert(read.header.endReason == REPLAY_END_RESULT && read.header.winner == 1 && read.header.frames == 5000);

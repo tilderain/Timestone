@@ -2,6 +2,7 @@
 #include "replay.h"
 
 #include "../imgui/imgui.h"
+#include "log_upload.h"
 #include "netplay.h"
 #include "rollback.h"
 #include "rollback_diagnostics.h"
@@ -24,6 +25,9 @@ extern "C" int32_t Controller_GetExecutingFrame();
 extern "C" uint32_t Controller_GetRecordedLocalInput(int32_t frame);
 extern "C" uint32_t Controller_GetUsedRemoteInput(int32_t frame);
 extern "C" int Controller_GetChecksumPair(int32_t frame, uint32_t* local, uint32_t* remote);
+extern "C" bool Controller_GetChecksumDetail(int32_t frame, uint32_t* checksum, uint32_t parts[4],
+                                             uint32_t rng[6]);
+extern "C" bool AutoTest_IsActive();
 
 #ifndef UMVC3HOOK_VERSION
 #define UMVC3HOOK_VERSION "0.0.0"
@@ -147,9 +151,10 @@ void PutInputs(Out& out, uint8_t type, const uint32_t* pairs, int32_t first, int
     EndChunk(out, chunk);
 }
 
-void PutChecks(Out& out, const ReplayCheck* checks, size_t count, bool packed)
+void PutChecks(Out& out, const ReplayCheck* checks, size_t count, bool packed,
+               uint8_t type = REPLAY_CHUNK_CHECKS)
 {
-    const size_t chunk = BeginChunk(out, REPLAY_CHUNK_CHECKS);
+    const size_t chunk = BeginChunk(out, type);
     for (size_t i = 0; i < count; ++i) {
         PutNum(out, static_cast<uint32_t>(checks[i].frame), packed);
         PutNum(out, checks[i].checksum, packed);
@@ -266,13 +271,15 @@ bool Replay_Parse(const uint8_t* data, size_t size, ReplayFile* out)
             good = GetInputs(in, packed, out->inputs.size() / 2, out->tail);
             break;
         case REPLAY_CHUNK_CHECKS:
+        case REPLAY_CHUNK_DESYNC_PARTS:
             while (in.at < in.end && in.ok) {
                 ReplayCheck check = {};
                 check.frame = static_cast<int32_t>(GetNum(in, packed));
                 check.checksum = GetNum(in, packed);
                 for (uint32_t& part : check.parts) part = GetNum(in, packed);
                 for (uint32_t& rng : check.rng) rng = GetNum(in, packed);
-                if (in.ok) out->checks.push_back(check);
+                if (in.ok)
+                    (type == REPLAY_CHUNK_CHECKS ? out->checks : out->desyncParts).push_back(check);
             }
             good = in.ok;
             break;
@@ -518,6 +525,37 @@ void Prune()
     trim(labelled, kKeepLabelled);
 }
 
+// AutoUploadLogs: the replay of a game that desynced goes to the developer
+// once its file is closed, on a thread of its own (the upload can take ten
+// seconds). The crash and exit paths close the file themselves and send it
+// with the log (Replay_TakeUnsentDesync).
+DWORD WINAPI DesyncUploadThread(LPVOID parameter)
+{
+    char* path = static_cast<char*>(parameter);
+    if (LogUpload_Paused(LogUploadKind::Desync))
+        HookLog("Replay: desync replay uploads are paused by the developer; nothing sent\n");
+    else
+        HookLog(LogUpload_SendDesyncReplay(path)
+                    ? "Replay: desync replay sent to the developer (AutoUploadLogs)\n"
+                    : "Replay: the desync replay could not be sent (AutoUploadLogs)\n");
+    delete[] path;
+    return 0;
+}
+
+void UploadDesync(const Job& close)
+{
+    ReplayFileHeader header;
+    if (close.bytes.size() < sizeof(header)) return;
+    memcpy(&header, close.bytes.data(), sizeof(header));
+    if (!(header.flags & REPLAY_FLAG_DESYNC) || !LogUpload_AutoEnabled() || AutoTest_IsActive())
+        return;
+    char* path = new char[MAX_PATH];
+    snprintf(path, MAX_PATH, "%s", close.path);
+    const HANDLE thread = CreateThread(nullptr, 0, DesyncUploadThread, path, 0, nullptr);
+    if (thread) CloseHandle(thread);
+    else delete[] path;
+}
+
 DWORD WINAPI WriterThread(LPVOID)
 {
     Recover();
@@ -545,6 +583,7 @@ DWORD WINAPI WriterThread(LPVOID)
             closed = closed || job.type == Job::Close;
             ReleaseSRWLockExclusive(&g_fileLock);
             if (!opened) HookLog("Replay: could not create %s; this game is not saved\n", job.path);
+            if (job.type == Job::Close) UploadDesync(job);
         }
         if (closed) Prune();
     }
@@ -676,6 +715,20 @@ bool TryLock(SRWLOCK* lock, DWORD milliseconds)
     return true;
 }
 
+// A desynced game's file closed by the exit or crash path, which starts no
+// upload of its own: whoever sends the log there takes it (one is enough,
+// the process is ending). The path is whole before the flag says so.
+char g_unsentDesync[MAX_PATH] = {};
+std::atomic<bool> g_hasUnsentDesync{false};
+
+void NoteUnsentDesync(uint32_t flags, const char* finalPath)
+{
+    if (!(flags & REPLAY_FLAG_DESYNC)) return;
+    g_hasUnsentDesync = false;
+    snprintf(g_unsentDesync, sizeof(g_unsentDesync), "%s", finalPath);
+    g_hasUnsentDesync = true;
+}
+
 // What the writer has not written yet is written by the calling thread,
 // whichever it is, and the open file finished: queued chunks, what the log
 // holds past them, and the end. Nothing here allocates.
@@ -690,7 +743,12 @@ void FinishNow(bool crash, uint32_t code, uint64_t address)
     }
     // Also with no game open: the last one's close may still be queued.
     if (!g_jobsWritten)
-        for (const Job& job : g_jobs) Execute(job);
+        for (const Job& job : g_jobs) {
+            Execute(job);
+            if (job.type == Job::Close && job.bytes.size() >= sizeof(ReplayFileHeader))
+                NoteUnsentDesync(reinterpret_cast<const ReplayFileHeader*>(job.bytes.data())->flags,
+                                 job.path);
+        }
     g_jobsWritten = true;
     if (open && g_file != INVALID_HANDLE_VALUE) {
         ReplayFileHeader& header = g_rec.header;
@@ -737,6 +795,7 @@ void FinishNow(bool crash, uint32_t code, uint64_t address)
         char finalPath[MAX_PATH];
         FinalName(finalPath, sizeof(finalPath), g_rec.base, header.flags);
         CloseFile(reinterpret_cast<const uint8_t*>(&header), sizeof(header), finalPath);
+        NoteUnsentDesync(header.flags, finalPath);
     }
     if (open) g_rec.game = 0;
     ReleaseSRWLockExclusive(&g_queueLock);
@@ -772,6 +831,13 @@ void Replay_Shutdown()
 void Replay_OnCrash(uint32_t code, uint64_t address)
 {
     FinishNow(true, code, address);
+}
+
+bool Replay_TakeUnsentDesync(char* path, size_t size)
+{
+    if (AutoTest_IsActive() || !g_hasUnsentDesync.exchange(false)) return false;
+    snprintf(path, size, "%s", g_unsentDesync);
+    return true;
 }
 
 void Replay_SetMatchInfo(const char* p1Name, const char* p2Name, int firstTo, int winsP1,
@@ -811,6 +877,7 @@ void Replay_RecGameStart(uint32_t gameId)
     header.desyncFrame = -1;
     header.crashFrame = -1;
     header.gameId = gameId;
+    header.matchId = Netplay_MatchId();
     header.seed = game->seed;
     header.opening[0] = game->opening[0];
     header.opening[1] = game->opening[1];
@@ -893,6 +960,8 @@ void Replay_RecDesync(int32_t frame)
     if (!g_rec.game || (g_rec.header.flags & REPLAY_FLAG_DESYNC)) return;
     g_rec.header.flags |= REPLAY_FLAG_DESYNC;
     g_rec.header.desyncFrame = frame;
+    // The peer's half may have come after the game began.
+    if (!g_rec.header.matchId) g_rec.header.matchId = Netplay_MatchId();
     // Both checksums of the frames up to it, as far as the rings still have
     // them: the first that differs is where to look.
     Out out = {g_scratch, sizeof(g_scratch)};
@@ -909,6 +978,16 @@ void Replay_RecDesync(int32_t frame)
         PutNum(out, remote, kPacked);
     }
     EndChunk(out, chunk);
+    // This side's checksums of the same frames in parts, so the two players'
+    // files say what differed first: positions, life, actions or whose RNG.
+    static ReplayCheck parts[kDesyncSamples];
+    size_t count = 0;
+    for (int32_t at = first; at <= frame; ++at) {
+        ReplayCheck& check = parts[count];
+        check.frame = at;
+        if (Controller_GetChecksumDetail(at, &check.checksum, check.parts, check.rng)) ++count;
+    }
+    if (count) PutChecks(out, parts, count, kPacked, REPLAY_CHUNK_DESYNC_PARTS);
     if (out.ok) QueueBytes(out);
     HookLog("Replay: game %u marked as a desync at frame %d\n", g_rec.game, frame);
 }

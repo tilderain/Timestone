@@ -1,5 +1,6 @@
 #!/bin/sh
-# Pause or resume uploads of crash reports or logs, at once, for everyone.
+# Pause or resume uploads of crash reports, logs or desync replays, at once,
+# for everyone.
 # The worker says so in Discord.
 #
 #   tools/log_worker/pause              what is paused now
@@ -7,6 +8,8 @@
 #   tools/log_worker/pause log off      logs are unpaused
 #   tools/log_worker/pause crash on     crash logs are paused
 #   tools/log_worker/pause crash off    crash logs are unpaused
+#   tools/log_worker/pause desync on    desync replays are paused
+#   tools/log_worker/pause desync off   desync replays are unpaused
 #
 # Nothing to set up. The first switch makes a key, deploys the worker and
 # stores the key with it as the PAUSE_KEY secret (wrangler must be logged in).
@@ -18,7 +21,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 keyfile="$here/.wrangler/pause_key"
 
 if [ $# -eq 0 ]; then
-  for kind in log crash; do
+  for kind in log crash desync; do
     case $(curl -s -o /dev/null -w '%{http_code}' "$site/upload/$kind") in
       200) echo "$kind: taking uploads" ;;
       503) echo "$kind: paused" ;;
@@ -29,8 +32,8 @@ if [ $# -eq 0 ]; then
 fi
 
 case "${1:-}/${2:-}" in
-  crash/on|crash/off|log/on|log/off) ;;
-  *) echo "usage: pause [<crash|log> <on|off>]" >&2; exit 2 ;;
+  crash/on|crash/off|log/on|log/off|desync/on|desync/off) ;;
+  *) echo "usage: pause [<crash|log|desync> <on|off>]" >&2; exit 2 ;;
 esac
 
 tries=1

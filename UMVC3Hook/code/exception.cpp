@@ -1476,6 +1476,15 @@ LONG HandleException(PEXCEPTION_POINTERS info, bool catastrophicOnly, const char
                     if (!what->paused)
                         what->sent = LogUpload_SendFile(LogUploadKind::Crash, what->path);
                 }, &send);
+                // AutoUploadLogs also covers the replay of a desynced game
+                // this crash ended; a yes to the question above does not.
+                if (automatic)
+                    Exception_RunGuarded([](void*) {
+                        char replay[MAX_PATH];
+                        if (Replay_TakeUnsentDesync(replay, sizeof(replay)) &&
+                            !LogUpload_Paused(LogUploadKind::Desync))
+                            LogUpload_SendDesyncReplay(replay);
+                    }, nullptr);
                 sent = send.sent;
                 MessageBoxA(nullptr, send.sent
                     ? (automatic ? "The game just freaking crashed! The crash log was sent to the developer. Thank you!"

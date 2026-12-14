@@ -5,11 +5,18 @@
 // random ID. Blocks for up to about ten seconds; false if it did not arrive.
 // Only ever called after the player said yes: the crash dialog's question,
 // the Esc menu's button, or AutoUploadLogs below.
-enum class LogUploadKind { Crash, Log };
+enum class LogUploadKind { Crash, Log, Desync };
 bool LogUpload_SendFile(LogUploadKind kind, const char* sanitizedPath);
 
+// Sends the replay of a game that desynced (replay.h), with the two player
+// names in its header blanked: what remains is the teams, the inputs, this
+// side's rollbacks and the checksums. With it go the match id (netplay.h)
+// and the game's number, for its stored name. Blocks like LogUpload_SendFile. Sent
+// only with AutoUploadLogs on (replay.cpp).
+bool LogUpload_SendDesyncReplay(const char* replayPath);
+
 // Whether the developer has paused uploads of that kind (tools/log_worker;
-// crash reports and logs are paused separately). One small request, asked
+// each kind is paused separately). One small request, asked
 // before anything is sent; true only when the answer is "paused", so an
 // address that cannot be reached still gets the upload's own attempt.
 bool LogUpload_Paused(LogUploadKind kind);

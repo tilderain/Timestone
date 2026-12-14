@@ -464,6 +464,8 @@ bool Netplay_GetExtensionPacket(void* data, size_t capacity, size_t& outSize);
 // packet was a match id packet). A build without this ignores the packet.
 void Netplay_MatchIdUpdate();
 bool Netplay_MatchIdHandle(const void* data, size_t size);
+// The id, or 0 while the peer's half has not come (or there is no connection).
+uint64_t Netplay_MatchId();
 
 // Request a dual-training history dump using the requester's timestamp.
 void Netplay_SendSnapDump(int32_t frame, const char* timestamp);

@@ -12,7 +12,7 @@ if [ "${1:-}" = "-o" ]; then open=1; shift; fi
 # The key alone, or the whole link from Discord.
 key=$(printf '%s' "$1" | tr -d '`<> \n' | sed -e 's|^https\{0,1\}://[^/]*/view/||' -e 's|?.*$||')
 case "$key" in
-  crash/*|log/*) ;;
+  crash/*|log/*|desync/*) ;;
   *) echo "not an upload key: $key" >&2; exit 2 ;;
 esac
 

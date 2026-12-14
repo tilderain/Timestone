@@ -2,8 +2,10 @@
 #include "log_upload.h"
 #include "gzip_logic.h"
 #include "launchmenu_utils.h"
+#include "replay.h"
 #include <atomic>
 #include <bcrypt.h>
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <vector>
@@ -118,7 +120,28 @@ DWORD Request(const wchar_t* verb, const wchar_t* path, const wchar_t* headers,
 namespace {
 const wchar_t* UploadPath(LogUploadKind kind)
 {
-    return kind == LogUploadKind::Crash ? L"/upload/crash" : L"/upload/log";
+    switch (kind) {
+    case LogUploadKind::Crash: return L"/upload/crash";
+    case LogUploadKind::Desync: return L"/upload/desync";
+    default: return L"/upload/log";
+    }
+}
+
+// `extra`: more header lines, each ended by "\r\n".
+bool Send(LogUploadKind kind, const std::vector<uint8_t>& data, const wchar_t* extra = L"")
+{
+    std::vector<uint8_t> packed;
+    GzipLogic::Gzip(data.data(), data.size(), packed);
+
+    wchar_t headers[256] = L"Content-Type: application/gzip\r\nx-timestone-version: " UMVC3HOOK_VERSION L"\r\n";
+    wchar_t install[33] = {};
+    if (InstallId(install)) {
+        wcscat(headers, L"x-timestone-install: ");
+        wcscat(headers, install);
+        wcscat(headers, L"\r\n");
+    }
+    wcscat(headers, extra);
+    return Request(L"POST", UploadPath(kind), headers, packed) == 200;
 }
 }
 
@@ -129,16 +152,22 @@ bool LogUpload_Paused(LogUploadKind kind)
 
 bool LogUpload_SendFile(LogUploadKind kind, const char* sanitizedPath)
 {
-    std::vector<uint8_t> text, packed;
-    if (!ReadFile(sanitizedPath, text)) return false;
-    GzipLogic::Gzip(text.data(), text.size(), packed);
+    std::vector<uint8_t> text;
+    return ReadFile(sanitizedPath, text) && Send(kind, text);
+}
 
-    wchar_t headers[160] = L"Content-Type: application/gzip\r\nx-timestone-version: " UMVC3HOOK_VERSION L"\r\n";
-    wchar_t install[33] = {};
-    if (InstallId(install)) {
-        wcscat(headers, L"x-timestone-install: ");
-        wcscat(headers, install);
-        wcscat(headers, L"\r\n");
-    }
-    return Request(L"POST", UploadPath(kind), headers, packed) == 200;
+bool LogUpload_SendDesyncReplay(const char* replayPath)
+{
+    std::vector<uint8_t> file;
+    if (!ReadFile(replayPath, file) || file.size() < sizeof(ReplayFileHeader)) return false;
+    std::memset(file.data() + offsetof(ReplayFileHeader, names), 0, sizeof(ReplayFileHeader::names));
+    // The match id and the game's number in it go into the stored name, so
+    // the two players' files of one game sit side by side.
+    ReplayFileHeader header;
+    std::memcpy(&header, file.data(), sizeof(header));
+    wchar_t match[80] = L"";
+    if (header.matchId)
+        swprintf(match, 80, L"x-timestone-match: %016llx\r\nx-timestone-game: %u\r\n",
+                 static_cast<unsigned long long>(header.matchId), static_cast<unsigned>(header.gameId));
+    return Send(LogUploadKind::Desync, file, match);
 }

@@ -1,16 +1,18 @@
-// Takes the sanitized crash reports and logs the mod uploads and puts them in
-// the R2 bucket bound as LOGS. The sender's address is not stored. One address
+// Takes the sanitized crash reports, logs and desync replays the mod uploads
+// and puts them in the R2 bucket bound as LOGS. The sender's address is not stored. One address
 // gets a few uploads a minute (the UPLOADS rate limit in wrangler.toml).
 //
 //   POST /upload/crash   a crash report, plain or gzip, up to 1 MB
 //   POST /upload/log     a session log, plain or gzip, up to 2 MB
-//   GET  /upload/crash, /upload/log   whether that kind is being taken:
-//                                     "ok", or 503 "paused"
-//   GET  /view/<key>?sig=<signature>   one stored file as text
+//   POST /upload/desync  the replay (.tsr) of a game that desynced, names
+//                        blanked, plain or gzip, up to 300 KB
+//   GET  /upload/<kind>  whether that kind is being taken: "ok", or 503 "paused"
+//   GET  /view/<key>?sig=<signature>   one stored file, unpacked: a log as
+//                                      text, a replay as a download
 //   GET  /list?prefix=<prefix>         the stored keys, one a line (LIST_KEY)
-//   POST /pause/<crash|log>/<on|off>   pause or resume that kind (tools/log_worker/pause)
+//   POST /pause/<crash|log|desync>/<on|off>   pause or resume that kind (tools/log_worker/pause)
 //
-// Pausing: crash reports and logs are paused separately. A paused kind is
+// Pausing: each kind is paused separately. A paused kind is
 // answered 503 "paused" before its body is read, and the mod asks with the
 // GET before it sends anything and stops there. The switch is the PAUSE_KEY
 // secret sent as "authorization: Bearer <key>"; without that secret set there
@@ -19,15 +21,20 @@
 // kind's uploads go to. What is paused is kept in the bucket as
 // control/paused-<kind>, which nothing here serves.
 //
-// Secrets (wrangler secret put): DISCORD_WEBHOOK posts a line per crash and,
-// unless DISCORD_WEBHOOK_LOGS names another channel, per log. With LINK_KEY
+// Secrets (wrangler secret put): DISCORD_WEBHOOK posts a line per crash.
+// Logs and desync replays get a line there too, unless DISCORD_WEBHOOK_LOGS
+// or DISCORD_WEBHOOK_DESYNC names another channel for them. With LINK_KEY
 // set, that line carries a signed /view link; whoever can read the channel
 // can read the file. LIST_KEY is for tools/log_worker/synclogs: sent as
 // "Authorization: Bearer <LIST_KEY>" it lists the bucket and opens /view
 // without a signature. With neither secret set nothing can be read back.
 //
 // Headers: x-timestone-version (the mod's version) and x-timestone-install
-// (32 hex characters the mod made up on first run; not a Steam ID).
+// (32 hex characters the mod made up on first run; not a Steam ID). A desync
+// replay also has x-timestone-match (16 hex characters, random per connection
+// and the same from both players) and x-timestone-game (the game's number in
+// that match): its name begins <match>-g<game>-, so the two players' files of
+// one game list side by side.
 
 const KINDS = {
   crash: {
@@ -38,6 +45,11 @@ const KINDS = {
     limit: 2_000_000,
     looksRight: (head) =>
       head.startsWith("Environment: ") || head.includes("UMVC3Hook Log Start"),
+  },
+  desync: {
+    limit: 300_000,
+    extension: ".tsr",
+    looksRight: (head) => head.startsWith("TSRP"),
   },
 };
 
@@ -72,7 +84,7 @@ function crashLine(head, version, where) {
 }
 
 const KEY_SHAPE =
-  /^(crash|log)\/[0-9.a-z]{1,16}\/\d{4}-\d{2}-\d{2}\/[0-9a-z-]{1,80}\.log(\.gz)?$/;
+  /^((crash|log)\/[0-9.a-z]{1,16}\/\d{4}-\d{2}-\d{2}\/[0-9a-z-]{1,80}\.log|desync\/[0-9.a-z]{1,16}\/\d{4}-\d{2}-\d{2}\/[0-9a-z-]{1,120}\.tsr)(\.gz)?$/;
 
 function hmacKey(secret) {
   return crypto.subtle.importKey("raw", new TextEncoder().encode(secret),
@@ -115,7 +127,8 @@ async function list(request, url, env) {
   });
 }
 
-// GET /view/<key>?sig=...: the file as text, unpacked if it is gzip. Anything
+// GET /view/<key>?sig=...: the file, unpacked if it is gzip: a log as text, a
+// replay as a file to save. Anything
 // wrong (bad signature and no LIST_KEY, no such file) is the same 404.
 async function view(request, url, env) {
   const missing = new Response("not found", { status: 404 });
@@ -134,9 +147,14 @@ async function view(request, url, env) {
   const body = key.endsWith(".gz")
     ? object.body.pipeThrough(new DecompressionStream("gzip"))
     : object.body;
+  const replay = key.startsWith("desync/");
   return new Response(body, {
     headers: {
-      "content-type": "text/plain; charset=utf-8",
+      "content-type": replay ? "application/octet-stream" : "text/plain; charset=utf-8",
+      ...(replay && {
+        "content-disposition":
+          `attachment; filename="${key.split("/").pop().replace(/\.gz$/, "")}"`,
+      }),
       "cache-control": "private, no-store",
       "x-content-type-options": "nosniff",
       "x-robots-tag": "noindex",
@@ -145,9 +163,11 @@ async function view(request, url, env) {
 }
 
 const pauseMarker = (kind) => `control/paused-${kind}`;
-const webhookFor = (kind, env) => kind === "crash"
-  ? env.DISCORD_WEBHOOK
-  : env.DISCORD_WEBHOOK_LOGS || env.DISCORD_WEBHOOK;
+const webhookFor = (kind, env) =>
+  (kind === "log" && env.DISCORD_WEBHOOK_LOGS) ||
+  (kind === "desync" && env.DISCORD_WEBHOOK_DESYNC) ||
+  env.DISCORD_WEBHOOK;
+const KIND_NAMES = { crash: "Crash logs", log: "Logs", desync: "Desync replays" };
 
 // POST /pause/<kind>/<on|off>. A wrong or missing key is the same 404 as no
 // such address.
@@ -158,7 +178,7 @@ async function pause(request, env, kind, on) {
     return new Response("not found", { status: 404 });
   if (on) await env.LOGS.put(pauseMarker(kind), new Date().toISOString());
   else await env.LOGS.delete(pauseMarker(kind));
-  const content = `${kind === "crash" ? "Crash logs" : "Logs"} are ${on ? "paused" : "unpaused"}`;
+  const content = `${KIND_NAMES[kind]} are ${on ? "paused" : "unpaused"}`;
   const webhook = webhookFor(kind, env);
   const told = webhook && await fetch(webhook, {
     method: "POST",
@@ -175,10 +195,10 @@ export default {
       return view(request, url, env);
     if (request.method === "GET" && url.pathname === "/list")
       return list(request, url, env);
-    const switched = url.pathname.match(/^\/pause\/(crash|log)\/(on|off)$/);
+    const switched = url.pathname.match(/^\/pause\/(crash|log|desync)\/(on|off)$/);
     if (request.method === "POST" && switched)
       return pause(request, env, switched[1], switched[2] === "on");
-    const match = url.pathname.match(/^\/upload\/(crash|log)$/);
+    const match = url.pathname.match(/^\/upload\/(crash|log|desync)$/);
     if (!match || (request.method !== "POST" && request.method !== "GET"))
       return new Response("not found", { status: 404 });
     const kind = match[1];
@@ -187,7 +207,7 @@ export default {
       return new Response("paused", { status: 503 });
     if (request.method === "GET")
       return new Response("ok", { headers: { "cache-control": "no-store" } });
-    const { limit, looksRight } = KINDS[kind];
+    const { limit, looksRight, extension = ".log" } = KINDS[kind];
 
     // The sender's address is the counting key only; it is not stored.
     if (env.UPLOADS) {
@@ -214,15 +234,24 @@ export default {
     const sent = request.headers.get("x-timestone-install") || "";
     const install = /^[0-9a-f]{32}$/.test(sent) ? sent : "anonymous";
     const day = new Date().toISOString().slice(0, 10);
-    const key = `${kind}/${version}/${day}/${install}-${crypto.randomUUID()}` +
-      (gzipped ? ".log.gz" : ".log");
+    const pairing = kind === "desync" &&
+      /^[0-9a-f]{16}$/.test(request.headers.get("x-timestone-match") || "") &&
+      /^\d{1,10}$/.test(request.headers.get("x-timestone-game") || "")
+      ? `${request.headers.get("x-timestone-match")}-g${request.headers.get("x-timestone-game")}`
+      : "";
+    const key = `${kind}/${version}/${day}/${pairing && pairing + "-"}${install}-${crypto.randomUUID()}` +
+      extension + (gzipped ? ".gz" : "");
 
     await env.LOGS.put(key, bytes, {
-      httpMetadata: { contentType: gzipped ? "application/gzip" : "text/plain" },
+      httpMetadata: {
+        contentType: gzipped ? "application/gzip"
+          : kind === "desync" ? "application/octet-stream" : "text/plain",
+      },
     });
 
-    // A line in Discord for each upload. Logs go to DISCORD_WEBHOOK_LOGS when
-    // that is set (they are many more than crashes), else to the same channel.
+    // A line in Discord for each upload. Logs and desync replays go to
+    // DISCORD_WEBHOOK_LOGS and DISCORD_WEBHOOK_DESYNC when those are set, else
+    // to the crashes' channel.
     const webhook = webhookFor(kind, env);
     if (webhook) {
       const size = `${Math.max(1, Math.round(bytes.byteLength / 1024))} KB`;
@@ -232,7 +261,8 @@ export default {
         : `\`${key}\``;
       const content = kind === "crash"
         ? crashLine(head, version, where)
-        : `Log from ${version} (${size}, install ${install.slice(0, 8)})\n${where}`;
+        : `${kind === "desync" ? "Desync replay" : "Log"} from ${version} ` +
+          `(${size}, install ${install.slice(0, 8)}${pairing && ", match " + pairing})\n${where}`;
       ctx.waitUntil(fetch(webhook, {
         method: "POST",
         headers: { "content-type": "application/json" },

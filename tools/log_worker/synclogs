@@ -1,10 +1,11 @@
 #!/bin/sh
-# Mirror the uploaded logs and crash reports into TNSLogs/bucket/ (ignored by
-# git), unpacked, keeping the bucket's folders: <kind>/<version>/<day>/...
+# Mirror the uploaded logs, crash reports and desync replays into
+# TNSLogs/bucket/ (ignored by git), unpacked, keeping the bucket's folders:
+# <kind>/<version>/<day>/...
 # Only files not already there are fetched.
 #
 #   tools/log_worker/synclogs                 everything
-#   tools/log_worker/synclogs crash           one kind
+#   tools/log_worker/synclogs crash           one kind (crash, log, desync)
 #   tools/log_worker/synclogs log/0.6.100     one version (or .../<day>)
 #
 # Needs the worker's LIST_KEY, in $TIMESTONE_LIST_KEY or in the file
@@ -41,7 +42,7 @@ done
 # One "url / output file" pair for each key not on disk yet.
 : > "$work/todo"
 while read -r name; do
-  case "$name" in crash/*.log|crash/*.log.gz|log/*.log|log/*.log.gz) ;; *) continue ;; esac
+  case "$name" in crash/*.log|crash/*.log.gz|log/*.log|log/*.log.gz|desync/*.tsr|desync/*.tsr.gz) ;; *) continue ;; esac
   file="$out/${name%.gz}"
   [ -s "$file" ] && continue
   mkdir -p "$(dirname "$file")"
@@ -55,7 +56,7 @@ if [ "$new" -gt 0 ]; then
 fi
 missing=0
 while read -r name; do
-  case "$name" in crash/*.log|crash/*.log.gz|log/*.log|log/*.log.gz) ;; *) continue ;; esac
+  case "$name" in crash/*.log|crash/*.log.gz|log/*.log|log/*.log.gz|desync/*.tsr|desync/*.tsr.gz) ;; *) continue ;; esac
   [ -s "$out/${name%.gz}" ] && continue
   rm -f "$out/${name%.gz}"
   missing=$((missing + 1))

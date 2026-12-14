@@ -92,6 +92,7 @@ enum : uint8_t {
     REPLAY_CHUNK_TAIL = 5,     // as INPUTS: frames not yet final when the game crashed
     REPLAY_CHUNK_CRASH = 6,    // code, address low/high, frame, resimulating, resim frame
     REPLAY_CHUNK_END = 7,      // reason, winner, frames
+    REPLAY_CHUNK_DESYNC_PARTS = 8, // as CHECKS: this peer's own, for the frames of DESYNC
 };
 constexpr uint8_t kReplayNoWinner = 0xFF;
 constexpr uint16_t kReplayVersion = 1;
@@ -120,7 +121,8 @@ struct ReplayFileHeader {
     uint8_t wins[2]; // the set score before this game
     ReplayConfig config;
     char names[2][48]; // UTF-8
-    uint8_t reserved[106];
+    uint64_t matchId;  // Netplay_MatchId: the same in both players' files; 0 for none
+    uint8_t reserved[98];
 };
 #pragma pack(pop)
 static_assert(sizeof(ReplayFileHeader) == 384);
@@ -144,6 +146,7 @@ struct ReplayFile {
     std::vector<ReplayCheck> checks;
     std::vector<ReplayRollbackEvent> rollbacks;
     std::vector<ReplayDesyncSample> desync;
+    std::vector<ReplayCheck> desyncParts; // this peer's checksums of those frames, in parts
     bool ended = false;   // an END chunk was read
     size_t validBytes = 0; // up to the last whole chunk
 };
@@ -175,6 +178,10 @@ void Replay_RecMisprediction(int32_t frame, uint32_t used, uint32_t actual);
 void Replay_RecIncomplete(int32_t frame);
 // From the crash handler, on the crashing thread. Allocates nothing.
 void Replay_OnCrash(uint32_t code, uint64_t address);
+// The replay of a desynced game that Replay_Shutdown or Replay_OnCrash closed,
+// once: those paths upload nothing themselves, so the caller sends it
+// (LogUpload_SendDesyncReplay) if AutoUploadLogs is on. False when there is none.
+bool Replay_TakeUnsentDesync(char* path, size_t size);
 
 // --- The library ---------------------------------------------------------------------
 struct ReplayEntry {

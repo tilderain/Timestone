@@ -23,6 +23,7 @@
 #include "code/lag_diagnostics.h"
 #include "code/sanitize_log.h"
 #include "code/log_upload.h"
+#include "code/replay.h"
 #include "code/trainingboot.h"
 #include "code/lobby_flow.h"
 #include "code/lobby_ime.h"
@@ -335,6 +336,12 @@ void HookLogTryWriteFatal(const char* text);
 static DWORD WINAPI HookLogExitUploadThread(LPVOID parameter)
 {
 	char* path = static_cast<char*>(parameter);
+	// First, and small: the replay of a desynced game that closing ended.
+	char replay[MAX_PATH];
+	if (Replay_TakeUnsentDesync(replay, sizeof(replay)) && !LogUpload_Paused(LogUploadKind::Desync))
+		HookLogTryWriteFatal(LogUpload_SendDesyncReplay(replay)
+			? "UMVC3Hook: desync replay sent to the developer (AutoUploadLogs)\n"
+			: "UMVC3Hook: the desync replay could not be sent (AutoUploadLogs)\n");
 	if (LogUpload_Paused(LogUploadKind::Log)) {
 		HookLogTryWriteFatal("UMVC3Hook: log uploads are paused by the developer; nothing sent (AutoUploadLogs)\n");
 		delete[] path;

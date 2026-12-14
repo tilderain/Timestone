@@ -1597,6 +1597,11 @@ static void LogMatchId()
             static_cast<unsigned long long>(g_matchIdLocal ^ g_matchIdPeer));
 }
 
+uint64_t Netplay_MatchId()
+{
+    return g_matchIdLocal && g_matchIdPeer ? g_matchIdLocal ^ g_matchIdPeer : 0;
+}
+
 void Netplay_MatchIdUpdate()
 {
     if (g_matchIdSent || !g_active || g_spectatorSession) return;

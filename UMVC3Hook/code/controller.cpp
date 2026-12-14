@@ -338,6 +338,7 @@ uint32_t g_desyncRemoteCS     = 0;
 
 static uint32_t  g_localChecksum[RING_SIZE];
 static uint32_t  g_localChecksumParts[RING_SIZE][4];
+static uint32_t  g_localChecksumRng[RING_SIZE][6];
 static uint32_t  g_remoteChecksum[RING_SIZE];
 static int32_t   g_localChecksumFrame[RING_SIZE];
 static int32_t   g_remoteChecksumFrame[RING_SIZE];
@@ -2589,6 +2590,7 @@ extern "C" void Controller_RecordFrameChecksum(int32_t frame)
     uint32_t idx = (uint32_t)frame % RING_SIZE;
     g_localChecksum[idx] = ComputeChecksum();
     std::memcpy(g_localChecksumParts[idx], g_checksumParts, sizeof(g_checksumParts));
+    std::memcpy(g_localChecksumRng[idx], g_checksumRng, sizeof(g_checksumRng));
     g_localChecksumFrame[idx] = frame;
     g_localChecksumRemoteInput[idx] = g_processedRemoteInput[idx];
     g_localChecksumAdvertisedFrame[idx] = -1;
@@ -2621,6 +2623,22 @@ extern "C" int Controller_GetChecksumPair(int32_t frame, uint32_t* local, uint32
         valid |= 2;
     }
     return valid;
+}
+
+// This side's checksum of a frame with its parts (positions, life, actions,
+// RNG) and each team member's RNG hash, while the ring still holds it.
+extern "C" bool Controller_GetChecksumDetail(int32_t frame, uint32_t* checksum, uint32_t parts[4],
+                                             uint32_t rng[6])
+{
+    if (frame < 0)
+        return false;
+    const uint32_t idx = (uint32_t)frame % RING_SIZE;
+    if (g_localChecksumFrame[idx] != frame)
+        return false;
+    *checksum = g_localChecksum[idx];
+    std::memcpy(parts, g_localChecksumParts[idx], sizeof(g_localChecksumParts[idx]));
+    std::memcpy(rng, g_localChecksumRng[idx], sizeof(g_localChecksumRng[idx]));
+    return true;
 }
 
 extern "C" bool Controller_GetFrameChecksum(int32_t frame, uint32_t* outChecksum)
