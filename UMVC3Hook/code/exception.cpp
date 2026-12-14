@@ -1348,6 +1348,11 @@ LONG HandleException(PEXCEPTION_POINTERS info, bool catastrophicOnly, const char
             static_cast<unsigned long>(code),
             exception->ExceptionAddress, static_cast<unsigned long>(GetCurrentThreadId()));
         std::fprintf(file, "%s\n", EnvironmentLog_ProcessorLine());
+        {
+            char heaps[1800];
+            EnvironmentLog_GameHeaps(heaps, sizeof(heaps));
+            std::fprintf(file, "game heaps, MB in use/peak/capacity: %s\n", heaps);
+        }
         std::fprintf(file,
             "RIP=0x%016llX RSP=0x%016llX RBP=0x%016llX\n"
             "RAX=0x%016llX RBX=0x%016llX RCX=0x%016llX RDX=0x%016llX\n"

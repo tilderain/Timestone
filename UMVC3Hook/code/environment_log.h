@@ -33,3 +33,7 @@ void EnvironmentLog_Display(HWND window, unsigned width, unsigned height, bool w
 // to the lobby), so a log shows whether a figure climbs from game to game.
 // `when` names the moment.
 void EnvironmentLog_Memory(const char* when);
+
+// The game's own heaps, each as "slot name in use/peak/capacity" in MB, and
+// the heap motion lists load from. Reads memory only (the crash report uses it).
+void EnvironmentLog_GameHeaps(char* out, size_t size);

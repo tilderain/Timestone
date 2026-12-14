@@ -7,6 +7,7 @@
 #include "d3d9ex.h"
 #include "rollback.h"
 #include "mod_heap.h"
+#include "mk10utils.h" // _addr
 #include "thread_watch.h" // THREAD_WATCH
 #include <cstdint>
 #include <cstdio>
@@ -176,7 +177,56 @@ uint64_t PrivateCommittedByRegions()
     return total;
 }
 
+bool Readable(uintptr_t address, size_t size)
+{
+    MEMORY_BASIC_INFORMATION region = {};
+    if (!address || VirtualQuery(reinterpret_cast<const void*>(address), &region, sizeof(region)) != sizeof(region))
+        return false;
+    if (region.State != MEM_COMMIT || (region.Protect & (PAGE_GUARD | PAGE_NOACCESS))) return false;
+    const uintptr_t end = reinterpret_cast<uintptr_t>(region.BaseAddress) + region.RegionSize;
+    return size <= end - address;
+}
+
 } // namespace
+
+// The game's own heaps (MtMemoryAllocator's table of 64, 0x140D762F0): bytes
+// in use at +8, the most ever in use at +10, capacity at +18, name at +21.
+// A class allocates from the slot in bits 23..28 of its DTI's word at +30;
+// rMotionList's (DTI 0x140E17EC0) is named because its load is where a full
+// heap has been crashing (umvc3.exe+0x5A34E6, null from the allocator).
+void EnvironmentLog_GameHeaps(char* out, size_t size)
+{
+    if (!out || !size) return;
+    out[0] = '\0';
+    size_t used = 0;
+    const auto append = [&](const char* format, auto... values) {
+        if (used >= size) return;
+        const int written = snprintf(out + used, size - used, format, values...);
+        if (written > 0) used += static_cast<size_t>(written);
+    };
+    const uintptr_t table = static_cast<uintptr_t>(_addr(0x140D762F0));
+    if (!Readable(table, 64 * sizeof(uint64_t))) { append("table not readable"); return; }
+    for (unsigned slot = 0; slot < 64; ++slot) {
+        const uintptr_t heap = reinterpret_cast<const uint64_t*>(table)[slot];
+        if (!Readable(heap, 0x60)) continue;
+        const uint64_t inUse = *reinterpret_cast<const uint64_t*>(heap + 0x08);
+        const uint64_t peak = *reinterpret_cast<const uint64_t*>(heap + 0x10);
+        const uint64_t capacity = *reinterpret_cast<const uint64_t*>(heap + 0x18);
+        if (!inUse && !peak) continue;
+        char name[16] = {};
+        for (size_t i = 0; i < 15; ++i) {
+            const char c = reinterpret_cast<const char*>(heap + 0x21)[i];
+            if (c < 0x20 || c > 0x7E) break;
+            name[i] = c;
+        }
+        append("%s%u %s %.1f/%.1f/%.1f", used ? "; " : "", slot, name, inUse / 1048576.0, peak / 1048576.0,
+               capacity / 1048576.0);
+    }
+    const uintptr_t motionDti = static_cast<uintptr_t>(_addr(0x140E17EC0));
+    if (Readable(motionDti, 0x38))
+        append(" | motion lists load from heap %u",
+               (*reinterpret_cast<const uint32_t*>(motionDti + 0x30) >> 23) & 0x3F);
+}
 
 void EnvironmentLog_Memory(const char* when)
 {
@@ -211,6 +261,9 @@ void EnvironmentLog_Memory(const char* when)
             system.ullAvailPageFile >> 20, handles, GetGuiResources(self, GR_GDIOBJECTS),
             GetGuiResources(self, GR_USEROBJECTS), video, D3D9Ex_StagedTextures(),
             static_cast<double>(modBytes) / (1024.0 * 1024.0), modBlocks, held);
+    char heaps[1800];
+    EnvironmentLog_GameHeaps(heaps, sizeof(heaps));
+    HookLog("Memory: %s | game heaps, MB in use/peak/capacity: %s\n", when, heaps);
 }
 
 const char* EnvironmentLog_ProcessorLine() { return g_processorLine; }
