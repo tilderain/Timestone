@@ -19,11 +19,12 @@
 namespace InputLatchLogic {
 
 // A read this long after the one before starts a new window: what happened
-// while nothing was reading (loading) is not replayed. Shorter breaks are
-// network stalls and hitches, and a press made in one is the player's: it is
-// shown by the read that ends the break. One clock (the performance counter)
-// decides this for every device and for the input check.
-constexpr double StaleWindowMs = 1000.0;
+// while nothing was reading (a network stall, loading) is not replayed. A tap
+// made in a long freeze is stale by the time it could be shown, and every tap
+// of the freeze would land on one frame together (four attack buttons mashed
+// through it are X-Factor). A shorter hitch keeps its window. One clock (the
+// performance counter) decides this for every device and for the input check.
+constexpr double StaleWindowMs = 200.0;
 constexpr bool ContinueWindow(double previousMs, double nowMs)
 {
     return nowMs >= previousMs && nowMs - previousMs < StaleWindowMs;

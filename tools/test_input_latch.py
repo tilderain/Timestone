@@ -38,10 +38,9 @@ int main() {
 
     // Near-cutoff hitches observed in the bucket. Coarse wall-clock ticks
     // could round either interval up to 200 ms, losing the entire window.
-    // A stall or hitch keeps its window (two near 200 ms in the bucket lost
-    // theirs to a 200 ms cutoff on a coarse clock); a second without a read does not.
-    static_assert(ContinueWindow(1000, 1194.9) && ContinueWindow(1000, 1199.8) && ContinueWindow(1000, 1600));
-    static_assert(!ContinueWindow(1000, 2000) && !ContinueWindow(1000, 2500) && !ContinueWindow(1000, 900));
+    // On the precise clock both keep their window; 200 ms without a read does not.
+    static_assert(ContinueWindow(1000, 1194.9) && ContinueWindow(1000, 1199.8));
+    static_assert(!ContinueWindow(1000, 1200) && !ContinueWindow(1000, 1600) && !ContinueWindow(1000, 900));
     {
         XPad dash;
         dash.Read({}, 0);

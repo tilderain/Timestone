@@ -49,11 +49,13 @@ Input suggestions apply the same rule. The summary line `held direction kept
 over an opposite tap` counts it per device.
 
 Every device's window and the input check use one clock, the performance
-counter. The cutoff for a stale window was 200 ms on the coarse tick count:
-four presses in the bucket were lost in stalls of 194.9 and 199.8 ms, and 195
-games had a read gap of 200 ms to 1 s, in which a tap was thrown away. It is
-now 1 s (`StaleWindowMs`): a press made during a network stall or a hitch is
-shown by the read that ends it.
+counter. The cutoff for a stale window is 200 ms (`StaleWindowMs`). On the
+coarse tick count it used to fire early: four presses in the bucket were lost
+in stalls of 194.9 and 199.8 ms. A tap made and let go inside a longer freeze
+is not shown. It was briefly 1 s (132 of 6,885 games in the bucket had a read
+gap of 200 ms to 1 s), but such a tap is up to a second old when the game
+resumes, and all the taps of one freeze land on the same frame: four attack
+buttons mashed through it would be X-Factor.
 
 Until 0.6.97 a release inside the window was kept too (`p & allDown`). A
 tester's worn Xbox 360 pad showed why not: its buttons bounce (down 4 ms, up
@@ -96,7 +98,7 @@ timing that used to be a separate hook.
 
 ## Not replayed
 
-A read 1 s or more after the previous one (loading, focus loss) starts a
+A read 200 ms or more after the previous one (a stall, loading, focus loss) starts a
 fresh window. A buffer overflow, a lost device, or more than 256 queued
 events skips latching for that frame. None of these hooks run in resim:
 `sPad`/`sKeyboard` are polled once per real frame by
