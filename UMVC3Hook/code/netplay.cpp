@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <atomic>
 #include <Windows.h>
+#include <bcrypt.h>
 
 extern void HookLog(const char* fmt, ...);
 extern "C" uint32_t FrameStepper_GetBattleGeneration();
@@ -166,6 +167,16 @@ static size_t                   g_inboundExtensionHead = 0;
 static size_t                   g_inboundExtensionCount = 0;
 static std::atomic<bool>        g_inboundExtensionPending{false};
 static CRITICAL_SECTION         g_extensionCS;
+
+// Match id (netplay.h). Game thread only, but for the reset in Netplay_Init.
+constexpr uint32_t kMatchIdMagic = 0x3144494D; // "MID1"
+struct MatchIdPacket {
+    uint32_t type;   // PACKET_EXTENSION
+    uint32_t magic;  // kMatchIdMagic
+    uint64_t half;
+};
+static uint64_t g_matchIdLocal = 0, g_matchIdPeer = 0;
+static bool g_matchIdSent = false, g_matchIdLogged = false;
 
 // One-time critical section initialization flag
 static bool                 g_csInitialized  = false;
@@ -1072,6 +1083,9 @@ void Netplay_Init(ENetHost* host, ENetPeer* peer)
         WSAEventSelect(g_host->socket, g_socketWake, FD_READ) == 0;
     HookLog("Netplay: input/socket wakeups %s\n", g_eventDrivenService ? "enabled" : "unavailable; using service polling");
 
+    g_matchIdLocal = g_matchIdPeer = 0;
+    g_matchIdSent = g_matchIdLogged = false;
+
     g_running = true;
     g_serviceThread = CreateThread(nullptr, 0, Netplay_ServiceThread, nullptr, 0, nullptr);
     if (g_serviceThread)
@@ -1572,6 +1586,41 @@ bool Netplay_SendExtensionPacket(const void* data, size_t size, bool reliable)
     g_outboundExtension[tail].reliable = reliable;
     std::memcpy(g_outboundExtension[tail].data, data, size);
     ++g_outboundExtensionCount;
+    return true;
+}
+
+static void LogMatchId()
+{
+    if (g_matchIdLogged || !g_matchIdLocal || !g_matchIdPeer) return;
+    g_matchIdLogged = true;
+    HookLog("Netplay: match id %016llx\n",
+            static_cast<unsigned long long>(g_matchIdLocal ^ g_matchIdPeer));
+}
+
+void Netplay_MatchIdUpdate()
+{
+    if (g_matchIdSent || !g_active || g_spectatorSession) return;
+    if (!g_matchIdLocal) {
+        if (BCryptGenRandom(nullptr, reinterpret_cast<PUCHAR>(&g_matchIdLocal), sizeof(g_matchIdLocal),
+                            BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0 || !g_matchIdLocal) {
+            LARGE_INTEGER counter = {};
+            QueryPerformanceCounter(&counter);
+            g_matchIdLocal = (uint64_t(counter.QuadPart) * 0x9E3779B97F4A7C15ull) ^ GetCurrentProcessId() | 1;
+        }
+    }
+    MatchIdPacket packet = {PACKET_EXTENSION, kMatchIdMagic, g_matchIdLocal};
+    g_matchIdSent = Netplay_SendExtensionPacket(&packet, sizeof(packet), true);
+    LogMatchId();
+}
+
+bool Netplay_MatchIdHandle(const void* data, size_t size)
+{
+    MatchIdPacket packet;
+    if (!data || size != sizeof(packet)) return false;
+    std::memcpy(&packet, data, sizeof(packet));
+    if (packet.magic != kMatchIdMagic) return false;
+    if (!g_matchIdPeer && packet.half) g_matchIdPeer = packet.half;
+    LogMatchId();
     return true;
 }
 

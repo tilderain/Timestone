@@ -456,6 +456,15 @@ bool Netplay_HasInboundRestartMatch();
 bool Netplay_SendExtensionPacket(const void* data, size_t size, bool reliable = true);
 bool Netplay_GetExtensionPacket(void* data, size_t capacity, size_t& outSize);
 
+// Match id: a random number per connection that both players' logs carry
+// ("Netplay: match id ..."), so the two logs of one match can be paired. Each
+// side sends a random half and the id is the two combined; it says nothing
+// about either player. Update sends this side's half (game thread, every
+// frame); Handle takes the peer's from the extension channel (true if the
+// packet was a match id packet). A build without this ignores the packet.
+void Netplay_MatchIdUpdate();
+bool Netplay_MatchIdHandle(const void* data, size_t size);
+
 // Request a dual-training history dump using the requester's timestamp.
 void Netplay_SendSnapDump(int32_t frame, const char* timestamp);
 bool Netplay_GetInboundSnapDump(int32_t& outFrame, char* timestamp,
