@@ -1663,6 +1663,8 @@ void FrameStepper_ShowOpponentDisconnected()
             ? "Your opponent left the match." : "Connection to opponent has been lost.");
         return;
     }
+    Spectate_RecNoResult(Netplay_PeerLeftByChoice() ? "the opponent left the match"
+                                                    : "the connection to the opponent was lost");
     g_opponentDisconnected = true;
 }
 

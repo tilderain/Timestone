@@ -803,6 +803,31 @@ void ResetViewer()
 // ---------------------------------------------------------------------------
 // Recording
 // ---------------------------------------------------------------------------
+// The game whose outcome has not been logged yet (0: none).
+static std::atomic<uint32_t> g_outcomeGame{0};
+
+void Spectate_RecResult(int32_t winTeam)
+{
+    const uint32_t game = g_outcomeGame.exchange(0);
+    if (!game) return;
+    if (winTeam != 0 && winTeam != 1) {
+        HookLog("Match: game %u ended in a draw\n", game);
+        return;
+    }
+    HookLog("Match: game %u won by team %d (%s)\n", game, winTeam + 1,
+            winTeam == (Netplay_IsHost() ? 0 : 1) ? "this player" : "the opponent");
+}
+
+void Spectate_RecNoResult(const char* why)
+{
+    const uint32_t game = g_outcomeGame.exchange(0);
+    if (!game) return;
+    if (!why || !why[0]) why = "no reason given";
+    // The first line of it: some are notices written for the screen.
+    HookLog("Match: game %u ended with no winner: %.*s\n", game,
+            static_cast<int>(strcspn(why, "\n")), why);
+}
+
 void Spectate_RecBegin()
 {
     // Already recording the select screen this match starts from: the log
@@ -827,6 +852,7 @@ void Spectate_RecPreSelectBegin()
 
 void Spectate_RecEnd()
 {
+    Spectate_RecNoResult("the session ended");
     if (!g_recording) return;
     g_recording = false;
     // Backed out of the select screen before any game: spectators are told.
@@ -858,6 +884,8 @@ void Spectate_RecGameStart(uint32_t gameId, uint32_t roundSeed, uint32_t opening
     if (!g_recording || !gameId) return;
     Game* game = FindGame(gameId);
     if (game && game->started) return;
+    Spectate_RecNoResult("the next game started");
+    g_outcomeGame = gameId;
     if (!game) {
         const WireConfig config = ConfigFromBoot();
         if (!g_games.empty() && g_games.back().finish == FINISH_NONE) {
@@ -914,6 +942,7 @@ void Spectate_RecRestart(uint32_t restartSeed)
     game.finish = FINISH_RESTART;
     game.finishSeed = restartSeed;
     game.next = ConfigFromBoot();
+    Spectate_RecNoResult("the match was restarted");
     HookLog("Spectate: game %u restarted after %d frames\n", game.id, game.Frames());
     Replay_RecGameEnd();
 }
@@ -925,6 +954,7 @@ void Spectate_RecSelectBegin(SpectateSelectScore score)
     g_select.game = g_games.back().id;
     g_select.score = score;
     g_select.begun = ++g_selectVersions;
+    Spectate_RecNoResult("the players went back to the character select");
     HookLog("Spectate: character select after game %u\n", g_select.game);
     Replay_RecGameEnd(); // the game is played out
 }

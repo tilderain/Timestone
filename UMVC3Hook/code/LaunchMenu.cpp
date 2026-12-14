@@ -15,6 +15,7 @@
 #include "launchmenu_utils.h"
 #include "trainingboot.h"
 #include "netplay.h"
+#include "spectate.h"
 #include "replay.h"
 #include "savedata.h"
 #include "steam_lobby.h"
@@ -720,6 +721,7 @@ void CleanupNetworkOnExit()
 
     // If netplay took over the host/peer, let it do the cleanup
     if (Netplay_IsActive()) {
+        Spectate_RecNoResult("the game was closed");
         Netplay_Shutdown();
         g_dialogConfig.enetHost = nullptr;
         g_dialogConfig.enetPeer = nullptr;

@@ -39,6 +39,13 @@ int32_t Spectate_RecFrameCount();
 // `parts` are the checksum's four components (controller.cpp), for diagnosis.
 void Spectate_RecChecksum(int32_t frame, uint32_t checksum, const uint32_t parts[4],
                           const uint32_t rng[6]);
+// How the game being recorded came out, for the one "Match: game ..." line
+// each game gets in the log. RecResult: sAction's winning team, from the
+// winner's pose on (negative for a draw). RecNoResult: the game is ending
+// without one and `why` says how; it does nothing once the game has a line,
+// so the caller that knows most calls it first. Any thread.
+void Spectate_RecResult(int32_t winTeam);
+void Spectate_RecNoResult(const char* why);
 // The game is being restarted (a rematch) with the roster in TrainingBoot.
 void Spectate_RecRestart(uint32_t restartSeed);
 // The players left the game for the character select; and, from then until

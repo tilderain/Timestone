@@ -4126,6 +4126,9 @@ void LobbyFlow_GameTick()
     }
 
     HookLog("LobbyFlow: leaving the match (%s)\n", g_returnReason[0] ? g_returnReason : "requested");
+    // An empty reason is this player's own way out: the menus, backing out
+    // of the character select, an accepted invite.
+    Spectate_RecNoResult(g_returnReason[0] ? g_returnReason : "this player left the match");
     GameUI_SetBattlePaused(false); // a replay may be standing still
     // From the select screen between two games: its session goes first.
     if (g_charSelArea) EndMatchCharSelect(false);

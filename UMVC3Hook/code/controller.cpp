@@ -1892,8 +1892,10 @@ static bool IsEitherPlayerResultContinuePressed()
 
 static void __fastcall hkStepResult8(uint64_t sAction)
 {
-    if (Netplay_IsActive() && !Spectate_IsViewing())
+    if (Netplay_IsActive() && !Spectate_IsViewing()) {
         Replay_RecResult(*(int32_t*)(sAction + 0x114));
+        Spectate_RecResult(*(int32_t*)(sAction + 0x114));
+    }
     if (Netplay_IsActive() && (LobbyFlow_InRoomMatch() || Spectate_IsViewing())) {
         // Room matches are sets: the lobby counts this game, and what follows
         // it is chosen by both players on the game's own result menu
