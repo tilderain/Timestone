@@ -1412,12 +1412,18 @@ void CaptureEffects(SnapshotManifest& manifest, void* manager)
             }
         } else if (!ownedGraph(object)) continue;
         if (Read<void*>(object, 0x218)) spanCount = DescribeOwnedGraph(object, spans);
-        // DIAGNOSTIC: see GeneratorTailIsSound.
-        for (size_t i = 0; i < spanCount; ++i)
-            if (spans[i].size >= 0x240 && GeneratorLayoutFor(spans[i].address) &&
-                !GeneratorTailIsSound(spans[i].address))
-                GeneratorTailFailed("generator tail is not a pointer in the live object at capture",
-                    spans[i].address, spans[i].address, object, identity.id, manifest.frame, 0, i);
+        // DIAGNOSTIC: see GeneratorTailIsSound. DescribeOwnedGraph lists the
+        // generators in node order, so the next node's address finds its span.
+        {
+            void* node = Read<void*>(object, 0x218);
+            for (size_t i = 0; node && i < spanCount; ++i) {
+                if (spans[i].address != node) continue;
+                if (!GeneratorTailIsSound(node))
+                    GeneratorTailFailed("generator tail is not a pointer in the live object at capture",
+                        node, node, object, identity.id, manifest.frame, 0, i);
+                node = Read<void*>(node, 0x18);
+            }
+        }
         const uint32_t category = (flags >> 3) & 0x7F;
         // Filled in place; every field is assigned below (root is copied whole).
         EffectState& saved = manifest.effects.emplace_back();
@@ -2413,13 +2419,17 @@ void RollbackUnit_RestoreEffects(int32_t frame)
                 identities[i]->graph = saved.graph;
             }
             // The same payload commit runs for linked and quarantined identities.
+            // DIAGNOSTIC: see GeneratorTailIsSound. Generators are found as
+            // at capture, following the saved copies' own next-node links.
+            void* generator = Read<void*>(saved.root, 0x218);
             for (size_t j = 0; j < saved.spanCount; ++j) {
                 const auto& span = manifest.spans[saved.spanBegin + j];
-                // DIAGNOSTIC: see GeneratorTailIsSound. The saved copy was
-                // sound when captured, so a bad one was written over since.
-                // A bad live generator is only logged: this copy replaces it.
+                // The saved copy was sound when captured, so a bad one was
+                // written over since. A bad live generator is only logged:
+                // this copy replaces it.
                 const uint8_t* image = manifest.payload.data() + span.offset;
-                if (span.size >= 0x240 && GeneratorLayoutFor(const_cast<uint8_t*>(image))) {
+                if (generator && span.address == generator) {
+                    generator = Read<void*>(image, 0x18);
                     if (!GeneratorTailIsSound(image))
                         GeneratorTailFailed("generator tail is not a pointer in the saved copy at restore",
                             image, span.address, saved.object, saved.id, manifest.frame, saved.generation, j);
