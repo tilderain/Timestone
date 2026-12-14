@@ -41,6 +41,15 @@ int main()
             assert(t.HorizontalConflict() & (1u << 14));
         }
     }
+    {   // A DirectInput pad: any button counts, and presses with one event time are one chord.
+        ButtonSpacing s;
+        s.actions = ~0u;
+        s.Press(100, 1u << 3);
+        s.Read(1u << 3, 0);
+        s.Press(110, 1u << 20); s.Press(110, 1u << 21);
+        s.Read(1u << 20 | 1u << 21, 0);
+        assert(s.spacing[1] == 1 && s.chords == 1 && s.excluded == 0 && !s.example.first);
+    }
     {   // Identical samples 10ms apart, different game read timing.
         for (int n = 0; n <= 2; ++n) {
             Tracker t;
@@ -136,6 +145,16 @@ int main()
         t.Raw(5, A);
         t.Raw(9, 0);
         assert(t.Read(16, 0, A, out, kInputs) == 0 && t.Count().kept == 1);
+        assert(t.Count().keptHold[1] == 1 && t.Count().keptAfterRelease == 0);
+    }
+    {   // Held, let go, and a 2 ms blip 5 ms later that the latch shows: a bounce on release.
+        Tracker t;
+        t.Read(0, A, A, out, kInputs);
+        t.Raw(4, 0);
+        t.Read(16, 0, 0, out, kInputs);
+        t.Raw(20, 0); t.Raw(21, A); t.Raw(23, 0);
+        assert(t.Read(33, 0, A, out, kInputs) == 0);
+        assert(t.Count().kept == 1 && t.Count().keptHold[0] == 1 && t.Count().keptAfterRelease == 1);
     }
     {   // A tap no read shows: a miss at the second read after it, with its times.
         Tracker t;
@@ -269,7 +288,10 @@ class InputDropTests(unittest.TestCase):
         header = (ROOT / "UMVC3Hook" / "code" / "input_drop_check.h").read_text()
         source = (ROOT / "UMVC3Hook" / "code" / "input_drop_check.cpp").read_text()
         self.assertIn("constexpr bool kInputDropCheck = true;", header)
-        self.assertEqual(source.count("if (!kInputDropCheck"), source.count("void InputDropCheck_"))
+        self.assertEqual(source.count("if (!kInputDropCheck"),
+                         source.count("\nvoid InputDropCheck_") + source.count("\nbool InputDropCheck_"))
+        self.assertIn("InputDropCheck_Unread(g_netFrameCount,",
+                      (ROOT / "UMVC3Hook" / "code" / "controller.cpp").read_text())
 
 
 if __name__ == "__main__":

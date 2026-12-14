@@ -63,13 +63,21 @@ struct Counters {
     uint32_t presses, kept, missed, secondPresses;
     uint32_t edges, compressed, merged, abandoned;
     uint32_t releaseGaps[3]; // <=8, (8,16], >16 ms before a collapsed press
+    // Taps only the latch showed, by how long they were held: <4, [4,8), >=8 ms.
+    uint32_t keptHold[3];
+    // ...and those that began within kBounceMs of the same input being let
+    // go: a switch bouncing on release looks like this, and so does the game
+    // being shown a press nobody made.
+    uint32_t keptAfterRelease;
 };
+constexpr double kBounceMs = 30.0;
 
 // Consecutive action-button samples, not inferred commands. Several buttons
 // first seen together are one chord; there is no observed order within it.
 struct ButtonSpacing {
     struct Group { double ms; uint32_t mask; };
-    static constexpr uint32_t actions = 0xF300 | kLeftTrigger | kRightTrigger;
+    static constexpr uint32_t kXInputActions = 0xF300 | kLeftTrigger | kRightTrigger;
+    uint32_t actions = kXInputActions; // a DirectInput pad: every button
     Group groups[8] = {}, previous{};
     unsigned count = 0, reads = 0, chords = 0, excluded = 0;
     unsigned spacing[4] = {}; // same read, next read, two apart, three or more
@@ -77,8 +85,12 @@ struct ButtonSpacing {
 
     void Press(double ms, uint32_t first)
     {
-        // Only the first press of each of eight buttons can have a new edge.
-        if (first & actions) groups[count++] = {ms, first & actions};
+        // Only the first press of each button can have a new edge. Presses
+        // with one time are one chord (a DirectInput pad's come one by one).
+        first &= actions;
+        if (!first) return;
+        if (count && groups[count - 1].ms == ms) groups[count - 1].mask |= first;
+        else if (count < 8) groups[count++] = {ms, first};
     }
 
     void Read(uint32_t edges, uint32_t ambiguous)
@@ -138,10 +150,12 @@ public:
                     start_[i] = ms;
                     end_[i] = -1.0;
                     age_[i] = 0;
+                    sinceRelease_[i] = (everReleased_ & bit) ? ms - released_[i] : 1e12;
                 }
             }
             if (released & bit) {
                 releasedMask_ |= bit;
+                everReleased_ |= bit;
                 released_[i] = ms;
                 if ((owed_ & bit) && end_[i] < 0.0) end_[i] = ms;
             }
@@ -184,7 +198,12 @@ public:
             const uint32_t bit = 1u << i;
             if (!(owed_ & bit)) continue;
             if (shown & bit) {
-                if (!(down & bit)) ++counters_.kept; // shown though let go: the latch kept it
+                if (!(down & bit)) { // shown though let go: the latch kept it
+                    ++counters_.kept;
+                    const double held = end_[i] - start_[i];
+                    ++counters_.keptHold[held < 4 ? 0 : held < 8 ? 1 : 2];
+                    if (sinceRelease_[i] <= kBounceMs) ++counters_.keptAfterRelease;
+                }
                 owed_ &= ~bit;
                 continue;
             }
@@ -251,6 +270,8 @@ private:
     double released_[kInputs] = {}, firstReleaseGap_[kInputs] = {}, longest_ = 0, longestLast_ = 0;
     uint32_t down_ = 0, shown_ = 0, owed_ = 0;
     double start_[kInputs] = {}, end_[kInputs] = {}, firstRead_[kInputs] = {}, firstGap_[kInputs] = {};
+    double sinceRelease_[kInputs] = {};
+    uint32_t everReleased_ = 0;
     int age_[kInputs] = {};
     bool heldBefore_[kInputs] = {};
     double lastRead_ = -1.0;

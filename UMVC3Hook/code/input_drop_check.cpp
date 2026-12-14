@@ -12,6 +12,7 @@
 #include <XInput.h>
 #include <atomic>
 #include <cstdio>
+#include <cstring>
 
 extern void HookLog(const char* fmt, ...);
 
@@ -50,6 +51,62 @@ int g_lines = 0;
 struct EventCounts { uint32_t presses, lost, afterGap, incomplete; };
 EventCounts g_events[2] = {};
 uint32_t g_merged = 0;
+// Read intervals between the two the summary always had: [8,15) and (18,25] ms.
+uint32_t g_short = 0, g_long = 0;
+// Action buttons shown down at this frame's pad read and at the one before.
+uint32_t g_shownNow = 0, g_shownBefore = 0;
+uint32_t g_shownNotCollected = 0;
+// Offline, the button spacing is logged every kOfflinePairs pairs, counted
+// from here: a player can set it beside the same line of a netplay game.
+constexpr unsigned kOfflinePairs = 200;
+unsigned g_offlineBase[XUSER_MAX_COUNT][4] = {};
+// DirectInput pads, by slot.
+struct DiPad {
+    ButtonSpacing spacing;
+    uint32_t keptHold[3], keptAfterRelease, dirPresses, dirMissed, dirUnchecked;
+    unsigned base[4];
+    bool used;
+} g_di[4] = {};
+int g_diLines = 0;
+
+// A run of frames in which no character read the pad.
+struct UnreadRun {
+    int32_t first = -1, last = -1;
+    uint32_t held = 0, firstPad = 0;
+    uint64_t heldBits = 0; // one bit a frame, the newest lowest
+    InputDropGameState start{};
+} g_run;
+struct UnreadTotals { uint32_t runs, frames, held, neutralAfter, lines; } g_unread{};
+
+// Closes the open run: `end` is the game's state at the first frame read
+// again, null where the game ended inside the run.
+void CloseRun(int32_t delay, const InputDropGameState* end)
+{
+    const int32_t frames = g_run.last - g_run.first + 1;
+    const uint64_t tail = delay <= 0 ? 0 : delay >= 64 ? ~0ull : (1ull << delay) - 1;
+    // Their blanks are what the frames after the run are played on.
+    const uint32_t neutralAfter = end ? __builtin_popcountll(g_run.heldBits & tail) : 0;
+    ++g_unread.runs;
+    g_unread.frames += frames;
+    g_unread.held += g_run.held;
+    g_unread.neutralAfter += neutralAfter;
+    if (g_unread.lines < 16) {
+        ++g_unread.lines;
+        char after[96] = "no read frame followed it";
+        if (end)
+            snprintf(after, sizeof(after), "then step %d, action %d (theirs %d)", end->step,
+                     end->action[0], end->action[1]);
+        const InputDropGameState& s = g_run.start;
+        HookLog("Input check: frames %d-%d (%d): no character read the pad | at its start game step %d, "
+                "action %d flags %08X unit %08X (theirs %d flags %08X unit %08X); %s | pad held on %u "
+                "of them (first %08X); %u frame(s) after it played as neutral with the pad held "
+                "(delay %d)\n",
+                g_run.first, g_run.last, frames, s.step, s.action[0], s.chrFlags[0], s.unitFlags[0],
+                s.action[1], s.chrFlags[1], s.unitFlags[1], after, g_run.held, g_run.firstPad,
+                neutralAfter, delay);
+    }
+    g_run = {};
+}
 
 uint32_t Down(uint16_t buttons, uint8_t left, uint8_t right, uint8_t threshold)
 {
@@ -80,6 +137,8 @@ Counters Total()
         total.compressed += pad.Count().compressed;
         total.abandoned += pad.Count().abandoned;
         for (int i = 0; i < 3; ++i) total.releaseGaps[i] += pad.Count().releaseGaps[i];
+        for (int i = 0; i < 3; ++i) total.keptHold[i] += pad.Count().keptHold[i];
+        total.keptAfterRelease += pad.Count().keptAfterRelease;
     }
     return total;
 }
@@ -139,7 +198,9 @@ void InputDropCheck_Read(uint32_t user, uint8_t triggerThreshold,
     if (pad.LastReadMs() >= 0) {
         ++g_intervals;
         if (gap < 8) ++g_fast;
+        else if (gap < 15) ++g_short;
         if (gap > 25) ++g_slow;
+        else if (gap > 18) ++g_long;
         if (gap > g_maxGap) g_maxGap = gap;
     }
     if (!continuing) {
@@ -147,7 +208,21 @@ void InputDropCheck_Read(uint32_t user, uint8_t triggerThreshold,
         pad.Forget(down);
     }
     count = pad.Read(now, down, shown, misses, kInputs, discardedOpposite);
-    if (!Netplay_IsActive()) return;
+    g_shownNow |= shown & ButtonSpacing::kXInputActions;
+    const unsigned* spacing = pad.Spacing().spacing;
+    unsigned* base = g_offlineBase[user];
+    if (!Netplay_IsActive()) {
+        const unsigned pairs = spacing[0] + spacing[1] + spacing[2] + spacing[3] -
+                               (base[0] + base[1] + base[2] + base[3]);
+        if (pairs >= kOfflinePairs) {
+            HookLog("Input check: offline: XInput=%u action pairs <=50ms apart, 0/1/2/3+ reads=%u/%u/%u/%u\n",
+                    user, spacing[0] - base[0], spacing[1] - base[1], spacing[2] - base[2],
+                    spacing[3] - base[3]);
+            for (int i = 0; i < 4; ++i) base[i] = spacing[i];
+        }
+        return;
+    }
+    for (int i = 0; i < 4; ++i) base[i] = spacing[i];
     const auto& pair = pad.Spacing().example;
     if (pair.first && g_spacingLines < 8) {
         ++g_spacingLines;
@@ -227,6 +302,58 @@ void InputDropCheck_Events(InputDropDevice device, InputDropWindow window, uint3
                 firstLost, readGapMs);
 }
 
+void InputDropCheck_DiPress(uint32_t slot, uint32_t timeMs, uint32_t bit)
+{
+    if (!kInputDropCheck || slot >= 4) return;
+    g_di[slot].spacing.actions = ~0u;
+    g_di[slot].spacing.Press(timeMs, bit);
+}
+
+void InputDropCheck_DiRead(uint32_t slot, const InputDropDiRead& read)
+{
+    if (!kInputDropCheck || slot >= 4) return;
+    DiPad& pad = g_di[slot];
+    if (!read.latched) { // nothing is compared across a break
+        pad.spacing.previous = {};
+        pad.spacing.count = 0;
+        return;
+    }
+    pad.spacing.Read(read.edges, read.merged);
+    const unsigned* spacing = pad.spacing.spacing;
+    if (!Netplay_IsActive()) {
+        const unsigned pairs = spacing[0] + spacing[1] + spacing[2] + spacing[3] -
+                               (pad.base[0] + pad.base[1] + pad.base[2] + pad.base[3]);
+        if (pairs >= kOfflinePairs) {
+            HookLog("Input check: offline: DirectInput=%u button pairs <=50ms apart, 0/1/2/3+ reads=%u/%u/%u/%u\n",
+                    slot, spacing[0] - pad.base[0], spacing[1] - pad.base[1],
+                    spacing[2] - pad.base[2], spacing[3] - pad.base[3]);
+            for (int i = 0; i < 4; ++i) pad.base[i] = spacing[i];
+        }
+        return;
+    }
+    for (int i = 0; i < 4; ++i) pad.base[i] = spacing[i];
+    pad.used = true;
+    for (int i = 0; i < 3; ++i) pad.keptHold[i] += read.keptHold[i];
+    pad.keptAfterRelease += read.keptAfterRelease;
+    pad.dirPresses += read.dirPresses;
+    pad.dirMissed += __builtin_popcount(read.dirMissed);
+    if (read.dirUnchecked) ++pad.dirUnchecked;
+    const auto& pair = pad.spacing.example;
+    if (pair.first && g_diLines < 8) {
+        ++g_diLines;
+        HookLog("Input check: frame=%d DirectInput=%u pair=%08X->%08X times %.0fms apart readsApart=%u "
+                "lastReadGap=%ums\n", Controller_GetExecutingFrame(), slot, pair.first, pair.second,
+                pair.ms, pair.apart, read.readGapMs);
+    }
+    if (read.dirMissed && g_diLines < 12) {
+        ++g_diLines;
+        HookLog("Input check: frame=%d DirectInput=%u a direction (pad mask %05X) went down and up "
+                "again between two reads %u ms apart, and no read showed it (the hat and the axes "
+                "are not latched)\n", Controller_GetExecutingFrame(), slot, read.dirMissed,
+                read.readGapMs);
+    }
+}
+
 void InputDropCheck_Restored(InputDropDevice device)
 {
     if (!kInputDropCheck || !Netplay_IsActive()) return;
@@ -253,10 +380,50 @@ void InputDropCheck_Resolved(int32_t frame, uint32_t mask, bool resim, uint32_t 
         HookLog("Input check: rollback frame=%d recorded=%08X resolved=%08X\n", frame, recorded, mask);
 }
 
-void InputDropCheck_Frame(int32_t frame, int32_t delay, uint32_t collected, uint32_t scheduled,
-                          uint32_t recorded, bool playable)
+bool InputDropCheck_UnreadOpen()
+{
+    if (!kInputDropCheck) return false;
+    return g_run.first >= 0;
+}
+
+void InputDropCheck_Unread(int32_t frame, int32_t delay, bool unread, uint32_t pad,
+                           const InputDropGameState* state)
 {
     if (!kInputDropCheck) return;
+    if (!unread) {
+        if (g_run.first >= 0) CloseRun(delay, state);
+        return;
+    }
+    if (g_run.first >= 0 && frame != g_run.last + 1) CloseRun(delay, nullptr);
+    if (g_run.first < 0) {
+        g_run.first = frame;
+        if (state) g_run.start = *state;
+    }
+    g_run.last = frame;
+    g_run.heldBits = g_run.heldBits << 1 | (pad != 0);
+    if (pad) {
+        ++g_run.held;
+        if (!g_run.firstPad) g_run.firstPad = pad;
+    }
+}
+
+bool InputDropCheck_Frame(int32_t frame, int32_t delay, uint32_t collected, uint32_t scheduled,
+                          uint32_t recorded, bool playable)
+{
+    if (!kInputDropCheck) return false;
+    const bool unread = playable && g_live.frame != frame;
+    // An action button shown down by two pad reads running, and a frame that
+    // read the pad and collected nothing at all: the step this check does not
+    // otherwise cover (bindings, the pad or keyboard source, focus). A button
+    // bound to nothing does this too.
+    const uint32_t shownHeld = g_shownNow & g_shownBefore;
+    g_shownBefore = g_shownNow;
+    g_shownNow = 0;
+    if (playable && !unread && shownHeld && !collected) {
+        if (++g_shownNotCollected <= 4)
+            HookLog("Input check: frame=%d XInput buttons %05X shown down for two reads, and the "
+                    "frame collected nothing\n", frame, shownHeld);
+    }
     g_schedule.Queue(frame + delay, scheduled);
     if (playable) {
         if (const auto* original = g_schedule.Find(frame)) {
@@ -269,7 +436,7 @@ void InputDropCheck_Frame(int32_t frame, int32_t delay, uint32_t collected, uint
             }
         } else ++g_delivery.noQueue; // e.g. fill frames on a delay increase
     }
-    if (playable && g_live.frame != frame) {
+    if (unread) {
         ++g_delivery.unobserved;
         if (recorded) {
             ++g_delivery.unobservedNonzero;
@@ -287,14 +454,15 @@ void InputDropCheck_Frame(int32_t frame, int32_t delay, uint32_t collected, uint
     }
     g_live = {};
     ++g_frames;
-    if (collected == scheduled) return;
+    if (collected == scheduled) return unread;
     ++g_frameMisses;
-    if (g_lines >= kLinesPerGame) return;
+    if (g_lines >= kLinesPerGame) return unread;
     ++g_lines;
     HookLog("Input check: frame %d collected %08X from the pad, but frame %d (delay %d) queued %08X: "
             "%08X left out, %08X not from this read\n",
             frame, collected, frame + delay, delay, scheduled, collected & ~scheduled,
             scheduled & ~collected);
+    return unread;
 }
 
 void InputDropCheck_LogGameSummary()
@@ -326,8 +494,31 @@ void InputDropCheck_LogGameSummary()
             "pending=%u abandoned=%u ring overflows=%u\n", total.presses, total.edges,
             total.compressed, total.merged, total.releaseGaps[0], total.releaseGaps[1],
             total.releaseGaps[2], pending, total.abandoned, g_overflows);
-    HookLog("Input check: XInput intervals=%u <8ms=%u >25ms=%u max=%.1fms resets>=%.0fms=%u\n",
-            g_intervals, g_fast, g_slow, g_maxGap, InputLatchLogic::StaleWindowMs, g_gapResets);
+    HookLog("Input check: XInput intervals=%u <8ms=%u >25ms=%u max=%.1fms resets>=%.0fms=%u | "
+            "8-15ms=%u 18-25ms=%u\n",
+            g_intervals, g_fast, g_slow, g_maxGap, InputLatchLogic::StaleWindowMs, g_gapResets,
+            g_short, g_long);
+    HookLog("Input check: XInput taps only the latch showed, held <4/4-8/>=8ms=%u/%u/%u, %u of them "
+            "within %.0f ms of the same button being let go | %u frames collected nothing with a "
+            "button shown down for two reads\n",
+            total.keptHold[0], total.keptHold[1], total.keptHold[2], total.keptAfterRelease,
+            kBounceMs, g_shownNotCollected);
+    for (unsigned slot = 0; slot < 4; ++slot) {
+        const DiPad& pad = g_di[slot];
+        if (!pad.used) continue;
+        const auto& s = pad.spacing;
+        HookLog("Input check: DirectInput=%u button pairs <=50ms apart, 0/1/2/3+ reads=%u/%u/%u/%u "
+                "same-time chords=%u excluded groups=%u | taps only the latch showed, held "
+                "<4/4-8/>=8ms=%u/%u/%u, %u of them within %.0f ms of the same button being let go | "
+                "hat and axes: %u directions pressed, %u let go before a read showed them, %u reads "
+                "not followed\n", slot, s.spacing[0], s.spacing[1], s.spacing[2], s.spacing[3],
+                s.chords, s.excluded, pad.keptHold[0], pad.keptHold[1], pad.keptHold[2],
+                pad.keptAfterRelease, kBounceMs, pad.dirPresses, pad.dirMissed, pad.dirUnchecked);
+    }
+    if (g_run.first >= 0) CloseRun(0, nullptr);
+    HookLog("Input check: %u runs (%u frames) in which no character read the pad; the pad was held "
+            "on %u of the frames, and %u frames after a run played as neutral with the pad held\n",
+            g_unread.runs, g_unread.frames, g_unread.held, g_unread.neutralAfter);
     HookLog("Input check: game summary: %u presses on XInput controllers, %u shown only because "
             "the latch kept them, %u not shown (%u of them a second press between two reads) | "
             "keyboard: %u presses, %u not shown, %u reads not latched (+%u after a gap) | "
@@ -361,4 +552,11 @@ void InputDropCheck_Reset()
     g_frames = 0;
     g_frameMisses = 0;
     g_lines = 0;
+    g_short = g_long = 0;
+    g_shownNow = g_shownBefore = g_shownNotCollected = 0;
+    std::memset(g_offlineBase, 0, sizeof(g_offlineBase));
+    g_run = {};
+    g_unread = {};
+    for (DiPad& pad : g_di) pad = {};
+    g_diLines = 0;
 }

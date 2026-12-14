@@ -21,9 +21,14 @@
 // (InputDropCheck_Events): presses counted from the events, the ones the game
 // could not be shown, and reads the latch could not cover.
 //
+// Frames in which no character read the pad collect nothing whatever is held:
+// their runs are logged with the game's state (InputDropCheck_Unread).
+//
 // Not covered: a DirectInput pad's hat and axes, anything below the driver (a
 // press never delivered was never seen here), and the step from the pad's
-// buttons to the game's logical input (bindings).
+// buttons to the game's logical input (bindings), except for a frame that
+// collected nothing at all with an XInput button shown down for two reads.
+// Offline only the button spacing is logged, every 200 pairs.
 
 #include <cstdint>
 
@@ -43,6 +48,24 @@ enum class InputDropDevice : uint8_t { Keyboard, DirectInput };
 enum class InputDropWindow : uint8_t { Latched, AfterGap, Incomplete };
 void InputDropCheck_Events(InputDropDevice device, InputDropWindow window, uint32_t presses,
                            uint32_t lost, int firstLost, uint32_t readGapMs);
+// A DirectInput pad, beyond the press counts above. Its buttons: the spacing
+// of presses of different buttons in reads, and the taps only the latch
+// showed, by the event times DirectInput gives (their resolution is the
+// system's). Its hat and axes, which are not latched: directions that went
+// down and up again between two reads, so that no read showed them.
+// The first press of a button in a window, as its event is read.
+void InputDropCheck_DiPress(uint32_t slot, uint32_t timeMs, uint32_t bit);
+struct InputDropDiRead {
+    bool latched;              // the window was whole and continued the last
+    uint32_t edges, merged;    // buttons newly shown down; kept as one hold
+    uint32_t keptHold[3];      // taps only the latch showed: <4, [4,8), >=8 ms
+    uint32_t keptAfterRelease; // ...begun within 30 ms of the same button's release
+    uint32_t dirPresses;       // directions going down on the hat or the axes
+    uint32_t dirMissed;        // pad mask bits of those no read showed
+    bool dirUnchecked;         // too many axis changes to follow in this window
+    uint32_t readGapMs;
+};
+void InputDropCheck_DiRead(uint32_t slot, const InputDropDiRead& read);
 // Game thread, at a keyboard or DirectInput pad read: a kept tap was dropped
 // for the opposite direction held at the read (input_latch_logic.h). XInput's
 // are counted from InputDropCheck_Read's discardedOpposite.
@@ -52,8 +75,27 @@ void InputDropCheck_Restored(InputDropDevice device);
 void InputDropCheck_Merged(uint32_t count);
 // Game thread, at the end of a live netplay frame: what it collected from
 // the pad, what was scheduled, and the finalized record for the current tick.
-void InputDropCheck_Frame(int32_t frame, int32_t delay, uint32_t collected, uint32_t scheduled,
+// Returns whether this was a playable frame in which no character of the
+// local team read the pad (nothing was collected, whatever was held).
+bool InputDropCheck_Frame(int32_t frame, int32_t delay, uint32_t collected, uint32_t scheduled,
                           uint32_t recorded, bool playable);
+// Runs of such frames. A frame collected in one queues a blank for `delay`
+// frames later, so the first `delay` frames after a run are played as neutral
+// even with the pad held. Each run is logged with what the game was doing.
+// Index 0 is the local team's active character, 1 the opponent's.
+struct InputDropGameState {
+    int32_t step;          // sAction's step
+    int32_t action[2];     // the active character's action id, -1 without one
+    uint32_t chrFlags[2];  // its mChrF
+    uint32_t unitFlags[2]; // its cUnit flags (bit 10: it is updated)
+};
+// Whether a run is open: the caller reads the state only when it is needed.
+bool InputDropCheck_UnreadOpen();
+// Once a playable frame, after InputDropCheck_Frame. `pad` is what the local
+// player held (0 unless `unread`); `state` may be null on a read frame with no
+// run open.
+void InputDropCheck_Unread(int32_t frame, int32_t delay, bool unread, uint32_t pad,
+                           const InputDropGameState* state);
 void InputDropCheck_Resolved(int32_t frame, uint32_t mask, bool resim, uint32_t recorded);
 void InputDropCheck_Reset();
 // Where a netplay game ends (controller.cpp).

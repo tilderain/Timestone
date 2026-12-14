@@ -63,6 +63,9 @@ extern "C" void Controller_InjectRemoteInput(int32_t, uint32_t);
 extern "C" void Controller_SilentFrameStart();
 extern "C" void Controller_SilentFrameEnd();
 extern "C" void Controller_SaveInputHistory();
+extern "C" void Controller_TakeBackBegin();
+extern "C" void Controller_TakeBackFrame(int32_t);
+extern "C" void Controller_TakeBackEnd(int32_t, int32_t);
 extern "C" void Controller_RestoreInputHistory();
 extern "C" void Controller_DumpOldInputs(const char*);
 extern "C" void Controller_ResolveRemoteInput(int32_t);
@@ -176,6 +179,7 @@ void Rollback_ReSimulate(int32_t startFrame, int32_t endFrame)
 
     phaseStart = Profile_Now();
     Controller_SaveInputHistory();
+    Controller_TakeBackBegin();
     Profile_AddElapsed(&RollbackProfile::inputHistorySave, phaseStart);
 
     Rollback_BeginSoundResim(startFrame);
@@ -229,6 +233,7 @@ void Rollback_ReSimulate(int32_t startFrame, int32_t endFrame)
                 AutoTest_OnResimFrame(frame, checksum);
         }
         Controller_LogReSimFrame(frame);
+        Controller_TakeBackFrame(frame);
         timer.Add(&RollbackProfile::frameInputEnd);
         timer.Finish();
     }
@@ -237,6 +242,7 @@ void Rollback_ReSimulate(int32_t startFrame, int32_t endFrame)
 
     phaseStart = Profile_Now();
     Controller_RestoreInputHistory();
+    Controller_TakeBackEnd(startFrame, endFrame);
     Profile_AddElapsed(&RollbackProfile::inputHistoryRestore, phaseStart);
     uint64_t main = *(uint64_t*)_addr(PTR_SMAIN);
     phaseStart = Profile_Now();

@@ -538,6 +538,8 @@ static int32_t GetGameFrameCount()
     return *(int32_t*)(sReplay + 0x54) - g_gameFrameBase;
 }
 
+static void LogTakeBackSummary();
+static void ResetTakeBack();
 static void LogGameNetSummary();
 
 extern "C" void Controller_ResetFrameEpoch()
@@ -548,6 +550,7 @@ extern "C" void Controller_ResetFrameEpoch()
         *(int32_t*)(sReplay + 0x54) = 0;
     LogGameNetSummary();
     InputDropCheck_Reset();
+    ResetTakeBack();
     g_gameFrameBase = 0;
     g_netFrameCount = 0;
     g_fightFrameBase = -1;
@@ -713,6 +716,7 @@ static void LogGameNetSummary()
     if (!realGame) return;
     FramePacing_LogGameSummary();
     InputDropCheck_LogGameSummary();
+    LogTakeBackSummary();
     const double toMs = 1000.0 / static_cast<double>(g_qpcFrequency);
     char delay[24];
     if (s.lowestDelay == s.highestDelay) snprintf(delay, sizeof(delay), "%d", s.highestDelay);
@@ -1671,6 +1675,117 @@ static uint32_t ReadLocalLogicalInput()
         ((GetPlayerPadFn)_addr(ADGR_MGR_GET_PLAYER_CHAR))(manager, team);
     uint32_t rawInput = (uint32_t)hkGetsCurrentInput_withSOCD(pad, playerIndex);
     return RemapLocalInput(team, rawInput, alternateMap);
+}
+
+// What the game was doing, for the input check's runs of unread frames.
+static void ReadInputDropState(InputDropGameState& state)
+{
+    using GetInstanceFn = uint64_t(__fastcall*)();
+    using GetActiveFn = uint64_t(__fastcall*)(uint64_t, int32_t);
+    state = {};
+    const uint64_t action = ((GetInstanceFn)_addr(0x140001A90))();
+    state.step = action ? *(int32_t*)(action + 0xD8) : -1;
+    const uint64_t sCharacter = ((GetInstanceFn)_addr(0x140001AA0))();
+    const int32_t localTeam = Netplay_IsHost() ? 0 : 1;
+    for (int i = 0; i < 2; ++i) {
+        // sCharacter__getActiveCharacter
+        const uint64_t chr = sCharacter
+            ? ((GetActiveFn)_addr(0x140004530))(sCharacter, i == 0 ? localTeam : localTeam ^ 1) : 0;
+        state.action[i] = chr ? *(int32_t*)(chr + 0x1310) : -1;
+        state.chrFlags[i] = chr ? *(uint32_t*)(chr + 0x14F0) : 0;
+        state.unitFlags[i] = chr ? *(uint32_t*)(chr + 0x10) : 0;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Moves a rollback took back. A press can reach its frame and still give
+// nothing: the frame was played on a guess of the opponent's input, and once
+// the guess is corrected the local character is somewhere else (in blockstun,
+// hit) and the move that had started is gone. To the player that is an eaten
+// input, and no check of the input path sees it. Counted here: rollbacks after
+// which the local character's action on a replayed frame is not what it was
+// when the frame was first played, for how many frames the old action had
+// been shown, and how many local presses fell on those frames.
+// ---------------------------------------------------------------------------
+static int32_t g_playedActionFrame[RING_SIZE]; // frame + 1; 0: none
+static int32_t g_playedAction[RING_SIZE];
+static struct TakeBack {
+    uint32_t rollbacks, changed, wrongFrames, presses, lines;
+    int32_t first, was, now; // this rollback's first changed frame, -1 if none
+} g_takeBack = {0, 0, 0, 0, 0, -1, 0, 0};
+
+static int32_t LocalActionNow()
+{
+    using GetInstanceFn = uint64_t(__fastcall*)();
+    using GetActiveFn = uint64_t(__fastcall*)(uint64_t, int32_t);
+    const uint64_t sCharacter = ((GetInstanceFn)_addr(0x140001AA0))();
+    const uint64_t chr = sCharacter
+        ? ((GetActiveFn)_addr(0x140004530))(sCharacter, Netplay_IsHost() ? 0 : 1) : 0;
+    return chr ? *(int32_t*)(chr + 0x1310) : -1;
+}
+
+static bool TakeBackChecked()
+{
+    return kInputDropCheck && Netplay_IsActive() && !Spectate_IsViewing() && !AutoTest_IsActive();
+}
+
+// The end of a frame, live or replayed.
+static void NotePlayedAction(int32_t frame)
+{
+    if (!TakeBackChecked() || frame < 0) return;
+    const uint32_t idx = (uint32_t)frame % RING_SIZE;
+    const int32_t action = LocalActionNow();
+    if (g_isResimulating && g_takeBack.first < 0 && g_playedActionFrame[idx] == frame + 1 &&
+        g_playedAction[idx] != action) {
+        g_takeBack.first = frame;
+        g_takeBack.was = g_playedAction[idx];
+        g_takeBack.now = action;
+    }
+    g_playedActionFrame[idx] = frame + 1;
+    g_playedAction[idx] = action;
+}
+
+extern "C" void Controller_TakeBackBegin() { g_takeBack.first = -1; }
+extern "C" void Controller_TakeBackFrame(int32_t frame) { NotePlayedAction(frame); }
+
+extern "C" void Controller_TakeBackEnd(int32_t startFrame, int32_t endFrame)
+{
+    if (!TakeBackChecked()) return;
+    ++g_takeBack.rollbacks;
+    const int32_t first = g_takeBack.first;
+    g_takeBack.first = -1;
+    if (first < 0) return;
+    // Buttons, not directions: a press is a step up from the frame before.
+    uint32_t presses = 0;
+    for (int32_t frame = first; frame < endFrame; ++frame) {
+        if (frame < 1) continue;
+        const uint32_t now = g_recordedLocalInput[(uint32_t)frame % RING_SIZE];
+        const uint32_t before = g_recordedLocalInput[(uint32_t)(frame - 1) % RING_SIZE];
+        if (now & ~before & ~0xFu & ~TIMELINE_SKIP_FLAG) ++presses;
+    }
+    ++g_takeBack.changed;
+    g_takeBack.wrongFrames += endFrame - first;
+    g_takeBack.presses += presses;
+    if (g_takeBack.lines < 12) {
+        ++g_takeBack.lines;
+        HookLog("Rollback check: frames %d-%d replayed: the local character's action at frame %d was %d "
+                "and is now %d, %d frame(s) shown on the old one | %u local press(es) on those frames\n",
+                startFrame, endFrame - 1, first, g_takeBack.was, g_takeBack.now, endFrame - first,
+                presses);
+    }
+}
+
+static void LogTakeBackSummary()
+{
+    HookLog("Rollback check: game summary: %u rollbacks, %u changed the local character's action "
+            "(%u frames had been shown on the old one) | %u local presses fell on those frames\n",
+            g_takeBack.rollbacks, g_takeBack.changed, g_takeBack.wrongFrames, g_takeBack.presses);
+}
+
+static void ResetTakeBack()
+{
+    g_takeBack = {0, 0, 0, 0, 0, -1, 0, 0};
+    memset(g_playedActionFrame, 0, sizeof(g_playedActionFrame));
 }
 
 extern "C" uint32_t Controller_CaptureOpeningMember()
@@ -2827,11 +2942,21 @@ static void PublishFrameInput(bool frameComplete)
     // After a delay decrease, already-advertised input takes precedence over new captures.
     // Whatever the reason, a frame that plays something other than what was
     // collected for it is said (input_drop_check.h).
-    if (frameComplete && !AutoTest_IsActive() && !Netplay_IsSpectator())
-        InputDropCheck_Frame(g_netFrameCount, g_delayFrames, g_localPending & ~TIMELINE_SKIP_FLAG,
-                             g_scheduledLocalInput[scheduledIdx] & ~TIMELINE_SKIP_FLAG,
-                             g_recordedLocalInput[(uint32_t)g_netFrameCount % RING_SIZE] & ~TIMELINE_SKIP_FLAG,
-                             !IsIntroQuietFrame(g_netFrameCount) && g_netFrameCount > g_delayFrames + g_rollbackFrames);
+    if (kInputDropCheck && frameComplete && !AutoTest_IsActive() && !Netplay_IsSpectator()) {
+        const bool unread = InputDropCheck_Frame(g_netFrameCount, g_delayFrames,
+            g_localPending & ~TIMELINE_SKIP_FLAG,
+            g_scheduledLocalInput[scheduledIdx] & ~TIMELINE_SKIP_FLAG,
+            g_recordedLocalInput[(uint32_t)g_netFrameCount % RING_SIZE] & ~TIMELINE_SKIP_FLAG,
+            !IsIntroQuietFrame(g_netFrameCount) && g_netFrameCount > g_delayFrames + g_rollbackFrames);
+        // The frames no character read the pad in, with what the game was
+        // doing: the pad is read here only on those.
+        if (unread || InputDropCheck_UnreadOpen()) {
+            InputDropGameState state;
+            ReadInputDropState(state);
+            InputDropCheck_Unread(g_netFrameCount, g_delayFrames, unread,
+                                  unread ? ReadLocalLogicalInput() & ~TIMELINE_SKIP_FLAG : 0, &state);
+        }
+    }
 
     // Keep the legacy history populated for rollback save/restore diagnostics.
     if (frameComplete) {
@@ -3064,6 +3189,7 @@ extern "C" void Controller_OnFrameEnd()
     // Sends only what has not left already: frames that published nothing
     // earlier, or whose history changed since.
     PublishFrameInput(true);
+    NotePlayedAction(g_netFrameCount);
     RecordSpectateFrames();
 
     ApplyScheduledRollbackIfReady();
