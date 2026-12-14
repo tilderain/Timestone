@@ -23,6 +23,18 @@ extern void HookLog(const char* fmt, ...);
 
 using namespace InputLatchLogic;
 
+double InputLatch_NowMs()
+{
+    static const double toMs = [] {
+        LARGE_INTEGER frequency;
+        QueryPerformanceFrequency(&frequency);
+        return 1000.0 / static_cast<double>(frequency.QuadPart);
+    }();
+    LARGE_INTEGER value;
+    QueryPerformanceCounter(&value);
+    return static_cast<double>(value.QuadPart) * toMs;
+}
+
 namespace {
 // Native layout (Ghidra, umvc3.exe.unpacked.exe; see doc/pad.md).
 constexpr uintptr_t CnvWinPadAddress = 0x1405108E0;        // sPad::cnvWinPad(sPad*, Pad*)
@@ -34,11 +46,9 @@ constexpr uintptr_t KeyboardVkTable = 0x38, KeyboardPrevious = 0x158, KeyboardDe
 constexpr DWORD DiButtonOffset = 0x30;       // DIJOFS_BUTTON0 in c_dfDIJoystick2
 constexpr unsigned DiButtons = 32;           // cnvWinPad reads buttons 0..30 as digital
 
-// A read more than this after the previous one starts a new window: what
-// happened while nothing was reading (loading, unfocused) is not replayed.
-constexpr ULONGLONG StaleMs = 200;
-// The poller stops reading a user the game has not read for this long.
-constexpr ULONGLONG IdleMs = 1000;
+// The poller stops reading a user the game has not read for this long: well
+// past StaleWindowMs, so a window that continues was sampled throughout.
+constexpr ULONGLONG IdleMs = 2000;
 constexpr DWORD BufferEvents = 128;
 
 // ---------------------------------------------------------------------------
@@ -144,7 +154,7 @@ struct XSlot {
     uint32_t user;
     uint16_t buttons;
     uint8_t left, right;
-    ULONGLONG tick;
+    double readMs;
 };
 XSlot xslots[4];
 
@@ -212,7 +222,7 @@ struct DSlot {
     IDirectInputDevice8A* refused;
     bool valid;
     uint32_t shown, end;
-    ULONGLONG tick;
+    double readMs;
     // For input suggestions: what each button and hat position gives alone.
     bool decodeValid;
     uint8_t decodeKey[SlotSetupSize + SlotMapSize];
@@ -233,6 +243,19 @@ uint32_t DecodeAlone(uintptr_t pad, uintptr_t slot, int button, uint32_t hat)
     std::memset(copy + SlotDiButtons, 0, DiButtons);
     if (button >= 0) copy[SlotDiButtons + button] = 0x80;
     std::memcpy(copy + SlotDiHat, &hat, sizeof(hat));
+    originalCnvWinPad(pad, reinterpret_cast<uintptr_t>(copy));
+    uint32_t mask;
+    std::memcpy(&mask, copy + SlotMask, sizeof(mask));
+    return mask;
+}
+
+// The mask the game's decode gives the slot with exactly `down` held.
+uint32_t DecodeButtons(uintptr_t pad, uintptr_t slot, uint32_t down)
+{
+    alignas(16) uint8_t copy[SlotSize];
+    std::memcpy(copy, reinterpret_cast<const void*>(slot), SlotSize);
+    for (unsigned i = 0; i < DiButtons; ++i)
+        copy[SlotDiButtons + i] = (down >> i & 1) ? 0x80 : 0;
     originalCnvWinPad(pad, reinterpret_cast<uintptr_t>(copy));
     uint32_t mask;
     std::memcpy(&mask, copy + SlotMask, sizeof(mask));
@@ -292,9 +315,9 @@ void __fastcall CnvWinPad(uintptr_t pad, uintptr_t slot)
         uint32_t current = 0;
         for (unsigned i = 0; i < DiButtons; ++i)
             if (buttons[i] > 0x20) current |= 1u << i;
-        const ULONGLONG now = GetTickCount64();
+        const double now = InputLatch_NowMs();
         DSlot& state = dslots[index];
-        const bool continuing = state.valid && state.device == device && now - state.tick < StaleMs;
+        const bool continuing = state.valid && state.device == device && ContinueWindow(state.readMs, now);
         EventWindow<uint32_t> window;
         window.Begin(continuing ? state.end : current);
         state.presses.Begin();
@@ -308,10 +331,16 @@ void __fastcall CnvWinPad(uintptr_t pad, uintptr_t slot)
                 }
             });
         uint32_t end = window.Finish(current);
-        uint32_t shown = current;
+        uint32_t shown = current, latched = current;
         if (continuing && complete)
         {
-            shown = Report(state.shown, window.anyDown, current);
+            latched = Report(state.shown, window.anyDown, current);
+            // A kept tap against the opposite direction held now is dropped;
+            // which buttons are directions is asked of the game's own decode.
+            shown = DropOpposedTaps(latched, current, [&](uint32_t down) {
+                return DecodeButtons(pad, slot, down);
+            });
+            if (shown != latched) InputDropCheck_Restored(InputDropDevice::DirectInput);
             if (const uint32_t merged = Merged(state.shown, window.allDown, current))
                 InputDropCheck_Merged(__builtin_popcount(merged));
         }
@@ -324,9 +353,10 @@ void __fastcall CnvWinPad(uintptr_t pad, uintptr_t slot)
             NoteRecovered("DirectInput", shown, current);
         }
         if (kInputDropCheck) {
-            const uint32_t gap = state.valid ? static_cast<uint32_t>(now - state.tick) : 0;
+            const uint32_t gap = state.valid ? static_cast<uint32_t>(now - state.readMs) : 0;
             if (continuing && complete) {
-                const auto result = state.presses.Finish(state.shown, shown, end);
+                // The dropped tap is said by the count above, not as a press lost.
+                const auto result = state.presses.Finish(state.shown, latched, end);
                 InputDropCheck_Events(InputDropDevice::DirectInput, InputDropWindow::Latched,
                                       result.presses, result.lost, result.firstLost, gap);
             } else {
@@ -340,7 +370,7 @@ void __fastcall CnvWinPad(uintptr_t pad, uintptr_t slot)
         state.valid = true;
         state.shown = shown;
         state.end = end;
-        state.tick = now;
+        state.readMs = now;
     }
     originalCnvWinPad(pad, slot);
     if (index < 4 && device && InputSuggest_Collecting())
@@ -352,10 +382,11 @@ struct KState {
     IDirectInputDevice8A* refused;
     bool valid;
     Keys end;
-    ULONGLONG tick;
+    double readMs;
     InputDropLogic::EventPresses<Keys> presses;
 };
 KState keyboard{};
+DirectionKeys directionKeys{};
 
 using UpdateStateFn = void(__fastcall*)(uintptr_t, uint32_t*);
 UpdateStateFn originalUpdateState = nullptr;
@@ -369,8 +400,8 @@ void LatchKeyboard(uintptr_t self, uint32_t* held)
     Keys current, previous;
     std::memcpy(current.w, held, sizeof(current.w));
     std::memcpy(previous.w, reinterpret_cast<const void*>(self + KeyboardPrevious), sizeof(previous.w));
-    const ULONGLONG now = GetTickCount64();
-    const bool continuing = keyboard.valid && keyboard.device == device && now - keyboard.tick < StaleMs;
+    const double now = InputLatch_NowMs();
+    const bool continuing = keyboard.valid && keyboard.device == device && ContinueWindow(keyboard.readMs, now);
     EventWindow<Keys> window;
     window.Begin(continuing ? keyboard.end : current);
     keyboard.presses.Begin();
@@ -388,18 +419,22 @@ void LatchKeyboard(uintptr_t self, uint32_t* held)
         keyboard.presses.Reset();
         InputDropCheck_Events(InputDropDevice::Keyboard,
                               continuing ? InputDropWindow::Incomplete : InputDropWindow::AfterGap, 0, 0, -1,
-                              keyboard.valid ? static_cast<uint32_t>(now - keyboard.tick) : 0);
+                              keyboard.valid ? static_cast<uint32_t>(now - keyboard.readMs) : 0);
     }
     if (continuing && complete) {
-        const Keys shown = Report(previous, window.anyDown, current);
+        const Keys latched = Report(previous, window.anyDown, current);
+        const Keys shown = ResolveOpposites(latched, current, directionKeys);
+        if (std::memcmp(shown.w, latched.w, sizeof(shown.w)))
+            InputDropCheck_Restored(InputDropDevice::Keyboard);
         const Keys merged = Merged(previous, window.allDown, current);
         uint32_t mergedCount = 0;
         for (uint32_t word : merged.w) mergedCount += __builtin_popcount(word);
         if (mergedCount) InputDropCheck_Merged(mergedCount);
         if (kInputDropCheck) {
-            const auto result = keyboard.presses.Finish(previous, shown, end);
+            // The dropped tap is said by the count above, not as a press lost.
+            const auto result = keyboard.presses.Finish(previous, latched, end);
             InputDropCheck_Events(InputDropDevice::Keyboard, InputDropWindow::Latched, result.presses,
-                                  result.lost, result.firstLost, static_cast<uint32_t>(now - keyboard.tick));
+                                  result.lost, result.firstLost, static_cast<uint32_t>(now - keyboard.readMs));
         }
         if (std::memcmp(shown.w, current.w, sizeof(shown.w))) {
             std::memcpy(held, shown.w, sizeof(shown.w));
@@ -418,7 +453,7 @@ void LatchKeyboard(uintptr_t self, uint32_t* held)
     keyboard.device = device;
     keyboard.valid = true;
     keyboard.end = end;
-    keyboard.tick = now;
+    keyboard.readMs = now;
     if (InputSuggest_Collecting()) {
         // For the input suggestion: the keys as the game is shown them.
         static InputSuggestKeyboardRead read;
@@ -452,15 +487,19 @@ void InputLatch_XInput(uint64_t slotBase, XInputState* state)
     if (now - lastUse[user].exchange(now, std::memory_order_relaxed) >= IdleMs)
         SetEvent(wakeEvent);
     const XInputState asRead = *state; // before anything the latch keeps is put in
+    const double readMs = InputLatch_NowMs();
     // This read starts the next window; everything sampled since the last one closes this.
     const uint64_t sampled = windows[user].exchange(
         Sample(state->wButtons, state->bLeftTrigger, state->bRightTrigger), std::memory_order_relaxed);
     XSlot& slot = xslots[index];
-    if (slot.valid && slot.user == user && now - slot.tick < StaleMs) {
+    const bool continuing = slot.valid && slot.user == user && ContinueWindow(slot.readMs, readMs);
+    uint16_t latched = state->wButtons;
+    if (continuing) {
         const XWindow window = Unpack(Merge(sampled, state->wButtons, state->bLeftTrigger,
                                             state->bRightTrigger));
         const uint8_t threshold = *reinterpret_cast<const uint8_t*>(slotBase + SlotTriggerThreshold);
-        const uint16_t buttons = Report<uint16_t>(slot.buttons, window.anyDown, state->wButtons);
+        latched = Report<uint16_t>(slot.buttons, window.anyDown, state->wButtons);
+        const uint16_t buttons = ResolveOpposites(latched, state->wButtons);
         const uint8_t left = ReportTrigger(slot.left, state->bLeftTrigger, window.maxLeft, threshold);
         const uint8_t right = ReportTrigger(slot.right, state->bRightTrigger, window.maxRight, threshold);
         // Let go and pressed again since the last read: kept down, and counted.
@@ -477,10 +516,16 @@ void InputLatch_XInput(uint64_t slotBase, XInputState* state)
             state->bRightTrigger = right;
         }
     }
-    slot = {true, user, state->wButtons, state->bLeftTrigger, state->bRightTrigger, now};
+    slot = {true, user, state->wButtons, state->bLeftTrigger, state->bRightTrigger, readMs};
     InputDropCheck_Read(user, *reinterpret_cast<const uint8_t*>(slotBase + SlotTriggerThreshold),
                         asRead.wButtons, asRead.bLeftTrigger, asRead.bRightTrigger,
-                        state->wButtons, state->bLeftTrigger, state->bRightTrigger);
+                        state->wButtons, state->bLeftTrigger, state->bRightTrigger,
+                        readMs, continuing, latched & ~state->wButtons);
+}
+
+void InputLatch_SetDirectionKeys(const uint8_t keys[4])
+{
+    std::memcpy(directionKeys.key, keys, sizeof(directionKeys.key));
 }
 
 void InputLatch_Init()

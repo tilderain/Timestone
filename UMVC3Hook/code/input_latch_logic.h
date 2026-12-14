@@ -18,10 +18,57 @@
 // cannot let go and press again inside one frame. Merged() counts those.
 namespace InputLatchLogic {
 
+// A read this long after the one before starts a new window: what happened
+// while nothing was reading (loading) is not replayed. Shorter breaks are
+// network stalls and hitches, and a press made in one is the player's: it is
+// shown by the read that ends the break. One clock (the performance counter)
+// decides this for every device and for the input check.
+constexpr double StaleWindowMs = 1000.0;
+constexpr bool ContinueWindow(double previousMs, double nowMs)
+{
+    return nowMs >= previousMs && nowMs - previousMs < StaleWindowMs;
+}
+
 template<typename T>
 constexpr T Report(T previous, T anyDown, T current)
 {
     return static_cast<T>((~previous & anyDown) | (previous & current));
+}
+
+// Opposite directions. A tap the rule keeps must not stand against the
+// opposite direction held at the read: what cleans up opposites afterwards
+// (ApplySOCD, left and up first; the game itself for the keyboard) does not
+// know which of the two is held, and a 4 ms blip of up would win over a held
+// down. The held one is kept and the tap dropped. Both held at the read, or
+// neither, are left as they are.
+//
+// XInput: the D-pad bits of wButtons (up 1, down 2, left 4, right 8).
+constexpr uint16_t ResolveOpposites(uint16_t latched, uint16_t current)
+{
+    for (uint16_t axis = 0x03; axis <= 0x0C; axis = uint16_t(axis << 2)) {
+        const uint16_t held = current & axis;
+        if ((latched & axis) == axis && held) latched = uint16_t((latched & ~axis) | held);
+    }
+    return latched;
+}
+
+// DirectInput pads: which buttons are directions is the device map's to say,
+// so `maskOf` gives the pad mask (D-pad up 0x10, right 0x20, down 0x40, left
+// 0x80) a set of buttons decodes to. A kept tap is dropped if what it adds is
+// the opposite of a direction the buttons down now give.
+template<typename MaskOf>
+uint32_t DropOpposedTaps(uint32_t latched, uint32_t current, MaskOf&& maskOf)
+{
+    const uint32_t taps = latched & ~current;
+    if (!taps) return latched; // nearly every read
+    const uint32_t held = maskOf(current) & 0xF0;
+    const uint32_t opposite = (held << 2 | held >> 2) & 0xF0;
+    if (!opposite) return latched;
+    for (uint32_t bits = taps; bits; bits &= bits - 1) {
+        const uint32_t bit = bits & (0u - bits);
+        if (maskOf(current | bit) & ~held & opposite) latched &= ~bit;
+    }
+    return latched;
 }
 
 // The inputs Report keeps down though they were let go and pressed again
@@ -114,6 +161,21 @@ struct Keys {
     Keys& operator|=(const Keys& b) { return *this = *this | b; }
     Keys& operator&=(const Keys& b) { return *this = *this & b; }
     static Keys Bit(unsigned key) { Keys r{}; r.w[(key >> 5) & 7] = 1u << (key & 31); return r; }
+    bool Has(unsigned key) const { return w[(key >> 5) & 7] >> (key & 31) & 1; }
 };
+
+// The keyboard: the keys bound to up, down, left and right (0 for none).
+struct DirectionKeys { uint8_t key[4]; };
+inline Keys ResolveOpposites(Keys latched, const Keys& current, const DirectionKeys& directions)
+{
+    for (int axis = 0; axis < 4; axis += 2) {
+        const uint8_t a = directions.key[axis], b = directions.key[axis + 1];
+        if (!a || !b || a == b || !latched.Has(a) || !latched.Has(b)) continue;
+        if (current.Has(a) == current.Has(b)) continue;
+        const unsigned tap = current.Has(a) ? b : a;
+        latched.w[tap >> 5] &= ~(1u << (tap & 31));
+    }
+    return latched;
+}
 
 } // namespace InputLatchLogic

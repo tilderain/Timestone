@@ -12,6 +12,7 @@ HARNESS = r'''
 #include <cassert>
 #include <cstdint>
 #include <initializer_list>
+#include <cstring>
 #include "input_latch_logic.h"
 using namespace InputLatchLogic;
 
@@ -26,7 +27,7 @@ struct XPad {
         window = Sample(now, 0, 0);
         if (first) { first = false; return shown = now; }
         XWindow w = Unpack(Merge(sampled, now, 0, 0));
-        return shown = Report<uint16_t>(shown, w.anyDown, now);
+        return shown = ResolveOpposites(Report<uint16_t>(shown, w.anyDown, now), now);
     }
 };
 
@@ -34,6 +35,56 @@ int main() {
     // Identity and packing.
     static_assert(Unpack(EmptyWindow).allDown == 0xFFFF && Unpack(EmptyWindow).minLeft == 0xFF);
     static_assert(Merge(EmptyWindow, 0x1234, 7, 9) == Sample(0x1234, 7, 9));
+
+    // Near-cutoff hitches observed in the bucket. Coarse wall-clock ticks
+    // could round either interval up to 200 ms, losing the entire window.
+    // A stall or hitch keeps its window (two near 200 ms in the bucket lost
+    // theirs to a 200 ms cutoff on a coarse clock); a second without a read does not.
+    static_assert(ContinueWindow(1000, 1194.9) && ContinueWindow(1000, 1199.8) && ContinueWindow(1000, 1600));
+    static_assert(!ContinueWindow(1000, 2000) && !ContinueWindow(1000, 2500) && !ContinueWindow(1000, 900));
+    {
+        XPad dash;
+        dash.Read({}, 0);
+        assert(dash.Read({4, 0}, 8) == 8);
+        assert(dash.Read({}, 8) == 8);
+        dash.Read({}, 0);
+        assert(dash.Read({8, 0}, 6) == 6);
+        dash.Read({}, 0);
+        assert(dash.Read({4, 0x1000, 0}, 10) == 0x100A);
+        assert(dash.Read({}, 12) == 12); // both genuinely held
+        dash.Read({}, 0);
+        assert(dash.Read({4, 0, 8}, 0) == 12); // neutral endpoint unchanged
+        dash.Read({}, 0);
+        assert(dash.Read({1, 0}, 2) == 2); // an up blip against held down: down
+        dash.Read({}, 0);
+        assert(dash.Read({2, 0}, 1) == 1);
+        dash.Read({}, 0);
+        assert(dash.Read({1, 0, 4, 0}, 10) == 10); // both axes at once
+        dash.Read({}, 0);
+        assert(dash.Read({1, 0}, 8) == 9);  // not opposites: the tap is kept
+    }
+    {   // DirectInput: buttons 0..3 are up, right, down, left; 4 is an attack.
+        const auto maskOf = [](uint32_t b) {
+            return (b & 1 ? 0x10u : 0) | (b & 2 ? 0x20u : 0) | (b & 4 ? 0x40u : 0) | (b & 8 ? 0x80u : 0) |
+                   (b & 16 ? 0x1000u : 0);
+        };
+        assert(DropOpposedTaps(8 | 2, 2, maskOf) == 2);            // left tap, right held
+        assert(DropOpposedTaps(1 | 4, 4, maskOf) == 4);            // up tap, down held
+        assert(DropOpposedTaps(8 | 16 | 2, 2, maskOf) == (16 | 2)); // the attack tapped with it stays
+        assert(DropOpposedTaps(8 | 2, 0, maskOf) == (8 | 2));      // neither held: untouched
+        assert(DropOpposedTaps(8 | 2, 8 | 2, maskOf) == (8 | 2));  // both held: untouched
+        assert(DropOpposedTaps(1 | 2, 2, maskOf) == (1 | 2));      // up tap, right held: a diagonal
+    }
+    {   // Keyboard: W S A D.
+        const DirectionKeys wasd{{'W', 'S', 'A', 'D'}};
+        const Keys a = Keys::Bit('A'), d = Keys::Bit('D'), w = Keys::Bit('W'), s = Keys::Bit('S'), j = Keys::Bit('J');
+        const auto same = [](const Keys& x, const Keys& y) { return !memcmp(x.w, y.w, sizeof(x.w)); };
+        assert(same(ResolveOpposites(a | d | j, d, wasd), d | j));  // left tap, right held
+        assert(same(ResolveOpposites(w | s, s, wasd), s));          // up tap, down held
+        assert(same(ResolveOpposites(a | d, a | d, wasd), a | d));  // both held
+        assert(same(ResolveOpposites(a | d, Keys{}, wasd), a | d)); // neither held
+        assert(same(ResolveOpposites(a | d, d, DirectionKeys{}), a | d)); // bindings not known yet
+    }
 
     XPad pad;
     assert(pad.Read({}, 0) == 0);

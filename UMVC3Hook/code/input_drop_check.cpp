@@ -2,6 +2,8 @@
 #include "../pch.h"
 #include "input_drop_check.h"
 #include "input_drop_logic.h"
+#include "input_latch.h"
+#include "input_latch_logic.h"
 #include "controller.h"
 
 #include "mk10utils.h"
@@ -17,7 +19,6 @@ namespace {
 using namespace InputDropLogic;
 
 constexpr int kLinesPerGame = 12;
-constexpr double kBreakMs = 200.0; // the latch starts afresh after this long too
 
 // The trackers belong to the game thread. The poller only writes the
 // controller's changes into a ring the game thread empties at its pad read,
@@ -37,7 +38,8 @@ int g_spacingLines = 0;
 TimelineRead g_live;
 ScheduleAudit g_schedule;
 uint32_t g_missingDirs = 0, g_newDirs = 0;
-struct Opposites { uint32_t sampled, right, left, neutral; } g_lr{};
+struct Opposites { uint32_t sampled, right, left, neutral, restoredRight, restoredLeft, restoredDown, restoredUp; } g_lr{};
+uint32_t g_restored[2] = {}; // keyboard, DirectInput
 struct Delivery {
     uint32_t live, liveDiff, unobserved, unobservedNonzero, resim, resimDiff, lines;
     uint32_t queued, queueDiff, noQueue;
@@ -48,18 +50,6 @@ int g_lines = 0;
 struct EventCounts { uint32_t presses, lost, afterGap, incomplete; };
 EventCounts g_events[2] = {};
 uint32_t g_merged = 0;
-
-double NowMs()
-{
-    static const double toMs = [] {
-        LARGE_INTEGER frequency;
-        QueryPerformanceFrequency(&frequency);
-        return 1000.0 / static_cast<double>(frequency.QuadPart);
-    }();
-    LARGE_INTEGER value;
-    QueryPerformanceCounter(&value);
-    return static_cast<double>(value.QuadPart) * toMs;
-}
 
 uint32_t Down(uint16_t buttons, uint8_t left, uint8_t right, uint8_t threshold)
 {
@@ -109,7 +99,7 @@ void InputDropCheck_Raw(uint32_t user, uint16_t buttons, uint8_t leftTrigger, ui
         g_overflowed.store(true, std::memory_order_relaxed); // nobody is reading: not a game
         return;
     }
-    g_ring[written % kRing] = {NowMs(), buttons, leftTrigger, rightTrigger, static_cast<uint8_t>(user)};
+    g_ring[written % kRing] = {InputLatch_NowMs(), buttons, leftTrigger, rightTrigger, static_cast<uint8_t>(user)};
     g_written.store(written + 1, std::memory_order_release);
 }
 
@@ -134,7 +124,8 @@ void Drain()
 
 void InputDropCheck_Read(uint32_t user, uint8_t triggerThreshold,
                          uint16_t rawButtons, uint8_t rawLeft, uint8_t rawRight,
-                         uint16_t shownButtons, uint8_t shownLeft, uint8_t shownRight)
+                         uint16_t shownButtons, uint8_t shownLeft, uint8_t shownRight,
+                         double now, bool continuing, uint16_t discardedOpposite)
 {
     if (!kInputDropCheck || user >= XUSER_MAX_COUNT) return;
     const uint32_t down = Down(rawButtons, rawLeft, rawRight, triggerThreshold);
@@ -142,7 +133,6 @@ void InputDropCheck_Read(uint32_t user, uint8_t triggerThreshold,
     Miss misses[kInputs];
     int count = 0;
     Drain();
-    const double now = NowMs();
     Tracker& pad = g_pads[user];
     g_threshold[user] = triggerThreshold;
     const double gap = pad.LastReadMs() < 0 ? 0 : now - pad.LastReadMs();
@@ -152,11 +142,11 @@ void InputDropCheck_Read(uint32_t user, uint8_t triggerThreshold,
         if (gap > 25) ++g_slow;
         if (gap > g_maxGap) g_maxGap = gap;
     }
-    if (gap >= kBreakMs) {
-        ++g_gapResets;
+    if (!continuing) {
+        if (gap >= InputLatchLogic::StaleWindowMs) ++g_gapResets;
         pad.Forget(down);
     }
-    count = pad.Read(now, down, shown, misses, kInputs);
+    count = pad.Read(now, down, shown, misses, kInputs, discardedOpposite);
     if (!Netplay_IsActive()) return;
     const auto& pair = pad.Spacing().example;
     if (pair.first && g_spacingLines < 8) {
@@ -165,6 +155,11 @@ void InputDropCheck_Read(uint32_t user, uint8_t triggerThreshold,
                 "lastReadGap=%.1fms\n", Controller_GetExecutingFrame(), user, pair.first,
                 pair.second, pair.ms, pair.apart, gap);
     }
+    // The dropped bit is the tap: the direction kept is its opposite.
+    if (discardedOpposite & 4) ++g_lr.restoredRight;
+    if (discardedOpposite & 8) ++g_lr.restoredLeft;
+    if (discardedOpposite & 1) ++g_lr.restoredDown;
+    if (discardedOpposite & 2) ++g_lr.restoredUp;
     if (const unsigned samples = pad.HorizontalConflict()) {
         if (samples & 0xF000) ++g_lr.sampled;
         else {
@@ -230,6 +225,12 @@ void InputDropCheck_Events(InputDropDevice device, InputDropWindow window, uint3
                 "read that showed an earlier press ending\n",
                 lost, keyboard ? "keyboard" : "DirectInput pad", keyboard ? "key code" : "button",
                 firstLost, readGapMs);
+}
+
+void InputDropCheck_Restored(InputDropDevice device)
+{
+    if (!kInputDropCheck || !Netplay_IsActive()) return;
+    ++g_restored[device == InputDropDevice::Keyboard ? 0 : 1];
 }
 
 void InputDropCheck_Merged(uint32_t count)
@@ -302,6 +303,9 @@ void InputDropCheck_LogGameSummary()
     const Counters total = Total();
     HookLog("Input check: XInput D-pad L+R: sampled overlap=%u, no sampled overlap ending "
             "right=%u left=%u neutral=%u\n", g_lr.sampled, g_lr.right, g_lr.left, g_lr.neutral);
+    HookLog("Input check: held direction kept over an opposite tap: XInput right=%u left=%u down=%u up=%u "
+            "| keyboard=%u | DirectInput=%u\n", g_lr.restoredRight, g_lr.restoredLeft,
+            g_lr.restoredDown, g_lr.restoredUp, g_restored[0], g_restored[1]);
     for (unsigned user = 0; user < XUSER_MAX_COUNT; ++user) {
         if (!g_pads[user].Count().presses) continue;
         const auto& s = g_pads[user].Spacing();
@@ -322,8 +326,8 @@ void InputDropCheck_LogGameSummary()
             "pending=%u abandoned=%u ring overflows=%u\n", total.presses, total.edges,
             total.compressed, total.merged, total.releaseGaps[0], total.releaseGaps[1],
             total.releaseGaps[2], pending, total.abandoned, g_overflows);
-    HookLog("Input check: XInput intervals=%u <8ms=%u >25ms=%u max=%.1fms resets>=200ms=%u\n",
-            g_intervals, g_fast, g_slow, g_maxGap, g_gapResets);
+    HookLog("Input check: XInput intervals=%u <8ms=%u >25ms=%u max=%.1fms resets>=%.0fms=%u\n",
+            g_intervals, g_fast, g_slow, g_maxGap, InputLatchLogic::StaleWindowMs, g_gapResets);
     HookLog("Input check: game summary: %u presses on XInput controllers, %u shown only because "
             "the latch kept them, %u not shown (%u of them a second press between two reads) | "
             "keyboard: %u presses, %u not shown, %u reads not latched (+%u after a gap) | "
@@ -351,6 +355,7 @@ void InputDropCheck_Reset()
     g_schedule = {};
     g_missingDirs = g_newDirs = 0;
     g_lr = {};
+    g_restored[0] = g_restored[1] = 0;
     g_events[0] = g_events[1] = {};
     g_merged = 0;
     g_frames = 0;

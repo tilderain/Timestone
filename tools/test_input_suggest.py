@@ -19,7 +19,7 @@ using namespace InputLatchLogic;
 static Pad LatchRead(const Pad& shown, uint64_t sampled, const Pad& now, uint8_t threshold) {
     const XWindow w = Unpack(Merge(sampled, now.buttons, now.left, now.right));
     Pad out = now;
-    out.buttons = Report<uint16_t>(shown.buttons, w.anyDown, now.buttons);
+    out.buttons = ResolveOpposites(Report<uint16_t>(shown.buttons, w.anyDown, now.buttons), now.buttons);
     out.left = ReportTrigger(shown.left, now.left, w.maxLeft, threshold);
     out.right = ReportTrigger(shown.right, now.right, w.maxRight, threshold);
     return out;
@@ -45,6 +45,9 @@ int main() {
     static_assert(ApplySOCD(0x10 | 0x40) == 0x10);
     static_assert(ApplySOCD(0x20 | 0x80000) == 0x80000);
     static_assert(ApplySOCD(0x1000 | 0x20) == (0x1000 | 0x20));
+    // A released left tap must not override held right before facing conversion.
+    constexpr auto back = NextRead({}, Pad{10, 0, 0, 0, 0, 0, 0}, Sample(4, 0, 0), trigger);
+    static_assert(ApplySOCD(Decode(back, trigger, stick)) == 0x60);
 
     // The remap is the OR of each bit's own mapping.
     uint32_t table[RemapBits] = {};
@@ -106,15 +109,23 @@ int main() {
         const DeviceEvent events[] = {{DiButtonOffset + 3, 0x80}, {DiHatOffset, 9000},
                                       {DiButtonOffset + 3, 0}, {4, 12345}};
         uint32_t hat = 0xFFFFFFFF;
-        assert(NextButtons(0, 0, events, 4, &hat) == 1u << 3 && hat == 9000);
+        assert(NextButtons(0, 0, events, 4, &hat, decode) == 1u << 3 && hat == 9000);
         // Nothing queued: the next read shows where the last window ended,
         // which undoes a tap that was shown this frame.
         hat = 0xFFFFFFFF;
-        assert(NextButtons(1u << 3, 0, nullptr, 0, &hat) == 0 && hat == 0xFFFFFFFF);
-        assert(NextButtons(1u << 3, 1u << 3, nullptr, 0, &hat) == 1u << 3);
+        assert(NextButtons(1u << 3, 0, nullptr, 0, &hat, decode) == 0 && hat == 0xFFFFFFFF);
+        assert(NextButtons(1u << 3, 1u << 3, nullptr, 0, &hat, decode) == 1u << 3);
         // Let go and pressed again inside the window: stays down.
         const DeviceEvent again[] = {{DiButtonOffset, 0}, {DiButtonOffset, 0x80}};
-        assert(NextButtons(1, 1, again, 2, &hat) == 1);
+        assert(NextButtons(1, 1, again, 2, &hat, decode) == 1);
+        // A left tap against right held at the read is dropped, as in the latch.
+        DiDecode pad{};
+        pad.button[1] = 0x20; pad.button[2] = 0x80; pad.button[4] = 0x1000;
+        const DeviceEvent reverse[] = {{DiButtonOffset + 2, 0x80}, {DiButtonOffset + 4, 0x80},
+                                       {DiButtonOffset + 2, 0}, {DiButtonOffset + 4, 0},
+                                       {DiButtonOffset + 1, 0x80}};
+        hat = 0xFFFFFFFF;
+        assert(NextButtons(0, 0, reverse, 5, &hat, pad) == (1u << 1 | 1u << 4));
     }
     // Keyboard: the keys bound to actions, by the game's offset-to-key table.
     {
@@ -127,15 +138,23 @@ int main() {
         actions[2] = {0, 0x8000};  // a mouse button: never from the keys
         Keys none{};
         const DeviceEvent press[] = {{0x1E, 0x80}, {0x2A, 0x80}, {0x99, 0x80}};
-        Keys next = NextKeys(none, none, press, 3, keyOfOffset);
+        Keys next = NextKeys(none, none, press, 3, keyOfOffset, actions);
         assert(KeyboardInput(next, actions) == (0x10 | 0x40));
         // Shift let go: the generic key goes with it.
         const DeviceEvent release[] = {{0x2A, 0}};
-        next = NextKeys(next, next, release, 1, keyOfOffset);
+        next = NextKeys(next, next, release, 1, keyOfOffset, actions);
         assert(KeyboardInput(next, actions) == 0x10);
+        {   // An up tap against down held at the read is dropped, as in the latch.
+            uint8_t offsets[256] = {};
+            offsets[0x11] = 'W'; offsets[0x1F] = 'S';
+            KeyAction wasd[KeyActionCount] = {};
+            wasd[0] = {'W', 0x10}; wasd[1] = {'S', 0x40};
+            const DeviceEvent blip[] = {{0x1F, 0x80}, {0x11, 0x80}, {0x11, 0}};
+            assert(KeyboardInput(NextKeys(none, none, blip, 3, offsets, wasd), wasd) == 0x40);
+        }
         // A tap: shown for the one frame.
         const DeviceEvent tap[] = {{0x1E, 0x80}, {0x1E, 0}};
-        assert(KeyboardInput(NextKeys(none, none, tap, 2, keyOfOffset), actions) == 0x10);
+        assert(KeyboardInput(NextKeys(none, none, tap, 2, keyOfOffset, actions), actions) == 0x10);
     }
     // A stick is not latched: back inside the threshold, the direction is gone.
     {

@@ -18,6 +18,15 @@ int main()
     Miss out[kInputs];
     const uint32_t A = 1u << 12;
     const uint32_t B = 1u << 13;
+    {   // Preserve pre-cleanup evidence while counting actual delivered edges.
+        Tracker t;
+        t.Read(0, 0, 0, out, kInputs);
+        t.Raw(3, 4); t.Raw(7, 0);
+        t.Read(16, 8, 8, out, kInputs, 4);
+        assert(t.HorizontalConflict() && !(t.HorizontalConflict() & 0xF000));
+        assert(t.Count().edges == 1 && !t.Pending());
+        assert(t.Read(32, 8, 8, out, kInputs) == 0 && !t.HorizontalConflict());
+    }
     {   // Dash-block reversal: both horizontal bits latched without overlap.
         for (uint32_t last : {4u, 8u, 6u, 10u}) {
             Tracker t;

@@ -30,7 +30,8 @@ constexpr Pad NextRead(const Pad& shown, const Pad& current, uint64_t window,
     const InputLatchLogic::XWindow w = InputLatchLogic::Unpack(
         InputLatchLogic::Merge(window, current.buttons, current.left, current.right));
     Pad next = current;
-    next.buttons = InputLatchLogic::Report<uint16_t>(shown.buttons, w.anyDown, current.buttons);
+    next.buttons = InputLatchLogic::ResolveOpposites(
+        InputLatchLogic::Report<uint16_t>(shown.buttons, w.anyDown, current.buttons), current.buttons);
     next.left = InputLatchLogic::ReportTrigger(shown.left, current.left, w.maxLeft,
                                                triggerThreshold);
     next.right = InputLatchLogic::ReportTrigger(shown.right, current.right, w.maxRight,
@@ -159,7 +160,7 @@ constexpr uint32_t Decode(const DiDecode& decode, uint32_t buttons, uint32_t hat
 // `end` where the buttons stood when that read's window closed, and the
 // events since. `hat` is brought up to its newest value.
 inline uint32_t NextButtons(uint32_t shown, uint32_t end, const DeviceEvent* events,
-                            int count, uint32_t* hat)
+                            int count, uint32_t* hat, const DiDecode& decode)
 {
     InputLatchLogic::EventWindow<uint32_t> window{};
     window.Begin(end);
@@ -170,7 +171,9 @@ inline uint32_t NextButtons(uint32_t shown, uint32_t end, const DeviceEvent* eve
         else if (events[i].offset == DiHatOffset)
             *hat = events[i].data;
     }
-    return InputLatchLogic::Report(shown, window.anyDown, window.state);
+    return InputLatchLogic::DropOpposedTaps(
+        InputLatchLogic::Report(shown, window.anyDown, window.state), window.state,
+        [&](uint32_t buttons) { return Decode(decode, buttons, *hat); });
 }
 
 // The keyboard's part of the logical input: sGameConfig (0x140251F10) gives
@@ -193,10 +196,22 @@ inline uint32_t KeyboardInput(const InputLatchLogic::Keys& held, const KeyAction
 // The keys the game's next read will be shown. `keyOfOffset` is the game's
 // table from DirectInput key offsets to virtual-key codes. Shift, Ctrl and
 // Alt are held while either of their two keys is, as in the game.
+// The keys bound to up, down, left and right, for the latch's rule on
+// opposite directions (logical input bits 0x10, 0x40, 0x80, 0x20).
+inline InputLatchLogic::DirectionKeys DirectionKeysOf(const KeyAction* actions)
+{
+    InputLatchLogic::DirectionKeys directions{};
+    constexpr uint32_t bits[4] = {0x10, 0x40, 0x80, 0x20};
+    for (int d = 0; d < 4; ++d)
+        for (int i = 0; i < KeyActionCount && !directions.key[d]; ++i)
+            if (actions[i].input & bits[d]) directions.key[d] = actions[i].key;
+    return directions;
+}
+
 inline InputLatchLogic::Keys NextKeys(const InputLatchLogic::Keys& shown,
                                       const InputLatchLogic::Keys& end,
                                       const DeviceEvent* events, int count,
-                                      const uint8_t* keyOfOffset)
+                                      const uint8_t* keyOfOffset, const KeyAction* actions)
 {
     using InputLatchLogic::Keys;
     InputLatchLogic::EventWindow<Keys> window;
@@ -205,7 +220,9 @@ inline InputLatchLogic::Keys NextKeys(const InputLatchLogic::Keys& shown,
         const uint8_t key = events[i].offset < 256 ? keyOfOffset[events[i].offset] : 0;
         if (key) window.Event(Keys::Bit(key), (events[i].data & 0x80) != 0);
     }
-    Keys next = InputLatchLogic::Report(shown, window.anyDown, window.state);
+    Keys next = InputLatchLogic::ResolveOpposites(
+        InputLatchLogic::Report(shown, window.anyDown, window.state), window.state,
+        DirectionKeysOf(actions));
     const uint32_t sides = next.w[5]; // 0xA0..0xA5: left and right Shift, Ctrl, Alt
     next.w[0] &= ~(7u << 0x10);       // 0x10..0x12: Shift, Ctrl, Alt
     if (sides & 0x03) next.w[0] |= 1u << 0x10;

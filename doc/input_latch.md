@@ -28,6 +28,33 @@ as in the game without the latch. With no pulse in the window this is the
 current state, so held inputs, and anything slower than a frame, are
 unchanged. Two presses that land in the same window are still shown together.
 
+Opposite directions: if the rule gives both of a pair (left and right, or up
+and down) and the read has just one of them down, the held one is kept and
+the tap dropped. What cleans up opposites afterwards (`ApplySOCD`, left and
+up first; the game itself for the keyboard) does not know which is held, so a
+2-8 ms blip of up would win over a held down, and a left tap over a held
+right (180 times in the bucket of 2026-12-13, XInput alone). Both held at the
+read, or neither, are left alone. Per device:
+
+- XInput: the D-pad bits of the pad state.
+- DirectInput pads: which buttons are directions is the device map's to say,
+  so the game's own decode is asked (on a copy of the slot) what the buttons
+  down now give and what each kept tap adds. Only on a read that has a kept
+  tap. The hat and axes are not latched and take no part.
+- Keyboard: the keys bound to up, down, left and right, told to the latch by
+  the controller on netplay frames (`InputLatch_SetDirectionKeys`); none
+  before the first. A direction bound to Shift, Ctrl or Alt is not covered.
+
+Input suggestions apply the same rule. The summary line `held direction kept
+over an opposite tap` counts it per device.
+
+Every device's window and the input check use one clock, the performance
+counter. The cutoff for a stale window was 200 ms on the coarse tick count:
+four presses in the bucket were lost in stalls of 194.9 and 199.8 ms, and 195
+games had a read gap of 200 ms to 1 s, in which a tap was thrown away. It is
+now 1 s (`StaleWindowMs`): a press made during a network stall or a hitch is
+shown by the read that ends it.
+
 Until 0.6.97 a release inside the window was kept too (`p & allDown`). A
 tester's worn Xbox 360 pad showed why not: its buttons bounce (down 4 ms, up
 6 ms, down; 40 times in 10 minutes of play, measured at 1 ms), and whenever a
@@ -69,7 +96,7 @@ timing that used to be a separate hook.
 
 ## Not replayed
 
-A read more than 200 ms after the previous one (loading, focus loss) starts a
+A read 1 s or more after the previous one (loading, focus loss) starts a
 fresh window. A buffer overflow, a lost device, or more than 256 queued
 events skips latching for that frame. None of these hooks run in resim:
 `sPad`/`sKeyboard` are polled once per real frame by
@@ -120,8 +147,10 @@ following checkpoints rather than treating a zero miss count as proof.
   horizontal directions without a sample containing both. This could suppress
   back when facing left. `left` is the mirrored case; `neutral` means neither
   horizontal direction remained held. `sampled overlap` counts reads where a
-  sample did contain both. The first eight non-overlap examples include the
-  sampled direction bitset and raw/latched D-pad nibbles. This is before slot
+  sample did contain both. The counts refer to the pre-correction mask. The
+  `held direction restored` line counts corrections including sampled overlap;
+  don't add the two lines. The first eight non-overlap examples include the
+  sampled direction bitset and raw/final D-pad nibbles. This is before slot
   merging and facing conversion; it cannot establish a failed block without
   the replay, facing and hit timing. It does not cover analog stick movement.
 - **Scheduling:** compares the collected logical mask with the queued mask

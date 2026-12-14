@@ -151,7 +151,8 @@ public:
 
     // A pad read: the controller as it is, and what the game was shown.
     // Returns how many misses were written to `out`.
-    int Read(double ms, uint32_t down, uint32_t shown, Miss* out, int limit)
+    int Read(double ms, uint32_t down, uint32_t shown, Miss* out, int limit,
+             uint32_t discardedOpposite = 0)
     {
         Raw(ms, down);
         // A diagonal is a simultaneous pair, not just two individually seen bits.
@@ -162,7 +163,9 @@ public:
         // Dash-block reports: a quick reversal can latch both directions and
         // lose right to ApplySOCD's left priority without any button going missing.
         // Bits 12..15 represent samples with L+R, regardless of vertical input.
-        horizontalConflict_ = (shown & 0xC) == 0xC ? directions_ : 0;
+        horizontalConflict_ = ((shown | discardedOpposite) & 0xC) == 0xC ? directions_ : 0;
+        // Account for the intentionally superseded tap as a conflict, not a missing press.
+        owed_ &= ~discardedOpposite;
         directions_ = 1u << (down & 15);
         counters_.edges += __builtin_popcount(shown & ~shown_);
         const uint32_t merged = window_ & shown & shown_;

@@ -3020,6 +3020,7 @@ static void PublishSuggestionFrame(int32_t frame, uint32_t team, uint32_t padInp
             const uint32_t key = code > 0 && code < 0x60 ? keyOfCode[code] : 0;
             suggest.keys[action] = {static_cast<uint8_t>(key < 256 ? key : 0), inputs[action]};
         }
+        InputLatch_SetDirectionKeys(InputSuggestLogic::DirectionKeysOf(suggest.keys).key);
     }
     InputSuggest_PublishFrame(suggest);
 }

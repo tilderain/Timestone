@@ -35,13 +35,18 @@ void InputDropCheck_Raw(uint32_t user, uint16_t buttons, uint8_t leftTrigger, ui
 // Game thread, at the game's read of that controller: as it is, and as shown.
 void InputDropCheck_Read(uint32_t user, uint8_t triggerThreshold,
                          uint16_t rawButtons, uint8_t rawLeft, uint8_t rawRight,
-                         uint16_t shownButtons, uint8_t shownLeft, uint8_t shownRight);
+                         uint16_t shownButtons, uint8_t shownLeft, uint8_t shownRight,
+                         double readMs, bool continuing, uint16_t discardedOpposite);
 // Game thread, at a keyboard or DirectInput pad read: the latch's window.
 // firstLost is a virtual-key code or a button number, -1 if nothing was lost.
 enum class InputDropDevice : uint8_t { Keyboard, DirectInput };
 enum class InputDropWindow : uint8_t { Latched, AfterGap, Incomplete };
 void InputDropCheck_Events(InputDropDevice device, InputDropWindow window, uint32_t presses,
                            uint32_t lost, int firstLost, uint32_t readGapMs);
+// Game thread, at a keyboard or DirectInput pad read: a kept tap was dropped
+// for the opposite direction held at the read (input_latch_logic.h). XInput's
+// are counted from InputDropCheck_Read's discardedOpposite.
+void InputDropCheck_Restored(InputDropDevice device);
 // Game thread, at any device's read: presses the latch kept as one hold (let
 // go and pressed again between two reads; on a worn pad, switch bounce).
 void InputDropCheck_Merged(uint32_t count);

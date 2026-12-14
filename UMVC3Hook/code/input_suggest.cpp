@@ -281,7 +281,8 @@ void InputSuggest_Poll(uint32_t epoch, const Pad pads[4], const bool sampled[4],
             const InputSuggestDiRead& read = context.diPads[i];
             uint32_t hat = read.hat;
             const uint32_t buttons =
-                NextButtons(read.shown, read.end, events, Peek(read.device, events), &hat);
+                NextButtons(read.shown, read.end, events, Peek(read.device, events), &hat,
+                            read.decode);
             padInput |= Decode(read.decode, buttons, hat);
         }
         uint32_t keyboardInput = context.keyboardInput;
@@ -289,7 +290,7 @@ void InputSuggest_Poll(uint32_t epoch, const Pad pads[4], const bool sampled[4],
             const InputSuggestKeyboardRead& read = context.keyboard;
             keyboardInput = KeyboardInput(
                 NextKeys(read.shown, read.end, events, Peek(read.device, events),
-                         read.keyOfOffset),
+                         read.keyOfOffset, context.keys),
                 context.keys);
         }
         // The game may have read its devices while this was being worked
