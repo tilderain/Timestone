@@ -120,7 +120,9 @@ enum CreateRow {
     CREATE_MUSIC, CREATE_ADVANCED, CREATE_GO, CREATE_ROWS
 };
 // Rows of the ADVANCED SETTINGS panel the create screen opens.
-enum AdvancedRow { ADVANCED_CHAR_SELECT_ONLY, ADVANCED_REMATCH_TIMER, ADVANCED_ROWS };
+enum AdvancedRow {
+    ADVANCED_CHAR_SELECT_ONLY, ADVANCED_REMATCH_TIMER, ADVANCED_HOTKEYS, ADVANCED_ROWS
+};
 // Team-screen rows: preset selector, 3 x (character, assist, colour), entry, done.
 constexpr int kTeamRowPreset = 0;
 constexpr int kTeamRowFirstSlot = 1;
@@ -698,6 +700,7 @@ void LobbyUi::UpdateTop(const Input& input)
         createCursor_ = 0;
         prefs_.create.charSelectOnly = false; // advanced settings start off every time
         prefs_.create.noRematchTimer = false;
+        prefs_.create.allowHotkeys = false;
         if (!prefs_.create.name[0])
             snprintf(prefs_.create.name, sizeof(prefs_.create.name), "%.40s's Lobby",
                      service_.LocalName());
@@ -762,6 +765,7 @@ void LobbyUi::UpdateBrowse(const Input& input)
         createCursor_ = 0;
         prefs_.create.charSelectOnly = false; // advanced settings start off every time
         prefs_.create.noRematchTimer = false;
+        prefs_.create.allowHotkeys = false;
         if (!prefs_.create.name[0])
             snprintf(prefs_.create.name, sizeof(prefs_.create.name), "%.40s's Lobby",
                      service_.LocalName());
@@ -2738,10 +2742,15 @@ const char* LobbyUi::DrawCreate(Canvas& canvas) const
         }
         case CREATE_ADVANCED:
             // What is set in there, so it shows without opening the panel.
-            snprintf(value, sizeof(value), "%s",
-                     draft.charSelectOnly && draft.noRematchTimer ? "2 CHANGED"
-                     : draft.charSelectOnly ? "CHAR SELECT ONLY"
-                     : draft.noRematchTimer ? "NO REMATCH TIMER" : "OFF");
+            if (const int changed =
+                    draft.charSelectOnly + draft.noRematchTimer + HotkeysActive(draft);
+                changed > 1)
+                snprintf(value, sizeof(value), "%d CHANGED", changed);
+            else
+                snprintf(value, sizeof(value), "%s",
+                         draft.charSelectOnly ? "CHAR SELECT ONLY"
+                         : draft.noRematchTimer ? "NO REMATCH TIMER"
+                         : HotkeysActive(draft) ? "HOTKEYS" : "OFF");
             break;
         default:
             snprintf(value, sizeof(value), "%s", kVisibilityNames[static_cast<int>(draft.visibility) % 3]);
@@ -2794,9 +2803,22 @@ const char* LobbyUi::DrawCreate(Canvas& canvas) const
     }
     if (advancedOpen_) {
         DrawAdvancedMenu(canvas);
-        return editingRoom_
-            ? "Applies from the next match. Confirm APPLY CHANGES to keep it."
-            : "Players pick their teams on Character Select.";
+        // What the highlighted rule does. In a lobby that is already open the
+        // change is only a draft until APPLY CHANGES.
+        static const char* const kCreating[ADVANCED_ROWS] = {
+            "Players cannot start with a saved team: every match goes through Character Select.",
+            "Time to choose after a game. With 15 sec, a player who does not choose loses the seat.",
+            "In a match, either player can press F11 to restart, F8 for Character Select, [ ] for delay.",
+        };
+        static const char* const kEditing[ADVANCED_ROWS] = {
+            "Every match goes through Character Select. Confirm APPLY CHANGES to keep it.",
+            "15 sec to choose after a game, or no limit. Confirm APPLY CHANGES to keep it.",
+            "F11 restart, F8 Character Select, [ ] delay in a match. Confirm APPLY CHANGES to keep it.",
+        };
+        const int row = advancedCursor_ >= 0 && advancedCursor_ < ADVANCED_ROWS ? advancedCursor_ : 0;
+        if (row == ADVANCED_HOTKEYS && CreateDraft().visibility == Visibility::Public)
+            return "Hotkeys are for friends-only and private lobbies. Change the lobby type first.";
+        return (editingRoom_ ? kEditing : kCreating)[row];
     }
     if (textTarget_ == TextTarget::RoomName) return "Type a name, then confirm.";
     if (editingRoom_ && (createCursor_ == CREATE_SIZE || createCursor_ == CREATE_SLOTS))
@@ -3332,6 +3354,14 @@ void LobbyUi::UpdateAdvancedMenu(const Input& input)
     case ADVANCED_REMATCH_TIMER:
         draft.noRematchTimer = !draft.noRematchTimer;
         break;
+    case ADVANCED_HOTKEYS:
+        // Not for a public lobby (HotkeysActive): nothing to turn on there.
+        if (draft.visibility == Visibility::Public) {
+            Play(SFX_CANCEL);
+            return;
+        }
+        draft.allowHotkeys = !draft.allowHotkeys;
+        break;
     default:
         return;
     }
@@ -3356,6 +3386,7 @@ void LobbyUi::DrawAdvancedMenu(Canvas& canvas) const
         }
         const char* label = "";
         const char* value = "";
+        bool available = true;
         switch (row) {
         case ADVANCED_CHAR_SELECT_ONLY:
             label = "CHARACTER SELECT ONLY";
@@ -3366,13 +3397,23 @@ void LobbyUi::DrawAdvancedMenu(Canvas& canvas) const
             label = "REMATCH TIMER";
             value = draft.noRematchTimer ? "OFF" : "15 SEC";
             break;
+        case ADVANCED_HOTKEYS:
+            // F11, F8 and the delay keys in a match (FrameStepper_MidMatchChangesAllowed).
+            label = "ALLOW HOTKEYS";
+            // Not for a public lobby: grayed out there, with nothing to change.
+            available = draft.visibility != Visibility::Public;
+            value = !available ? "(Friend/Private Only)" : draft.allowHotkeys ? "ON" : "OFF";
+            break;
         default:
             break;
         }
-        p.Text(label, x + 48.0f, rowY, 0.86f, A_ML, selected ? kText : kDim);
+        p.Text(label, x + 48.0f, rowY, 0.86f, A_ML, !available ? kFaint : selected ? kText : kDim);
         const float valueX = x + w - 150.0f;
-        p.Text(value, valueX, rowY, 0.86f, A_MC, kText);
-        if (selected) DrawValueArrows(p, frame_, valueX, rowY, 80.0f);
+        // The note on a grayed-out row is wider than a value: it is drawn in
+        // full at the same size, ending at the panel's right margin.
+        if (!available) p.Text(value, x + w - 48.0f, rowY, 0.86f, A_MR, kFaint);
+        else p.Text(value, valueX, rowY, 0.86f, A_MC, kText);
+        if (selected && available) DrawValueArrows(p, frame_, valueX, rowY, 80.0f);
     }
 }
 

@@ -326,14 +326,15 @@ static void ScheduleNetplayDelay(int32_t delay)
     Controller_ScheduleDelayFrames(delay, GetNetplaySettingsEffectiveFrame());
 }
 
-// The mid-match restart (F11, the pause menu's Restart Match) and the delay
-// keys and buttons. Off in a room match for now: either player could restart
-// or re-time the match on the other at any moment. To come back as a room
-// setting; this is the one place to read it. Outside a room they stay.
+// The mid-match restart (F11, the pause menu's Restart Match), the character
+// select (F8) and the delay keys and buttons. Off in a room match unless its
+// host turned ALLOW HOTKEYS on: either player could restart the match on the
+// other at any moment. This is the one place to read it. Outside a room they
+// stay.
 extern "C" bool FrameStepper_MidMatchChangesAllowed()
 {
     // A lobby test build plays both sides on one machine, so they stay there.
-    return LocalLobby_Enabled() || !LobbyFlow_InRoomMatch();
+    return LocalLobby_Enabled() || !LobbyFlow_InRoomMatch() || LobbyFlow_RoomAllowsHotkeys();
 }
 
 // A restart the other player sent: the ones this player could have asked of

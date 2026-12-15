@@ -3411,6 +3411,14 @@ bool LobbyFlow_InRoomMatch()
     return g_enabled && (g_phase == Phase::Launching || g_phase == Phase::InMatch);
 }
 
+bool LobbyFlow_RoomAllowsHotkeys()
+{
+    // Not once the set is decided: the players are on their way back to the
+    // lobby, and a restart then would start a game the set does not have.
+    return g_enabled && g_service && g_service->Room().inRoom &&
+           lobby::HotkeysActive(g_service->Room().settings) && !g_setOver;
+}
+
 void LobbyFlow_EnterTitleFromLogo()
 {
     if (g_titleRequested) return;
@@ -3771,8 +3779,9 @@ bool LobbyFlow_BeginMatchCharSelect()
 {
     if (!g_enabled || g_phase != Phase::InMatch || g_charSelArea || !g_ui) return false;
     // Only from the result phase. The restart packet that asks for this comes
-    // from the other player: one sent in the middle of a game is not obeyed.
-    {
+    // from the other player: one sent in the middle of a game is not obeyed,
+    // unless the room allows the hotkeys (F8 does exactly that).
+    if (!LobbyFlow_RoomAllowsHotkeys()) {
         using GetInstance = uint64_t(__fastcall*)();
         const uint64_t action = reinterpret_cast<GetInstance>(_addr(0x140001A90))();
         const int32_t step = action ? *reinterpret_cast<int32_t*>(action + 0xD8) : 0;

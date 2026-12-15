@@ -190,6 +190,11 @@ private:
     int pendingRotation_ = -1;  // and the rotation rule
     int pendingCharSelectOnly_ = -1; // and CHARACTER SELECT ONLY
     int pendingNoRematchTimer_ = -1; // and REMATCH TIMER off
+    int pendingAllowHotkeys_ = -1;   // and ALLOW HOTKEYS
+    // The advanced settings last said to be active in the chat, as bits
+    // (AnnounceAdvanced); 0 on entering a room.
+    uint32_t announcedAdvanced_ = 0;
+    void AnnounceAdvanced();
     void RunQueue();
     int QueueLength(int slot) const;
     uint64_t handshakeOpponent_ = 0; // who the pre-match steps were taken with

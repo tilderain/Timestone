@@ -101,6 +101,10 @@ bool LobbyFlow_InRoomMatch();
 void LobbyFlow_OnResultPhase(int32_t winTeam);
 // False while a rematch must not be started from the result phase: the game
 // just finished has not been counted yet, or it decided the set.
+// The host of the room being played in turned ALLOW HOTKEYS on (advanced
+// settings) and the room is not public: F11, F8 and the delay keys work in
+// its matches.
+bool LobbyFlow_RoomAllowsHotkeys();
 bool LobbyFlow_AllowResultRestart();
 // True for a restart the other player may ask of this one in a room match:
 // what the two choices on the result screen come to, and nothing else.

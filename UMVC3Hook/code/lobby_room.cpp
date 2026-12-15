@@ -51,6 +51,9 @@ constexpr char kCharSelectOnlyKey[] = "cso";
 // Lobby data: "1" when the host turned the result menu's time limit off
 // (anything else is on, as in lobbies that never wrote it).
 constexpr char kNoRematchTimerKey[] = "nrt";
+// Lobby data: "1" when the host allowed the match hotkeys (anything else is
+// off, as in lobbies that never wrote it).
+constexpr char kAllowHotkeysKey[] = "hk";
 constexpr int kMaxBans = 64;
 constexpr int kMemberVersion = 7;
 constexpr uint8_t kChatText = 'C';       // lobby chat payload: 'C' + UTF-8
@@ -279,6 +282,27 @@ void SteamRoomService::PostSystemLine(const char* text)
     AddChat("", text, true);
 }
 
+// A line in the local chat naming the advanced settings in force, on entering
+// a room that has any and whenever the set of them changes to one that is not
+// empty. Nothing is said in a room without them.
+void SteamRoomService::AnnounceAdvanced()
+{
+    const RoomSettings& settings = room_.settings;
+    const uint32_t active = (settings.charSelectOnly ? 1u : 0) | (settings.noRematchTimer ? 2u : 0) |
+                            (HotkeysActive(settings) ? 4u : 0);
+    if (!room_.inRoom || active == announcedAdvanced_) return;
+    announcedAdvanced_ = active;
+    if (!active) return;
+    char line[kChatCapacity];
+    snprintf(line, sizeof(line), "Advanced settings active for this room: %s%s%s%s%s",
+             active & 1 ? "Character select only" : "",
+             (active & 1) && (active & 6) ? ", " : "",
+             active & 2 ? "No rematch timer" : "",
+             (active & 2) && (active & 4) ? ", " : "",
+             active & 4 ? "Hotkeys (F11, F8, [ ])" : "");
+    PostSystemLine(line);
+}
+
 // ---------------------------------------------------------------------------
 // Browsing and membership
 // ---------------------------------------------------------------------------
@@ -298,6 +322,7 @@ void SteamRoomService::Create(const RoomSettings& settings)
     pendingRotation_ = static_cast<int>(settings.rotation);
     pendingCharSelectOnly_ = settings.charSelectOnly ? 1 : 0;
     pendingNoRematchTimer_ = settings.noRematchTimer ? 1 : 0;
+    pendingAllowHotkeys_ = settings.allowHotkeys ? 1 : 0;
     SteamRoom_Create(ToSteamType(settings.visibility), settings.maxMembers, settings.slotCount,
                      settings.name);
 }
@@ -316,6 +341,7 @@ void SteamRoomService::Join(uint64_t roomId)
     pendingRotation_ = -1;
     pendingCharSelectOnly_ = -1;
     pendingNoRematchTimer_ = -1;
+    pendingAllowHotkeys_ = -1;
     SteamLobby_Join(roomId);
 }
 
@@ -439,6 +465,12 @@ void SteamRoomService::ApplySettings(const RoomSettings& settings)
         room_.settings.noRematchTimer = settings.noRematchTimer; // Steam echoes it back later
         HookLog("LobbyRoom: host set no rematch timer %d\n", settings.noRematchTimer ? 1 : 0);
         note("%s", settings.noRematchTimer ? "Rematch timer off" : "Rematch timer on");
+    }
+    if (settings.allowHotkeys != room_.settings.allowHotkeys) {
+        SteamRoom_SetData(kAllowHotkeysKey, settings.allowHotkeys ? "1" : "0");
+        room_.settings.allowHotkeys = settings.allowHotkeys; // Steam echoes it back later
+        HookLog("LobbyRoom: host set allow hotkeys %d\n", settings.allowHotkeys ? 1 : 0);
+        note("%s", settings.allowHotkeys ? "Hotkeys allowed" : "Hotkeys off");
     }
     if (!changes[0]) return;
     // The notice comes back through the chat like everyone's.
@@ -960,6 +992,7 @@ void SteamRoomService::RefreshRoom()
                                                   : Rotation::WinnerStays;
     next.settings.charSelectOnly = SteamRoom_GetData(kCharSelectOnlyKey)[0] == '1';
     next.settings.noRematchTimer = SteamRoom_GetData(kNoRematchTimerKey)[0] == '1';
+    next.settings.allowHotkeys = SteamRoom_GetData(kAllowHotkeysKey)[0] == '1';
     next.music = atoi(SteamRoom_GetData(kMusicKey));
     if (FindMusicTrack(next.music) < 0) next.music = kMusicDefault;
 
@@ -1168,6 +1201,7 @@ void SteamRoomService::RefreshRoom()
         liveAdvertised_ = anyLive;
     }
     room_ = next;
+    AnnounceAdvanced();
 }
 
 bool SteamRoomService::FindPairing(MatchPairing& pairing) const
@@ -1271,6 +1305,7 @@ void SteamRoomService::Pump()
         knownMemberCount_ = 0;
         chatCount_ = 0;
         chatHead_ = 0;
+        announcedAdvanced_ = 0;
         liveAdvertised_ = false;
         PublishLocal();
         RefreshRoom();
@@ -1310,6 +1345,11 @@ void SteamRoomService::Pump()
             room_.settings.noRematchTimer = pendingNoRematchTimer_ != 0;
         }
         pendingNoRematchTimer_ = -1;
+        if (pendingAllowHotkeys_ >= 0) {
+            SteamRoom_SetData(kAllowHotkeysKey, pendingAllowHotkeys_ ? "1" : "0");
+            room_.settings.allowHotkeys = pendingAllowHotkeys_ != 0;
+        }
+        pendingAllowHotkeys_ = -1;
         HookLog("LobbyRoom: entered room %llu (%d members)\n",
                 static_cast<unsigned long long>(room_.id), room_.memberCount);
     }

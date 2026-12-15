@@ -179,7 +179,21 @@ struct RoomSettings {
     // keeps the seat. Host only, off for every new lobby (the 15 seconds run),
     // changeable later; read when the menu is up, so it applies at once.
     bool noRematchTimer;
+    // The match hotkeys work in this lobby's matches, for both players: F11
+    // restarts the match, F8 goes to character select, [ and ] change the
+    // player's own input delay. Host only, off for every new lobby,
+    // changeable later; read when a key is pressed, so it applies at once.
+    // Never in a public lobby, whatever this says: see HotkeysActive.
+    bool allowHotkeys;
 };
+
+// ALLOW HOTKEYS counts in friends-only and private lobbies only. Either
+// player can restart a game they are losing with them (it is then not
+// counted), which is for people who know each other.
+inline bool HotkeysActive(const RoomSettings& settings)
+{
+    return settings.allowHotkeys && settings.visibility != Visibility::Public;
+}
 
 struct RoomState {
     bool inRoom;

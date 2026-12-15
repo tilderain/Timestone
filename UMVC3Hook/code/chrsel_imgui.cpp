@@ -934,11 +934,18 @@ void ChrSelImGui_Update()
             CommitSelection();
     }
 
-    // Off in a room match with the other mid-match changes: this selector
-    // restarts the match for both players. To be routed to the real character
-    // select as a room option later.
+    // Off in a room match with the other mid-match changes, unless the room
+    // allows the hotkeys: this restarts the match for both players.
     if (!FrameStepper_MidMatchChangesAllowed())
         return;
+
+    // A room match goes to the game's own character select, shared by both
+    // players; this selector and its randomizer are for matches outside one.
+    if (LobbyFlow_InRoomMatch()) {
+        if (KeyPressed(VK_F8))
+            FrameStepper_RequestSelectRestart();
+        return;
+    }
 
     if (KeyPressed(VK_F8) && !g_open)
         RequestOpen();
@@ -1021,6 +1028,9 @@ bool ChrSelImGui_Open()
         return true;
     if (!FrameStepper_MidMatchChangesAllowed())
         return false;
+    // The pause menu's Character Select in a room match: the game's own.
+    if (LobbyFlow_InRoomMatch())
+        return FrameStepper_RequestSelectRestart();
     if (!CanOpenSelector()) {
         SetStatus("Roster selector is only available during synchronized fighting");
         return false;
