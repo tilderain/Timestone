@@ -119,6 +119,10 @@ def build_host():
         return
     wanted = [os.environ['HOST_CXX']] if os.environ.get('HOST_CXX') else ['c++', 'g++', 'clang++']
     compiler = next((name for name in wanted if shutil.which(name)), None)
+    if not compiler and os.path.exists(HOST):
+        print('no C++ compiler found: using the %s that is there, which may be older than the screen code'
+              % os.path.basename(HOST))
+        return
     if not compiler:
         sys.exit('no C++ compiler found (%s): the editor compiles the lobby screen code to draw it.\n'
                  'On Windows install MinGW-w64, for instance w64devkit or MSYS2, put its bin folder\n'
