@@ -4,6 +4,7 @@
 #include "exception.h"
 #include "sanitize_log.h"
 #include "thread_watch.h" // THREAD_WATCH
+#include "generator_tail_watch.h" // TEMPORARY: see that file.
 #include "environment_log.h"
 #include "log_upload.h"
 #include "framestepper.h"
@@ -1353,6 +1354,8 @@ LONG HandleException(PEXCEPTION_POINTERS info, bool catastrophicOnly, const char
             EnvironmentLog_GameHeaps(heaps, sizeof(heaps));
             std::fprintf(file, "game heaps, MB in use/peak/capacity: %s\n", heaps);
         }
+        // TEMPORARY (2026-12-14): remove with generator_tail_watch.cpp.
+        GeneratorTailWatch_WriteReport(file);
         std::fprintf(file,
             "RIP=0x%016llX RSP=0x%016llX RBP=0x%016llX\n"
             "RAX=0x%016llX RBX=0x%016llX RCX=0x%016llX RDX=0x%016llX\n"

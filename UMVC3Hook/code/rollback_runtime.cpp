@@ -8,6 +8,7 @@
 #include "netplay.h"
 #include "gameplay_hooks.h"
 #include "share_pose.h"
+#include "generator_tail_watch.h" // TEMPORARY: see that file.
 #include <atomic>
 
 extern void HookLog(const char* fmt, ...);
@@ -1061,6 +1062,10 @@ void Rollback_InitNativeNullGuards()
         GameplayHooks_QueueEnable((LPVOID)_addr(0x140898730)) == MH_OK)) {
         HookLog("Rollback: FAILED to install headless particle-model update filter\n");
     }
+
+    // TEMPORARY (2026-12-14): remove with generator_tail_watch.cpp once the
+    // crash at umvc3.exe+0x8361D0 / +0x4CB374 is gone from the reports.
+    GeneratorTailWatch_Install();
 
     if (SHARE_POSE_MODE != SharePoseMode::Off) {
         const bool parent = GameplayHooks_Create((LPVOID)_addr(0x14010D370), (LPVOID)&hkShareParentFrame,
