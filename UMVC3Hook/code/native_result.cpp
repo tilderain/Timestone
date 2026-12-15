@@ -17,6 +17,7 @@ extern void HookLog(const char* fmt, ...);
 // (controller.cpp): the same on both players' machines and a spectator's.
 extern "C" bool Controller_TimelineSkipPressed();
 extern "C" void Controller_CaptureSkipInput();
+extern "C" bool Pad_SlotIsXInputTwin(uint64_t pad, uint32_t slot);
 
 namespace resultmenu {
 namespace {
@@ -58,6 +59,16 @@ constexpr uintptr_t SPAD_GET_DECIDE_MASK = 0x140001A70; // (sPad) -> mask
 constexpr uintptr_t SMVC3MANAGER_INSTANCE_PTR = 0x140D510A0;
 constexpr size_t MANAGER_PAD_ASSIGN = 0x140; // int32_t[4], pad slot per player index
 constexpr int kPadSlots = 4;
+// sPad (doc/pad.md). The getters above answer with the keyboard, not the
+// hardware, for the slot player 1 is mapped to while the source byte is 0;
+// only a press on that one slot sets the byte.
+constexpr uintptr_t SPAD_INSTANCE_PTR = 0x140E174B8;
+constexpr size_t SPAD_SLOT_BASE = 0x58;
+constexpr size_t SPAD_SLOT_STRIDE = 0x2E0;
+constexpr size_t SPAD_SLOT_ACTIVE = 0x08;
+constexpr size_t SPAD_SLOT_KIND = 0x0B;     // 0 none, 2 DirectInput, others XInput
+constexpr size_t SPAD_SLOT_BUTTONS = 0x164; // held
+constexpr size_t SPAD_INPUT_SOURCE = 0xC30; // 0 player 1 from the keyboard, 1 from the pad
 
 // The menu's two cues, the same for either player: uMenuSubBase__playCursorSe
 // (0x1403F7920) and uMenuSubBase__playDecideSe (0x14032A7F0), bank 1.
@@ -198,22 +209,50 @@ uint32_t DecideMask()
     return pad ? Native<GetMask>(SPAD_GET_DECIDE_MASK)(pad) : 0;
 }
 
-// A read of the local player's pad, whichever player index they are. In a
-// match the pad table maps index 1 to the second hardware slot, where a
-// netplay client has nothing; as in the battle itself, the local player is
-// whoever is at this machine, on any slot.
+// A slot with a controller on it that is read: not the DirectInput side of
+// one XInput has too, which is the same pad with another button layout
+// (controller.cpp).
+const uint8_t* ReadableSlot(uint64_t pad, int slot)
+{
+    const uint8_t* slotObject =
+        reinterpret_cast<const uint8_t*>(pad + SPAD_SLOT_BASE + slot * SPAD_SLOT_STRIDE);
+    if (!slotObject[SPAD_SLOT_ACTIVE] || !slotObject[SPAD_SLOT_KIND] ||
+        Pad_SlotIsXInputTwin(pad, static_cast<uint32_t>(slot)))
+        return nullptr;
+    return slotObject;
+}
+
+// A read of the local player's input, whichever player index they are: every
+// controller, and the keyboard. In a match the pad table maps each index to
+// one hardware slot; as in the battle itself, the local player is whoever is
+// at this machine, on any slot. The source byte is held on "pad" for the
+// controllers: left alone, player 1's slot answered with the keyboard on
+// every pass, and a pad anywhere but the slot the byte follows did nothing
+// (reported 2026-12-13: only the keyboard could choose REMATCH).
 uint64_t LocalRead(PadRead original, void* self, uint32_t player)
 {
     const uint64_t manager = *reinterpret_cast<uint64_t*>(_addr(SMVC3MANAGER_INSTANCE_PTR));
-    if (!manager || player >= kPadSlots) return original(self, player);
+    const uint64_t pad = *reinterpret_cast<uint64_t*>(_addr(SPAD_INSTANCE_PTR));
+    if (!manager || !pad || player >= kPadSlots) return original(self, player);
     int32_t* pads = reinterpret_cast<int32_t*>(manager + MANAGER_PAD_ASSIGN);
-    const int32_t saved = pads[player];
+    uint8_t& source = *reinterpret_cast<uint8_t*>(pad + SPAD_INPUT_SOURCE);
+    const int32_t saved = pads[player], savedFirst = pads[0];
+    const uint8_t savedSource = source;
     uint64_t value = 0;
+    source = 1;
     for (int slot = 0; slot < kPadSlots; ++slot) {
+        if (!ReadableSlot(pad, slot)) continue;
         pads[player] = slot;
         value |= original(self, player);
     }
+    // The keyboard: player 1's slot with the source on "keyboard".
+    source = 0;
+    pads[0] = 0;
+    pads[player] = 0;
+    value |= original(self, player);
+    source = savedSource;
     pads[player] = saved;
+    pads[0] = savedFirst;
     return value;
 }
 
@@ -387,26 +426,32 @@ ChoiceInput g_originalChoiceInput = nullptr;
 void __fastcall Hook_ChoiceInput(void* window)
 {
     const uint64_t manager = *reinterpret_cast<uint64_t*>(_addr(SMVC3MANAGER_INSTANCE_PTR));
+    const uint64_t pad = *reinterpret_cast<uint64_t*>(_addr(SPAD_INSTANCE_PTR));
     const uint32_t player = Field<uint32_t>(window, CHOICE_WINDOW_PAD_NO);
-    if (!g.active || g.watching || !manager || !MenuUp() || player >= kPadSlots ||
+    if (!g.active || g.watching || !manager || !pad || !MenuUp() || player >= kPadSlots ||
         static_cast<int>(player) != g.localTeam) {
         g_originalChoiceInput(window);
         return;
     }
     int32_t* pads = reinterpret_cast<int32_t*>(manager + MANAGER_PAD_ASSIGN);
+    uint8_t& source = *reinterpret_cast<uint8_t*>(pad + SPAD_INPUT_SOURCE);
     const int32_t saved = pads[player];
-    // The slot with something held on it; the first one when all are idle.
-    int32_t slot = 0;
+    const uint8_t savedSource = source;
+    // The controller with something held on it, read as a pad whatever the
+    // source byte says. With all of them idle, player 1's slot: the keyboard's.
+    int32_t slot = pads[0] >= 0 && pads[0] < kPadSlots ? pads[0] : 0;
     for (int candidate = 0; candidate < kPadSlots; ++candidate) {
-        pads[player] = candidate;
-        if (g_originalInput(g.score, player) || g_originalAnalog(g.score, player)) {
-            slot = candidate;
-            break;
-        }
+        const uint8_t* slotObject = ReadableSlot(pad, candidate);
+        if (!slotObject || !*reinterpret_cast<const uint32_t*>(slotObject + SPAD_SLOT_BUTTONS))
+            continue;
+        slot = candidate;
+        source = 1;
+        break;
     }
     pads[player] = slot;
     g_originalChoiceInput(window);
     pads[player] = saved;
+    source = savedSource;
 }
 
 // A rollback that reaches back over the frame the result screen is created on

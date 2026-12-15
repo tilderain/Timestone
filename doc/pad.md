@@ -179,6 +179,16 @@ read this way; the host went through the native getter and gate (report of
 2026-11-25: a player could play as P2 and not as P1 in the same session).
 Offline routing is unchanged.
 
+The result menu of a room match (`native_result.cpp`, `LocalRead`) goes
+through the native menu getters (`0x1402B3B80` trigger, `0x1402B3950` repeat,
+`0x1402B3700` held), pointing the local player's index at each slot in turn.
+All three have the keyboard gate above, so for the player on index 0 every
+pass was the keyboard while the byte was 0, and only a press on the slot the
+byte follows set it (reported 2026-12-13: REMATCH only from the keyboard).
+Since 2026-12-14 the byte is held on 1 for the slot passes and one more pass
+with it on 0 reads the keyboard; the "return to the main menu?" pop-up picks
+its slot from the held buttons the same way. Built, not run.
+
 `0x1402B3950` is a related getter that reads object-relative `+0x1D0` instead of
 `+0x1BC` and uses an alternate keyboard translator. Intro code that calls this
 family should not be described as reading the same field without checking the
