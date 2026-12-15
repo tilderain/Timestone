@@ -74,6 +74,30 @@ def _read_text(path):
         return ''
 
 
+def _windows_steam_folders():
+    """Where Steam is installed on Windows: what the registry says, then the
+    usual places."""
+    folders = []
+    try:
+        import winreg
+        for root, key, name in (
+                (winreg.HKEY_CURRENT_USER, r'Software\Valve\Steam', 'SteamPath'),
+                (winreg.HKEY_LOCAL_MACHINE, r'SOFTWARE\WOW6432Node\Valve\Steam', 'InstallPath'),
+                (winreg.HKEY_LOCAL_MACHINE, r'SOFTWARE\Valve\Steam', 'InstallPath')):
+            try:
+                with winreg.OpenKey(root, key) as handle:
+                    folders.append(os.path.normpath(winreg.QueryValueEx(handle, name)[0]))
+            except OSError:
+                pass
+    except ImportError:
+        pass
+    for variable in ('ProgramFiles(x86)', 'ProgramFiles'):
+        base = os.environ.get(variable)
+        if base:
+            folders.append(os.path.join(base, 'Steam'))
+    return folders
+
+
 def find_game():
     """The folder holding umvc3.exe, or None: looked for the way the Linux
     installer does (tools/timestone_install_linux.cpp), in every Steam
@@ -91,17 +115,21 @@ def find_game():
             add(os.path.dirname(here))
             break
         here = os.path.dirname(here)
+    steams = []
     home = os.environ.get('HOME', '')
     if home:
         for place in ('.steam/steam', '.local/share/Steam',
                       '.var/app/com.valvesoftware.Steam/.local/share/Steam',  # Flatpak
                       'snap/steam/common/.local/share/Steam',                 # Snap
                       '.steam/root'):
-            steam = os.path.join(home, place)
-            add(steam)
-            for listing in ('config/libraryfolders.vdf', 'steamapps/libraryfolders.vdf'):
-                for path in _vdf_values(_read_text(os.path.join(steam, listing)), 'path'):
-                    add(path)
+            steams.append(os.path.join(home, place))
+    if os.name == 'nt':
+        steams += _windows_steam_folders()
+    for steam in steams:
+        add(steam)
+        for listing in ('config/libraryfolders.vdf', 'steamapps/libraryfolders.vdf'):
+            for path in _vdf_values(_read_text(os.path.join(steam, listing)), 'path'):
+                add(path)
     for library in libraries:
         apps = os.path.join(library, 'steamapps')
         manifest = _read_text(os.path.join(apps, 'appmanifest_%s.acf' % STEAM_APP_ID))
