@@ -269,7 +269,7 @@ int main() {
         hook = source[source.index("static void(__fastcall* oRenderGpuFence)"):
                       source.index("using RetireTiming")]
         header = (ROOT / "UMVC3Hook/code/lag_diagnostics.h").read_text()
-        self.assertIn("inline constexpr NativeSli NATIVE_SLI = NativeSli::Off;", header)
+        self.assertIn("inline constexpr NativeSli NATIVE_SLI = NativeSli::On;", header)
         for mode in ("Config", "Off", "On"):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
                 cpp = Path(tmp) / "fence.cpp"

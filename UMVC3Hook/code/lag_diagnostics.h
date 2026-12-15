@@ -10,9 +10,9 @@ inline constexpr bool lagTest = false;
 // The game's GRAPHICS/SLI setting. On, the renderer skips its GPU fence (the
 // wait for the graphics card to finish a frame before it is presented): the
 // game can then run ahead of the card and frames queue in the driver. Forced
-// off here, so the fence always runs; Config leaves the game's own setting.
+// on here, so the fence never runs; Config leaves the game's own setting.
 enum class NativeSli { Config, Off, On };
-inline constexpr NativeSli NATIVE_SLI = NativeSli::Off;
+inline constexpr NativeSli NATIVE_SLI = NativeSli::On;
 
 enum class LagMetric : unsigned {
     Frame, Native, Pacing, InputWait, BenchmarkUpdate, BenchmarkBegin,
