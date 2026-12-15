@@ -68,7 +68,7 @@ constexpr int kStageAny = -1;
 // otherwise delay frames + 1.
 constexpr int kDelayPickNone = -1;
 constexpr int kDelayPickAuto = 0;
-constexpr int kMaxDelayPick = 7; // delay 6
+constexpr int kMaxDelayPick = 9; // delay 8
 constexpr uint8_t kHealthUnknown = 255;
 
 // What happens to the two players when a set ends and others are queued for

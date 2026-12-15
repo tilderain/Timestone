@@ -10,18 +10,19 @@ namespace {
 
 // Settings-screen rows, all the plugin's own settings (SettingsSource).
 enum SettingsRow {
-    SETTINGS_RESOLUTION, SETTINGS_FULLSCREEN, SETTINGS_VSYNC, SETTINGS_ROUTING, SETTINGS_NET_STATS,
+    SETTINGS_RESOLUTION, SETTINGS_FULLSCREEN, SETTINGS_VSYNC, SETTINGS_ROUTING, SETTINGS_DELAY,
+    SETTINGS_NET_STATS,
     SETTINGS_SPECTATOR, SETTINGS_SCORE, SETTINGS_TEXT_FILTER, SETTINGS_DISCORD,
     SETTINGS_PAIN_VOICE, SETTINGS_AUTO_UPLOAD,
     SETTINGS_ROWS
 };
 constexpr Setting kSettingsRowSource[SETTINGS_ROWS] = {
     Setting::Count, Setting::Fullscreen, Setting::Vsync, Setting::RelayOnly, Setting::Count,
-    Setting::Count, Setting::ScoreDisplay, Setting::TextFilter, Setting::DiscordPresence,
+    Setting::Count, Setting::Count, Setting::ScoreDisplay, Setting::TextFilter, Setting::DiscordPresence,
     Setting::PainVoiceFix, Setting::AutoUploadLogs};
 // The rows that are a Level, and what each calls its values (0, 1, 2).
 constexpr Level kSettingsRowLevel[SETTINGS_ROWS] = {
-    Level::Count, Level::Count, Level::Count, Level::Count, Level::NetStats,
+    Level::Count, Level::Count, Level::Count, Level::Count, Level::Count, Level::NetStats,
     Level::SpectatorOverlay, Level::Count, Level::Count, Level::Count, Level::Count, Level::Count};
 // Rows on screen at once: the rest are scrolled to, and a bar on the panel's
 // right edge shows where the window is in the list.
@@ -156,8 +157,9 @@ void LobbyUi::UpdateResolutionList(const Input& input)
     Play(SFX_CONFIRM);
 }
 
-// RESOLUTION opens a list. Every other row is one of two values: left, right
-// and confirm all flip it, and it takes effect at once.
+// RESOLUTION opens a list. DEFAULT DELAY and the levels step through their
+// values. Every other row is one of two: left, right and confirm all flip
+// it, and it takes effect at once.
 void LobbyUi::UpdateSettings(const Input& input)
 {
     // The scroll bar's thumb glides to where the window went.
@@ -202,6 +204,16 @@ void LobbyUi::UpdateSettings(const Input& input)
         return;
     }
     if (!input.left && !input.right && !input.confirm) return;
+    if (settingsCursor_ == SETTINGS_DELAY) {
+        // AUTO, then 0 up to the highest delay; it goes round at either end.
+        const int count = kMaxDelayPick + 1;
+        const int pick = prefs_.delayPick >= kDelayPickAuto && prefs_.delayPick < count
+            ? prefs_.delayPick : kDelayPickAuto;
+        prefs_.delayPick = (pick + (input.left ? count - 1 : 1)) % count;
+        prefsDirty_ = true;
+        Play(SFX_MOVE);
+        return;
+    }
     if (const Level level = kSettingsRowLevel[settingsCursor_]; level != Level::Count) {
         // Shown as FULL, COMPACT, OFF: right goes down the list, as F3 does.
         const int next = (SettingLevel(level) + (input.left ? 1 : 2)) % 3;
@@ -265,11 +277,14 @@ const char* LobbyUi::DrawSettings(Canvas& canvas) const
     }
 
     const char* const labels[SETTINGS_ROWS] = {"RESOLUTION", "FULLSCREEN", "VSYNC",
-                                               "STEAM ROUTING", "NETWORK STATS",
+                                               "STEAM ROUTING", "DEFAULT DELAY",
+                                               "NETWORK STATS",
                                                "SPECTATOR OVERLAY", "SCORE DISPLAY",
                                                "CHAT FILTER", "DISCORD RICH PRESENCE",
                                                "PAIN VOICE FIX", "AUTO UPLOAD LOGS"};
-    char resolution[32] = "-";
+    char resolution[32] = "-", delay[8] = "AUTO";
+    if (prefs_.delayPick > kDelayPickAuto && prefs_.delayPick <= kMaxDelayPick)
+        snprintf(delay, sizeof(delay), "%d", prefs_.delayPick - 1);
     int width = 0, height = 0;
     if (settings_.resolution && settings_.resolution(-1, &width, &height))
         snprintf(resolution, sizeof(resolution), "%dx%d", width, height);
@@ -287,6 +302,7 @@ const char* LobbyUi::DrawSettings(Canvas& canvas) const
         else if (row == SETTINGS_RESOLUTION) value = resolution;
         else if (row == SETTINGS_ROUTING)
             value = SettingOn(Setting::RelayOnly) ? "RELAY ONLY" : "AUTOMATIC";
+        else if (row == SETTINGS_DELAY) value = delay;
         else if (const Level level = kSettingsRowLevel[row]; level != Level::Count)
             value = kLevelNames[static_cast<int>(level)][SettingLevel(level)];
         else {
@@ -313,12 +329,13 @@ const char* LobbyUi::DrawSettings(Canvas& canvas) const
         "Fill the screen, or play in a window.",
         "On makes frame pacing consistent in exchange for adding input lag.",
         "Relay only hides your IP from your opponent. Automatic can be faster.",
+        "Set the default delay offered to you before a match.",
         "Ping, delay and rollback shown during a match. F3 changes it in a match too.",
         "What is drawn over a match you are watching. F3 changes it while watching too.",
         "The set score shown at the top while you play. F4 changes it in a match too.",
         "Go to Steam settings->Friends & Chat->Chat Filtering to change.",
         "Displays joinable lobby, and match stats on Discord profile.",
-        "Restores the character pain sound from the Xbox 360 version.",
+        "Restores the pain sounds from the Xbox 360 version. Ah, ah, DAMMIT.",
         "Sends the game log on exit and the crash log on a crash. Names and Steam IDs are removed.",
     };
     if (!SettingAvailable(kSettingsRowSource[settingsCursor_]))

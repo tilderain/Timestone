@@ -723,6 +723,10 @@ UiPrefs LoadPrefs()
     prefs.create.music = GetPrivateProfileIntA("Lobby", "RoomMusic", lobby::kMusicDefault, path);
     if (lobby::FindMusicTrack(prefs.create.music) < 0) prefs.create.music = lobby::kMusicDefault;
     prefs.muteMusic = GetPrivateProfileIntA("Lobby", "MuteMusic", 0, path) != 0;
+    // -1 is AUTO, otherwise the delay itself.
+    const int preferredDelay = GetPrivateProfileIntA("Lobby", "PreferredDelay", -1, path);
+    prefs.delayPick = preferredDelay >= 0 && preferredDelay < lobby::kMaxDelayPick
+        ? preferredDelay + 1 : lobby::kDelayPickAuto;
     prefs.debugReplays = GetPrivateProfileIntA("Lobby", "DebugReplays", 0, path) != 0;
     return prefs;
 }
@@ -751,6 +755,7 @@ void SavePrefs(const UiPrefs& prefs)
         {"Lobby", "RoomVisibility", std::to_string(static_cast<int>(prefs.create.visibility))},
         {"Lobby", "RoomMusic", std::to_string(prefs.create.music)},
         {"Lobby", "MuteMusic", prefs.muteMusic ? "1" : "0"},
+        {"Lobby", "PreferredDelay", std::to_string(prefs.delayPick - 1)},
         {"Lobby", "RoomFirstTo", std::to_string(prefs.create.firstTo)},
         {"Lobby", "RoomRotation", std::to_string(static_cast<int>(prefs.create.rotation))},
     };
@@ -1698,27 +1703,31 @@ uint32_t SelectRerollMask(int localTeam)
     return localTeam == 0 ? mine | (theirs << 3) : theirs | (mine << 3);
 }
 
-// Player 1 owns the match parameters: netplay settings from measured ping,
-// both rosters as published in the room, and the stage. This mirrors what the
-// launcher's host sends before it starts the game.
-bool SendLaunchAsHost()
+// The local player's input delay for the match that is starting: their own
+// pick, where "Auto" is worked out from the ping measured on this connection
+// (up since both players accepted the match: the figure the prompt showed).
+// The other player's pick plays no part. Each side runs its own delay.
+int32_t LocalMatchDelay()
 {
-    int32_t delay = 2, rollback = 7;
-    // "Auto" is the ping measured on this connection, which has been up since
-    // both players accepted the match: the same figure the prompt showed.
+    int32_t delay = 2, rollback = 0;
     const uint32_t rtt = SteamTransport_GetRTT();
     LaunchMenu_GetAutomaticNetplaySettings(rtt, &delay, &rollback);
-    // The players' own delay picks. Both run the same delay, so the higher
-    // pick is used (a player who asked for more must not get less); "Auto"
-    // stands for the value measured from the ping. The rollback window is
-    // the same in every match.
-    const auto wanted = [&](int pick) { return pick > kDelayPickAuto ? pick - 1 : delay; };
-    delay = std::max(wanted(g_pairing.localDelayPick), wanted(g_pairing.opponentDelayPick));
-    rollback = kNetplayRollbackFrames;
-    HookLog("LobbyFlow: delay picks local=%d opponent=%d measured ping=%u ms -> %dD/%dR\n",
-            g_pairing.localDelayPick, g_pairing.opponentDelayPick, rtt, delay, rollback);
+    if (g_pairing.localDelayPick > kDelayPickAuto) delay = g_pairing.localDelayPick - 1;
+    HookLog("LobbyFlow: delay picks local=%d opponent=%d measured ping=%u ms -> local delay %d\n",
+            g_pairing.localDelayPick, g_pairing.opponentDelayPick, rtt, delay);
+    return delay;
+}
+
+// Player 1 owns the match parameters: both rosters as published in the room,
+// and the stage. This mirrors what the launcher's host sends before it starts
+// the game. The rollback window is the same in every match.
+bool SendLaunchAsHost()
+{
+    const uint32_t rtt = SteamTransport_GetRTT();
+    const int32_t delay = LocalMatchDelay(), rollback = kNetplayRollbackFrames;
     ApplyNetplaySettings(delay, rollback);
 
+    // Player 2 takes the rollback window from this; the delay is only told.
     DelayPacket settings = {};
     settings.type = PACKET_DELAY;
     settings.delay = delay;
@@ -2310,9 +2319,10 @@ bool PumpHandshake(bool bothReady)
             if (settings.delay >= 0 && settings.delay <= 15 && settings.rollbackFrames >= 0 &&
                 settings.rollbackFrames <= 16 &&
                 (settings.delay != 0 || settings.rollbackFrames != 0)) {
-                ApplyNetplaySettings(settings.delay, settings.rollbackFrames);
-                HookLog("LobbyFlow: applied P1 netplay settings %dD/%dR\n", settings.delay,
-                        settings.rollbackFrames);
+                const int32_t delay = LocalMatchDelay();
+                ApplyNetplaySettings(delay, settings.rollbackFrames);
+                HookLog("LobbyFlow: own delay %d, P1's rollback window %d (P1 plays at delay %d)\n",
+                        delay, settings.rollbackFrames, settings.delay);
             }
         } else if (type == PACKET_SET_FORMAT &&
                    event.packet->dataLength == sizeof(SetFormatPacket)) {

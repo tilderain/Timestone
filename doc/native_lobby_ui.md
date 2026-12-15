@@ -713,9 +713,14 @@ clients derive the same step (`LobbyUi::HandshakeStep`):
    plays it through `sGSound__playOrdinaryVoice` `0x1402AAC40`. If that bank
    is not loaded in the title area the decide cue plays instead; the log line
    `LobbyNative: match-found cue` says which. **Unverified in game.**
-2. **Input delay** (20 s, then the highlighted value). AUTO or 0..6, with the
-   other player's pick shown once they have chosen. Both players run one
-   delay, so player 1 uses the higher of the two picks (`SendLaunchAsHost`).
+2. **Input delay** (20 s, then the highlighted value). AUTO or 0..8, with the
+   other player's pick shown once they have chosen. The highlight starts on
+   the player's DEFAULT DELAY setting (`[Lobby] PreferredDelay`, -1 for
+   AUTO). Each player plays at their own pick (`LocalMatchDelay`): the two
+   sides are not kept at one delay, and a delay changed during a match is not
+   sent to the other player. For that the neutral frames a game starts on are
+   the same count on both sides whatever the delay (`NeutralStartFrames`,
+   controller.cpp).
    AUTO is shown with its number, e.g. `AUTO (2)`, worked out from the ping
    **measured between the two players**: the match connection is opened as
    soon as both seats are taken (`FindPairing` pairs on being seated, before

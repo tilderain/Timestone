@@ -41,6 +41,9 @@ struct UiPrefs {
     int stage;       // preferred stage: a game stage id or kStageAny
     RoomSettings create;
     bool muteMusic;  // in someone else's lobby: do not play its music
+    // DEFAULT DELAY: where the pre-match delay pick starts. kDelayPickAuto,
+    // or a delay + 1 (lobby_model.h).
+    int delayPick;
     // Temporary: REPLAYS is on the top menu ([Lobby] DebugReplays=1 in
     // Timestone.ini). Read only, never saved; goes when REPLAYS is back.
     bool debugReplays;

@@ -281,13 +281,23 @@ static struct RemoteSuggestion {
 static struct { int32_t target; uint32_t input; } g_suggestionsToCheck[8];
 static uint32_t g_suggestionsToCheckNext = 0;
 
+// The frames a game starts on with neutral input on both sides, for which no
+// packet is needed. Each player has their own input delay, so this cannot
+// follow the local one: both sides must agree on which frames these are.
+// Nothing is captured before them, so whatever the delay, the first input
+// either side queues is for a later frame.
+static int32_t NeutralStartFrames()
+{
+    return kMaxInputDelay + g_rollbackFrames;
+}
+
 static bool IsFrameConfirmed(int32_t frame)
 {
     if (frame < 0) return false;
     // A spectator only ever simulates frames whose inputs are final.
     if (Spectate_IsViewing()) return true;
     // Both peers use neutral startup input; no packet is needed to confirm it.
-    if (frame <= g_delayFrames + g_rollbackFrames) return true;
+    if (frame <= NeutralStartFrames()) return true;
     return g_confirmedFrame[frame % RING_SIZE] == frame;
 }
 
@@ -1287,7 +1297,7 @@ static uint32_t ResolveTimelineInput(FrameInputRemapContext* context,
             resolved = isLocal ? g_recordedLocalInput[idx] : g_usedRemoteInput[idx];
     } else if (!isLocal) {
         resolved = g_usedRemoteInput[idx];
-    } else if (context->frame <= g_delayFrames + g_rollbackFrames) {
+    } else if (context->frame <= NeutralStartFrames()) {
         resolved = 0;
     } else {
         if (captureCurrent)
@@ -1304,7 +1314,7 @@ static uint32_t ResolveTimelineInput(FrameInputRemapContext* context,
     if (IsIntroQuietFrame(context->frame))
         resolved = 0;
     else if (kInputDropCheck && isLocal && !Spectate_IsViewing() && !AutoTest_IsActive() &&
-             context->frame > g_delayFrames + g_rollbackFrames)
+             context->frame > NeutralStartFrames())
         InputDropCheck_Resolved(context->frame, resolved, g_isResimulating,
                                 g_recordedLocalInput[idx] & ~TIMELINE_SKIP_FLAG);
 
@@ -1833,7 +1843,7 @@ static uint32_t ConfirmedInputs(int32_t frame)
     if (Spectate_IsViewing())
         return Spectate_GetInput(0, frame) | Spectate_GetInput(1, frame);
     // Both sides start on neutral input.
-    if (frame <= g_delayFrames + g_rollbackFrames)
+    if (frame <= NeutralStartFrames())
         return 0;
     const uint32_t idx = (uint32_t)frame % RING_SIZE;
     const uint32_t remote = IsFrameConfirmed(frame) ? g_receivedInput[idx] : 0;
@@ -2831,10 +2841,10 @@ static void RecordSpectateFrames()
         // The neutral start-up frames run on zero input on both peers, and
         // anything older than the rings has been overwritten (it never is
         // while the prediction budget holds).
-        if (next > g_delayFrames + g_rollbackFrames && g_netFrameCount - next < RING_SIZE) {
+        if (next > NeutralStartFrames() && g_netFrameCount - next < RING_SIZE) {
             local = g_recordedLocalInput[idx];
             remote = g_confirmedFrame[idx] == next ? g_receivedInput[idx] : 0;
-        } else if (next > g_delayFrames + g_rollbackFrames) {
+        } else if (next > NeutralStartFrames()) {
             Replay_RecIncomplete(next); // logged as neutral: not what was played
         }
         Spectate_RecFrame(localIsP1 ? local : remote, localIsP1 ? remote : local);
@@ -2849,7 +2859,7 @@ static void RecordSpectateFrames()
     const uint32_t frameIdx = (uint32_t)frame % RING_SIZE;
     if (frame > 0 && frame % SPECTATE_CHECKSUM_INTERVAL == 0 && loggedBefore == frame &&
         next == frame + 1 && !g_isResimulating &&
-        (frame <= g_delayFrames + g_rollbackFrames ||
+        (frame <= NeutralStartFrames() ||
          g_usedRemoteInput[frameIdx] == g_receivedInput[frameIdx])) {
         const uint32_t checksum = ComputeChecksum();
         Spectate_RecChecksum(frame, checksum, g_checksumParts, g_checksumRng);
@@ -2947,7 +2957,7 @@ static void PublishFrameInput(bool frameComplete)
             g_localPending & ~TIMELINE_SKIP_FLAG,
             g_scheduledLocalInput[scheduledIdx] & ~TIMELINE_SKIP_FLAG,
             g_recordedLocalInput[(uint32_t)g_netFrameCount % RING_SIZE] & ~TIMELINE_SKIP_FLAG,
-            !IsIntroQuietFrame(g_netFrameCount) && g_netFrameCount > g_delayFrames + g_rollbackFrames);
+            !IsIntroQuietFrame(g_netFrameCount) && g_netFrameCount > NeutralStartFrames());
         // The frames no character read the pad in, with what the game was
         // doing: the pad is read here only on those.
         if (unread || InputDropCheck_UnreadOpen()) {
@@ -3075,7 +3085,7 @@ static uint32_t g_capturePublishedInput = 0;
 static void PublishInputAtCapture(int32_t frame)
 {
     if (!g_preRenderInputReady || g_isResimulating || frame != g_netFrameCount ||
-        frame <= g_delayFrames + g_rollbackFrames || AutoTest_IsActive() ||
+        frame <= NeutralStartFrames() || AutoTest_IsActive() ||
         !FrameStepper_IsBattleSynchronized() || FrameStepper_IsMatchRestartPending())
         return;
     using GetActionFn = uint64_t(__fastcall*)();

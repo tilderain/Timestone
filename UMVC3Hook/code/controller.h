@@ -162,6 +162,9 @@ extern "C" int32_t  Controller_GetRollbackFrames();
 // The rollback window is not a setting: every match is played with this many
 // frames. (0 only for a spectator, who never predicts.)
 constexpr int32_t   kNetplayRollbackFrames = 8;
+// The highest input delay a player can pick. Each player runs their own: the
+// two sides of a match are not kept at the same delay.
+constexpr int32_t   kMaxInputDelay = 8;
 // Mean depth, in frames, of the rollbacks of the last second; 0 with none.
 extern "C" float    Controller_GetAverageRollbackFrames();
 extern "C" bool     Controller_IsRollbackChangePending();

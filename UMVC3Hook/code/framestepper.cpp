@@ -313,18 +313,17 @@ static int32_t GetNetplaySettingsEffectiveFrame()
     return Controller_GetNetFrameCount() + leadFrames;
 }
 
+// Each player has their own input delay: a change is not sent to the other.
 static void ScheduleNetplayDelay(int32_t delay)
 {
     if (delay < 0) delay = 0;
-    if (delay > 15) delay = 15;
+    if (delay > kMaxInputDelay) delay = kMaxInputDelay;
     if (delay == 0 &&
         (Controller_GetRollbackFrames() == 0 ||
          Controller_IsRollbackChangePending()))
         return;
 
-    int32_t effectiveFrame = GetNetplaySettingsEffectiveFrame();
-    Controller_ScheduleDelayFrames(delay, effectiveFrame);
-    Netplay_SendDelay(delay, effectiveFrame);
+    Controller_ScheduleDelayFrames(delay, GetNetplaySettingsEffectiveFrame());
 }
 
 // The mid-match restart (F11, the pause menu's Restart Match) and the delay
@@ -1037,26 +1036,11 @@ static void __fastcall HookedMove(void* sMvc3Main)
 
     if (Netplay_IsActive())
     {
-        // Drain any inbound delay/rollback-control packets — keeps both sides
-        // in sync when the user adjusts either value on either machine.
+        // Inbound control packets. The other player's input delay is theirs
+        // alone and changes nothing here; the rollback window is shared.
         int32_t remoteDelay = -1;
         int32_t remoteDelayFrame = -1;
-        while (Netplay_GetInboundDelay(remoteDelay, remoteDelayFrame))
-        {
-            // What this player may not do to the match, the other may not
-            // either: their keys are locked by the same rule.
-            if (!FrameStepper_MidMatchChangesAllowed()) {
-                HookLog("FrameStepper: ignored the other player's delay change to %d; "
-                        "the match does not allow one\n", remoteDelay);
-                continue;
-            }
-            if (remoteDelay >= 0 && remoteDelay <= 15)
-            {
-                if (remoteDelayFrame < Controller_GetNetFrameCount())
-                    remoteDelayFrame = Controller_GetNetFrameCount();
-                Controller_ScheduleDelayFrames(remoteDelay, remoteDelayFrame);
-            }
-        }
+        while (Netplay_GetInboundDelay(remoteDelay, remoteDelayFrame)) {}
         int32_t remoteRollback = -1;
         int32_t remoteRollbackFrame = -1;
         while (Netplay_GetInboundRollback(remoteRollback, remoteRollbackFrame))

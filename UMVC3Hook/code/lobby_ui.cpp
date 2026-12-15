@@ -1192,7 +1192,10 @@ bool LobbyUi::UpdateHandshake(const Input& given)
         handshake_ = step;
         handshakeFrames_ = 0;
         handshakeCursor_ = 0;
-        if (step == Handshake::Delay) delayCursor_ = kDelayPickAuto;
+        // The pick starts on the player's DEFAULT DELAY setting.
+        if (step == Handshake::Delay)
+            delayCursor_ = prefs_.delayPick > kDelayPickAuto && prefs_.delayPick <= kMaxDelayPick
+                ? prefs_.delayPick : kDelayPickAuto;
         // Both players reach the start/character-select choice together.
         if (step == Handshake::Entry) entryFrames_ = teamFrames_ = 0;
         entryTimeoutTaken_ = false;
@@ -3511,7 +3514,7 @@ void LobbyUi::DrawHandshake(Canvas& canvas) const
         if (step == Handshake::Delay) DrawValueArrows(p, frame_, cx - 180.0f, y + 188.0f, 110.0f);
         p.TextFit(otherName, cx + 180.0f, y + 150.0f, 0.6f, 300.0f, A_MC, kDim);
         p.Text(theirs, cx + 180.0f, y + 188.0f, 1.0f, A_MC, theirsLocked ? kGreen : kText);
-        p.Text(step == Handshake::Delay ? "The higher of the two picks is used."
+        p.Text(step == Handshake::Delay ? "Each player plays at their own delay."
                                         : "Waiting for your opponent to choose.",
                cx, y + 244.0f, 0.62f, A_MC, kDim);
         if (step == Handshake::Delay) limit = kDelayTimeout;
@@ -3527,7 +3530,7 @@ void LobbyUi::DrawHandshake(Canvas& canvas) const
                    cx, selectY + 44.0f, 0.62f, A_MC, kDim);
             const int mine = delayValue(local->delayPick), theirs = delayValue(other->delayPick);
             if (mine >= 0 && theirs >= 0) {
-                snprintf(line, sizeof(line), "Input delay: %d", mine > theirs ? mine : theirs);
+                snprintf(line, sizeof(line), "Input delay: you %d, opponent %d", mine, theirs);
                 p.Text(line, cx, selectY + 84.0f, 0.62f, A_MC, kCyan);
             }
             limit = kEntryTimeout;
@@ -3562,10 +3565,10 @@ void LobbyUi::DrawHandshake(Canvas& canvas) const
                                       : "Choose or edit your team first.",
                cx, selectY + 44.0f, 0.62f, A_MC, kDim);
         {
-            // Both picks are in: the delay the match will run at.
+            // Both picks are in: the delay each player will play at.
             const int mine = delayValue(local->delayPick), theirs = delayValue(other->delayPick);
             if (mine >= 0 && theirs >= 0) {
-                snprintf(line, sizeof(line), "Input delay: %d", mine > theirs ? mine : theirs);
+                snprintf(line, sizeof(line), "Input delay: you %d, opponent %d", mine, theirs);
                 p.Text(line, cx, selectY + 74.0f, 0.62f, A_MC, kCyan);
             }
         }
