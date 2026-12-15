@@ -135,6 +135,7 @@ CPP_SRC   := \
 	$(SRCDIR)/code/spectate.cpp \
 	$(SRCDIR)/code/lobby_flow.cpp \
 	$(SRCDIR)/code/native_charsel.cpp \
+	$(SRCDIR)/code/roster_cells.cpp \
 	$(SRCDIR)/code/native_result.cpp \
 	$(SRCDIR)/code/steam_transport.cpp \
 	$(SRCDIR)/code/discord_presence_format.cpp \

@@ -1312,6 +1312,8 @@ Canvas* Native_BeginFrame()
     return &g_canvas;
 }
 
+void* Native_TextureResource(Tex tex) { return GetTexture(tex); }
+
 void Native_SetDepthBase(int depth)
 {
     g_depthFar = depth > 0 ? depth : kDepthFar;

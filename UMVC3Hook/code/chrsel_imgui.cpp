@@ -360,7 +360,39 @@ bool ReadCurrentRoster(RosterConfig& roster)
     }
     roster.autoJump[0] = *(uint8_t*)(battleSetting + 0x591) != 0;
     roster.autoJump[1] = *(uint8_t*)(battleSetting + 0x592) != 0;
-    return counts[0] == 3 && counts[1] == 3 && ValidateRoster(roster);
+    if (counts[0] != 3 || counts[1] != 3) {
+        // A team with an empty member (the launcher's "None", a room's NONE
+        // cell). The battle packs such a team to the front of its slots, so
+        // the slots alone do not say which member was the empty one. The
+        // configuration the battle was booted with does, and both players
+        // have the same one: it is taken where the live characters are its
+        // characters, in order. (Before this, such a roster fell back to the
+        // launch dialog's, which is only the match's on the player who
+        // received the launch: the other restarted both teams as Ryu.)
+        const TrainingBootConfig& boot = TrainingBoot_GetConfig();
+        const RosterConfig live = roster;
+        for (int team = 0; team < 2; ++team) {
+            const int32_t* booted = team == 0 ? boot.p1Chars : boot.p2Chars;
+            int next = 0;
+            for (int member = 0; member < 3; ++member) {
+                const int32_t character = booted[member];
+                roster.chars[team][member] = character;
+                if (character <= 0) {
+                    roster.colors[team][member] = 0;
+                    roster.assists[team][member] = 0;
+                    roster.voiceLanguage[team][member] = 0;
+                    continue;
+                }
+                if (next >= counts[team] || live.chars[team][next] != character) return false;
+                roster.colors[team][member] = live.colors[team][next];
+                roster.assists[team][member] = live.assists[team][next];
+                roster.voiceLanguage[team][member] = live.voiceLanguage[team][next];
+                ++next;
+            }
+            if (next != counts[team] || next == 0) return false;
+        }
+    }
+    return ValidateRoster(roster);
 }
 
 void ReadFallbackRoster(RosterConfig& roster)

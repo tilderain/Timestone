@@ -80,6 +80,7 @@ enum Tex : uint16_t {
     TEX_HP_BAR,          // ga_net_hp_a     life bar: black track above, yellow fill below
     TEX_ROOM_BACKDROP,   // meku_menu_co00  the native lobby's comic plate, 1280x720 (DXT1)
     TEX_SELECT_ARROW,    // chs_opt_sel_b   stage select arrow (points left): filled, then its glow outline
+    TEX_SELECT_BLANK,    // chs_ast1\none   the character select's 4x4 clear texture
     // The license card's icon set, ui\lic\lic_user_i000..239: the icons a
     // player can pick, among them one portrait per character. See
     // LicenseIcon and CharacterIcon.
@@ -115,6 +116,11 @@ enum Tex : uint16_t {
     // image the plugin ships. Like a profile picture, its pixels are put into
     // a country flag texture the lobby never draws.
     TEX_SPACE_STARS,
+    // Another flag nothing here draws: the texture resource that hosts the
+    // character select card's Galactus silhouette (roster_cells.cpp).
+    TEX_GALACTUS_CARD_HOST,
+    // ...and one more for the card's Galactus in color, shown once he is picked.
+    TEX_GALACTUS_CARD_COLOR_HOST,
     TEX_COUNT,
 };
 

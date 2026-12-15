@@ -34,6 +34,12 @@ struct Config {
     // drawn from their owners' packets (OnTeamPacket), nothing is read from
     // the local pad and nothing is sent. `localTeam` and `team` are unused.
     bool watch;
+    // The room's WACKY TEAMS setting, the same on both clients; the lobby sets
+    // the two together. Special: the two cells next to Jill are NONE (the
+    // member is left empty) and Galactus, shown as "?". Duplicates: a
+    // character can be picked more than once in a team.
+    bool allowSpecial;
+    bool allowDuplicates;
 };
 
 enum class Status {

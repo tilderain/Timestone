@@ -173,18 +173,27 @@ struct RoomSettings {
     Rotation rotation;
     // Players cannot START with a ready team in the pre-match prompt: every
     // match goes through character select (where presets still work). Host
-    // only, off for every new lobby, changeable later like the set rules.
+    // only, kept from the last lobby the player created, changeable later
+    // like the set rules.
     bool charSelectOnly;
     // The result screen's menu has no time limit: a player who chooses nothing
-    // keeps the seat. Host only, off for every new lobby (the 15 seconds run),
+    // keeps the seat. Host only, kept from the last lobby the player created,
     // changeable later; read when the menu is up, so it applies at once.
     bool noRematchTimer;
     // The match hotkeys work in this lobby's matches, for both players: F11
     // restarts the match, F8 goes to character select, [ and ] change the
-    // player's own input delay. Host only, off for every new lobby,
-    // changeable later; read when a key is pressed, so it applies at once.
+    // player's own input delay. Host only, kept from the last lobby the
+    // player created, changeable later; read when a key is pressed, so it applies at once.
     // Never in a public lobby, whatever this says: see HotkeysActive.
     bool allowHotkeys;
+    // WACKY TEAMS: on Character Select the two cells next to Jill are NONE,
+    // which leaves that member of the team empty, and Galactus (shown as
+    // "?"), and a character can be picked more than once in a team. Only
+    // there: saved teams and the team screen stay the fifty characters. Host
+    // only, kept from the last lobby the player created, changeable later;
+    // read when the screen
+    // opens. Never in a public lobby, whatever this says: see FreePicksActive.
+    bool allowFreePicks;
 };
 
 // ALLOW HOTKEYS counts in friends-only and private lobbies only. Either
@@ -193,6 +202,13 @@ struct RoomSettings {
 inline bool HotkeysActive(const RoomSettings& settings)
 {
     return settings.allowHotkeys && settings.visibility != Visibility::Public;
+}
+
+// WACKY TEAMS likewise: teams the game was never balanced for are for people
+// who know each other.
+inline bool FreePicksActive(const RoomSettings& settings)
+{
+    return settings.allowFreePicks && settings.visibility != Visibility::Public;
 }
 
 struct RoomState {

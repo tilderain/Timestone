@@ -717,6 +717,11 @@ UiPrefs LoadPrefs()
     prefs.create.visibility = visibility == 1 ? Visibility::FriendsOnly
                             : visibility == 2 ? Visibility::Private : Visibility::Public;
     prefs.create.firstTo = GetPrivateProfileIntA("Lobby", "RoomFirstTo", 3, path);
+    // The advanced settings, as the player last created a lobby with them.
+    prefs.create.charSelectOnly = GetPrivateProfileIntA("Lobby", "RoomCharSelectOnly", 0, path) != 0;
+    prefs.create.noRematchTimer = GetPrivateProfileIntA("Lobby", "RoomNoRematchTimer", 0, path) != 0;
+    prefs.create.allowHotkeys = GetPrivateProfileIntA("Lobby", "RoomAllowHotkeys", 0, path) != 0;
+    prefs.create.allowFreePicks = GetPrivateProfileIntA("Lobby", "RoomWackyTeams", 0, path) != 0;
     const int rotation = GetPrivateProfileIntA("Lobby", "RoomRotation", 1, path);
     prefs.create.rotation = lobby::IsRotation(rotation) ? static_cast<Rotation>(rotation)
                                                         : Rotation::WinnerStays;
@@ -758,6 +763,10 @@ void SavePrefs(const UiPrefs& prefs)
         {"Lobby", "PreferredDelay", std::to_string(prefs.delayPick - 1)},
         {"Lobby", "RoomFirstTo", std::to_string(prefs.create.firstTo)},
         {"Lobby", "RoomRotation", std::to_string(static_cast<int>(prefs.create.rotation))},
+        {"Lobby", "RoomCharSelectOnly", prefs.create.charSelectOnly ? "1" : "0"},
+        {"Lobby", "RoomNoRematchTimer", prefs.create.noRematchTimer ? "1" : "0"},
+        {"Lobby", "RoomAllowHotkeys", prefs.create.allowHotkeys ? "1" : "0"},
+        {"Lobby", "RoomWackyTeams", prefs.create.allowFreePicks ? "1" : "0"},
     };
     for (int i = 0; i < lobby::kTeamPresets; ++i) {
         const lobby::TeamPreset& preset = prefs.presets[i];
@@ -2115,6 +2124,15 @@ void OnCharSelPacket(const CharSelPacket& packet)
     }
 }
 
+// The room's rule for the select screen (WACKY TEAMS, advanced settings). Both
+// players read it from the room when the screen opens.
+void ApplySelectRules(charsel::Config& config)
+{
+    if (!g_service || !g_service->Room().inRoom) return;
+    const RoomSettings& rules = g_service->Room().settings;
+    config.allowSpecial = config.allowDuplicates = lobby::FreePicksActive(rules);
+}
+
 // Takes this player from the room to the select screen. Both players pick
 // there from nothing, whichever of them asked for it; the team in use only
 // comes back if the clock runs out.
@@ -2132,6 +2150,7 @@ bool BeginCharSelect()
     ResolveRandomMembers(config.team, randomState);
     config.seconds = kCharSelSeconds;
     config.stageSeconds = kCharSelStageSeconds;
+    ApplySelectRules(config);
 
     // The lobby's units die with the title area; the select screen gets a
     // fresh set for the preset list, drawn in front of its own sprites.
@@ -2250,14 +2269,23 @@ void BeginLaunch()
 // A team a room match can be played with: three different characters of the
 // roster. The launch packet's own check is the launcher's, whose training
 // matches also allow an empty slot, the same character twice and Galactus.
+// A team from Character Select can have those too where the room's advanced
+// settings allow them (WACKY TEAMS), but never nobody.
 static bool IsRoomLaunchTeam(const int32_t chars[3])
 {
+    const bool fromSelect = g_charSelUsed && g_service && g_service->Room().inRoom;
+    const bool special = fromSelect && lobby::FreePicksActive(g_service->Room().settings);
+    const bool duplicates = special;
+    bool anyone = false;
     for (int i = 0; i < 3; ++i) {
-        if (chars[i] < 1 || chars[i] > 50) return false;
-        for (int j = 0; j < i; ++j)
+        const bool specialMember = chars[i] == 0 || chars[i] == 51;
+        if (specialMember ? !special : (chars[i] < 1 || chars[i] > 50)) return false;
+        if (chars[i] == 0) continue;
+        anyone = true;
+        for (int j = 0; j < i && !duplicates; ++j)
             if (chars[j] == chars[i]) return false;
     }
-    return true;
+    return anyone;
 }
 
 // Services the fresh connection until the launch parameters are exchanged.
@@ -2816,6 +2844,7 @@ void BeginWatchSelect()
     config.watch = true;
     config.seconds = kCharSelSeconds;
     config.stageSeconds = kCharSelStageSeconds;
+    ApplySelectRules(config);
     Native_Shutdown();
     if (!charsel::Install() || !charsel::Begin(config)) {
         // The room stays up; the match is joined when its first game starts.
@@ -3794,6 +3823,23 @@ bool LobbyFlow_BeginMatchCharSelect()
     charsel::Config config = {};
     config.seconds = kCharSelSeconds;
     config.stageSeconds = kCharSelStageSeconds;
+    ApplySelectRules(config);
+    // The teams just played were picked under the rules of that game. Should
+    // the host have turned one off since, it still holds for this visit:
+    // the team the clock falls back to has to be one the screen can take.
+    // (Both players and the spectators boot from the same six characters, so
+    // they all come to the same answer.)
+    {
+        const TrainingBootConfig& boot = TrainingBoot_GetConfig();
+        for (int team = 0; team < 2; ++team) {
+            const int32_t* chars = team == 0 ? boot.p1Chars : boot.p2Chars;
+            for (int i = 0; i < 3; ++i) {
+                if (chars[i] == 0 || chars[i] == 51) config.allowSpecial = true;
+                for (int j = 0; j < i; ++j)
+                    if (chars[i] != 0 && chars[i] == chars[j]) config.allowDuplicates = true;
+            }
+        }
+    }
     if (g_spectating) {
         config.watch = true;
     } else {
@@ -3804,6 +3850,8 @@ bool LobbyFlow_BeginMatchCharSelect()
             config.team.chars[i] = config.localTeam == 0 ? boot.p1Chars[i] : boot.p2Chars[i];
             config.team.colors[i] = config.localTeam == 0 ? boot.p1Colors[i] : boot.p2Colors[i];
             config.team.assists[i] = config.localTeam == 0 ? boot.p1Assists[i] : boot.p2Assists[i];
+            // An empty member and Galactus have the one variant.
+            if (config.team.chars[i] == 0 || config.team.chars[i] == 51) config.team.colors[i] = 0;
         }
     }
     // The result screen goes, as it does when the game leaves it itself.

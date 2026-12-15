@@ -191,6 +191,7 @@ private:
     int pendingCharSelectOnly_ = -1; // and CHARACTER SELECT ONLY
     int pendingNoRematchTimer_ = -1; // and REMATCH TIMER off
     int pendingAllowHotkeys_ = -1;   // and ALLOW HOTKEYS
+    int pendingFreePicks_ = -1;      // and WACKY TEAMS
     // The advanced settings last said to be active in the chat, as bits
     // (AnnounceAdvanced); 0 on entering a room.
     uint32_t announcedAdvanced_ = 0;

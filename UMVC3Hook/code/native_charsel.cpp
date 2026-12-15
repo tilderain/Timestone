@@ -4,6 +4,8 @@
 #include "native_charsel.h"
 
 #include "chr_colors.h"
+#include "lobby_native.h"
+#include "roster_cells.h"
 #include "mk10utils.h"
 #include "../kiero/minhook/include/MinHook.h"
 
@@ -102,6 +104,55 @@ constexpr uintptr_t MENU_STATE_357 = 0x140362EF0;   // (menu, team, member, r9)
 constexpr uintptr_t MENU_STATE_11 = 0x140366390;    // (menu, team)
 constexpr uintptr_t MENU_COMMIT_RESERVE = 0x140368BF0; // (menu, team, unit)
 constexpr uintptr_t MENU_FIND_GRID_INDEX = 0x140361F50; // (characterId) -> cell
+// uMenuChrSel__getGridCellCharacter (column, row) -> what a roster cell holds:
+// a character id, 0 for an empty cell, 0x34 "?", 0x35 RANDOM, 0x36 RANDOM ALL.
+// uMenuChrSel__gridIndexToCharacter (0x140361FA0) jumps to it, so a caller of
+// that one is seen here by its own return address. The two that decide what
+// goes into a member: the pick itself (slotState246) and the walk that puts
+// the cursor on a free character for the next member.
+constexpr uintptr_t MENU_GRID_CELL = 0x140361FD0;
+constexpr uintptr_t GRID_CELL_RETURN_PICK = 0x14036531B;
+constexpr uintptr_t GRID_CELL_RETURN_NEXT_FREE = 0x1403681FA;
+// The background loading the grid's faces (initializeRosterTextures): for a
+// character it loads f_<name>00, and a file that is not there is a fatal
+// error. Galactus has none.
+constexpr uintptr_t GRID_CELL_RETURN_FACES = 0x14036E0BF;
+// sCharacter__requestArchiveCategory (this, category, character, value).
+// Categories 5 and 6 are a member's call-outs to the two others of the team:
+// sound\se\chr\archive\CCCC\CCCC_PP_VV, with the partner PP in the value's
+// high word. "Team complete" asks for both whoever is there, and no character
+// has a partner 00 archive: with an empty member the game reports "failed
+// open file ..._00_01.arc".
+constexpr uintptr_t SCHARACTER_REQUEST_ARCHIVE = 0x140059770;
+constexpr uintptr_t SCHARACTER_COLLECT_PARTNERS = 0x140059180;
+// uMenuChrSelCursor's two tests against the team picked so far.
+constexpr uintptr_t CURSOR_CAN_SELECT = 0x140372D90;  // (cursor, column, row) -> bool
+constexpr uintptr_t CURSOR_IS_SELECTED = 0x140372C50; // (cursor, index) -> bool; else the base's "no"
+// Puts the cursor on the cell the game starts the next member from.
+constexpr uintptr_t MENU_ADVANCE_CURSOR = 0x1403680A0; // (menu, team, member)
+constexpr uintptr_t SGAMEUI_SET_MEMBER_ASSIST = 0x14024E100; // (gameUi, team, member, assist)
+constexpr uintptr_t RESOURCE_ADD_REF = 0x14050D100;   // cResource__addRef
+// uMenuChrSelCardPlayer: the body and name-plate textures it shows for a
+// character under the cursor, by grid code (56 each). Its setup leaves
+// Galactus (0x33) and "?" (0x34) out; 0x35 is RANDOM's silhouette and "?"
+// plate. An entry that is null leaves the card showing what it showed last.
+constexpr size_t MENU_CARD = 0x140;         // uMenuChrSelCardPlayer*[2]
+constexpr size_t CARD_TEX_BODY = 0x190;
+constexpr size_t CARD_TEX_NAME = 0x350;
+// The card's unit per picked member (uMenuChrSelMakeTex): its phase (2 once
+// the character's archives are in), the character, and the color art it
+// loaded, which the card shows in place of the table's entry.
+constexpr size_t CARD_MAKE_TEX = 0x108;     // uMenuChrSelMakeTex*[3]
+constexpr size_t MAKETEX_PHASE = 0x40;
+constexpr size_t MAKETEX_CHARACTER = 0x4C;
+constexpr size_t MAKETEX_TEXTURE = 0x60;    // rTexture*
+constexpr int32_t kGalactus = 0x33;
+constexpr int32_t kGridUnknown = 0x34;
+constexpr int32_t kGridRandom = 0x35;
+// Row 0 of the grid is Jill, two empty cells, RANDOM, RANDOM ALL, two empty
+// cells, Shuma-Gorath. With WACKY TEAMS the two next to Jill are used.
+constexpr uint32_t kCellNone = 1;
+constexpr uint32_t kCellGalactus = 2;
 constexpr uintptr_t ASSIST_CAPTURE_INPUT = 0x14036A7F0; // (widget, team, out)
 constexpr uintptr_t ASSIST_OPEN = 0x14036BC50;          // (widget, record index, assist)
 constexpr uintptr_t ASSIST_CLOSE = 0x14036AB20;         // (widget)
@@ -339,17 +390,66 @@ void* SlotRecord(void* battleSetting, int team, int member)
     return static_cast<uint8_t*>(battleSetting) + BS_SLOTS + (team * 3 + member) * BS_SLOT_SIZE;
 }
 
-bool IsValidTeam(const Team& team)
+// The room's rules (Config). They hold for the session and for the frames
+// its screen stays up after it; any other time the screen is the game's own.
+struct Rules {
+    bool special = false;    // NONE (id 0) and Galactus
+    bool duplicates = false; // a character more than once in a team
+};
+
+Rules SessionRules()
 {
+    if (!g.active && !Frozen()) return {};
+    return {g.config.allowSpecial, g.config.allowDuplicates};
+}
+
+// NONE and Galactus: one variant, and no assist is asked for.
+bool IsSpecialMember(int32_t id) { return id == 0 || id == kGalactus; }
+
+bool IsTeamMember(int32_t id, Rules rules)
+{
+    return (rules.special && IsSpecialMember(id)) || IsSelectableCharacter(id);
+}
+
+bool IsMemberColor(int32_t id, int32_t color)
+{
+    return IsSpecialMember(id) ? color == 0 : ChrColors_Available(id, color);
+}
+
+// Not a second time in the team, unless the room allows that. NONE can
+// always repeat.
+bool IsRepeat(const int32_t chars[3], int member, Rules rules)
+{
+    if (rules.duplicates || chars[member] == 0) return false;
+    for (int other = 0; other < member; ++other)
+        if (chars[other] == chars[member]) return true;
+    return false;
+}
+
+bool IsValidTeam(const Team& team, Rules rules)
+{
+    bool anyone = false;
     for (int i = 0; i < 3; ++i) {
-        if (!IsSelectableCharacter(team.chars[i]) ||
-            !ChrColors_Available(team.chars[i], team.colors[i]) || team.assists[i] < 0 ||
-            team.assists[i] > 2)
+        if (!IsTeamMember(team.chars[i], rules) ||
+            !IsMemberColor(team.chars[i], team.colors[i]) || team.assists[i] < 0 ||
+            team.assists[i] > 2 || IsRepeat(team.chars, i, rules))
             return false;
-        for (int j = 0; j < i; ++j)
-            if (team.chars[j] == team.chars[i]) return false;
+        anyone |= team.chars[i] != 0;
     }
-    return true;
+    return anyone; // a team of three NONE is no team
+}
+
+bool IsValidTeam(const Team& team) { return IsValidTeam(team, SessionRules()); }
+
+// The roster cell a picked character is shown on.
+uint32_t CellOfCharacter(int32_t id)
+{
+    if (SessionRules().special) {
+        if (id == 0) return kCellNone;
+        if (id == kGalactus) return kCellGalactus;
+    }
+    using FindGridIndex = uint64_t(__fastcall*)(int32_t);
+    return static_cast<uint32_t>(Native<FindGridIndex>(MENU_FIND_GRID_INDEX)(id));
 }
 
 // Every field of a packet is checked here, before any of it reaches the game.
@@ -368,19 +468,20 @@ bool IsValidPeerPacket(const CharSelPacket& packet)
         (!(packet.flags & CHARSEL_LOCKED_IN) || !IsValidStage(packet.stageId)))
         return false;
     const int picked = PickedCount(state);
+    const Rules rules = SessionRules();
     for (int i = 0; i < 3; ++i) {
         if (packet.assists[i] < 0 || packet.assists[i] > 2) return false;
         if (i < picked) {
-            if (!IsSelectableCharacter(packet.chars[i]) ||
-                !ChrColors_Available(packet.chars[i], packet.colors[i]))
+            if (!IsTeamMember(packet.chars[i], rules) ||
+                !IsMemberColor(packet.chars[i], packet.colors[i]) ||
+                IsRepeat(packet.chars, i, rules))
                 return false;
-            for (int j = 0; j < i; ++j)
-                if (packet.chars[j] == packet.chars[i]) return false;
         } else if (packet.chars[i] != 0 || packet.colors[i] < 0 ||
                    packet.colors[i] >= kChrColorSlots) {
             return false;
         }
     }
+    if (picked == 3 && !packet.chars[0] && !packet.chars[1] && !packet.chars[2]) return false;
     return true;
 }
 
@@ -465,15 +566,13 @@ void ApplyRemote(void* menu, int team)
     // picks go in first.
     WriteRemoteSlots(battleSetting, team, state);
 
-    using FindGridIndex = uint64_t(__fastcall*)(int32_t);
     const int picked = PickedCount(state.slotState);
     const bool onRoster = state.slotState == 2 || state.slotState == 4 || state.slotState == 6;
     for (int member = 0; member < 3; ++member) {
         uint8_t* record = static_cast<uint8_t*>(menu) + MENU_RECORDS + (team * 3 + member) * 12;
         uint32_t cell = 0xFFFFFFFFu;
         if (member < picked)
-            cell = static_cast<uint32_t>(
-                Native<FindGridIndex>(MENU_FIND_GRID_INDEX)(state.chars[member]));
+            cell = CellOfCharacter(state.chars[member]);
         else if (member == picked && onRoster)
             cell = state.cursorCell;
         *reinterpret_cast<uint32_t*>(record) = cell;
@@ -690,6 +789,26 @@ void CommitSide(void* menu, void* gameUi, int side, const Team& team)
     Native<Commit>(MENU_COMMIT_RESERVE)(menu, static_cast<uint32_t>(side), 0);
     g.commitOverride = false;
     Field<int32_t>(menu, MENU_RESERVE_ID + 4 * side) = -1; // it was not a reserve unit
+    // The commit skips a member with no character: it leaves that slot as it
+    // was and the team short of "complete", for the player to pick the rest.
+    // Here NONE is the pick, so the slot is emptied and the team completed.
+    if (void* battleSetting = Instance(SBATTLESETTING_GET_INSTANCE);
+        battleSetting && (!team.chars[0] || !team.chars[1] || !team.chars[2])) {
+        using SetSlotValue = void(__fastcall*)(void*, int32_t);
+        for (int member = 0; member < 3; ++member) {
+            if (team.chars[member]) continue;
+            void* slot = SlotRecord(battleSetting, side, member);
+            Native<SetSlotValue>(SLOT_SET_CHARACTER)(slot, 0);
+            Native<SetSlotValue>(SLOT_SET_COLOR)(slot, 0);
+            Native<SetSlotValue>(SLOT_SET_ASSIST)(slot, 0);
+            uint8_t* shown = static_cast<uint8_t*>(menu) + MENU_RECORDS + (side * 3 + member) * 12;
+            *reinterpret_cast<uint32_t*>(shown) = kCellNone;
+            *reinterpret_cast<int32_t*>(shown + 4) = 0;
+            *reinterpret_cast<int32_t*>(shown + 8) = 0;
+        }
+        Field<int32_t>(menu, MENU_MODE + 4 * side) = kStateTeamComplete;
+        Field<float>(menu, MENU_WAIT_COUNT + 4 * side) = 0.0f;
+    }
     // The commit sets the menu's copy of the state; the tick takes it from
     // sGameUI.
     Field<int32_t>(gameUi, SGAMEUI_SLOT_STATE + 4 * side) =
@@ -860,8 +979,65 @@ void FollowLocalPad(int32_t* pads)
     }
 }
 
+// Neither NONE nor Galactus has art on this screen, and the card's tables
+// have nothing for them (uMenuChrSelCardPlayer__setup skips id 0x33, and 0x34
+// is never filled): on either the card kept the last character it showed.
+// Galactus gets a silhouette like every character's, made from his gallery
+// picture, and no name plate (there is none of him); NONE a clear texture and
+// no plate, so its card is empty. Each entry takes a reference of its own,
+// which the card's destructor gives back with the rest of its tables.
+void ShowSpecialCells(void* menu)
+{
+    using AddRef = void(__fastcall*)(void*);
+    void* blank = lobby::Native_TextureResource(lobby::TEX_SELECT_BLANK);
+    void* silhouette = lobby::Native_TextureResource(lobby::TEX_GALACTUS_CARD_HOST);
+    if (silhouette && !rostercells::HostGalactusCard(silhouette, false)) silhouette = nullptr;
+    // His picture in color, for a member he has been picked for. The card
+    // draws a picked member from a unit of its own (uMenuChrSelMakeTex), which
+    // loads the character's color art once the archives are in and is left
+    // with none for Galactus (it skips id 0x33): it is given his here. The
+    // unit releases what it holds when the member is let go or it dies.
+    void* picture = lobby::Native_TextureResource(lobby::TEX_GALACTUS_CARD_COLOR_HOST);
+    if (picture && !rostercells::HostGalactusCard(picture, true)) picture = nullptr;
+    const struct { int32_t code; void* texture; const char* what; } kFilled[] = {
+        {kGalactus, silhouette, "Galactus's silhouette"}, {kGridUnknown, blank, "nothing"},
+    };
+    for (int team = 0; team < 2; ++team) {
+        void* card = Field<void*>(menu, MENU_CARD + 8 * team);
+        if (!UnitAlive(card)) continue;
+        for (const auto& entry : kFilled) {
+            void*& own = Field<void*>(card, CARD_TEX_BODY + 8 * entry.code);
+            // (Nothing is put there until the texture is in: a frame or two.)
+            if (own || !entry.texture) continue;
+            Native<AddRef>(RESOURCE_ADD_REF)(entry.texture);
+            own = entry.texture;
+            HookLog("NativeCharSel: card %d shows %s for grid code 0x%X\n", team, entry.what,
+                    entry.code);
+        }
+        for (int member = 0; picture && member < 3; ++member) {
+            void* maker = Field<void*>(card, CARD_MAKE_TEX + 8 * member);
+            if (!UnitAlive(maker) || Field<int32_t>(maker, MAKETEX_CHARACTER) != kGalactus ||
+                Field<int32_t>(maker, MAKETEX_PHASE) != 2 || Field<void*>(maker, MAKETEX_TEXTURE))
+                continue;
+            Native<AddRef>(RESOURCE_ADD_REF)(picture);
+            Field<void*>(maker, MAKETEX_TEXTURE) = picture;
+        }
+    }
+}
+
+// The book's two extra tiles.
+void ShowRosterCells(void* menu)
+{
+    rostercells::ShowTiles(Field<void*>(menu, MENU_BG_MAIN));
+}
+
 void BeforeTick(void* menu)
 {
+    if (g.config.allowSpecial) {
+        ShowSpecialCells(menu);
+        ShowRosterCells(menu);
+    }
+
     // Both player indices read the local pad, so player 2's side of the
     // screen takes the same device. The remote team's handlers are hooked off
     // below, which is what keeps that pad from driving both sides.
@@ -1066,7 +1242,11 @@ bool TeamHeld(uint32_t team)
 
 uint64_t __fastcall Hook_Tick(void* menu, uint64_t a, uint64_t b, uint64_t c)
 {
-    if (Frozen()) return 1; // "still selecting": nothing moves
+    if (Frozen()) {
+        // The screen is still drawn: the tiles stay on it.
+        if (g.config.allowSpecial) ShowRosterCells(menu);
+        return 1; // "still selecting": nothing moves
+    }
     if (!g.active) {
         OfflineBeforeTick(menu);
         const uint64_t result = g_originalTick(menu, a, b, c);
@@ -1125,6 +1305,86 @@ void SeedDrawRng()
     g_drawRng[3] |= 1; // never all zero
 }
 
+// The pick handler under WACKY TEAMS. Neither has an assist to choose,
+// so the assist step is left out for them in both directions:
+//  - picked: the game has put the member in and moved to its assist state;
+//    this does what choosing the assist does next
+//    (uMenuChrSel__slotState357_processCharSelectConfirm, 0x140362EF0) with
+//    assist 0: on to the next member, or "team complete" after the third;
+//  - a step back from the next member: the game has moved to that assist
+//    state; this does what a step back out of the assist list does: the
+//    member is emptied and picked again.
+// The game opens the assist list inside the handler, before it can be known
+// who was picked. The list is kept from it for the call and opened here, with
+// the same arguments, for everybody else.
+uint64_t PickWithSpecialMembers(void* menu, uint32_t team, uint32_t member, uint64_t state,
+                                void* record, void* field)
+{
+    void*& listSlot = Field<void*>(menu, MENU_ASSIST + 8 * team);
+    void* const list = listSlot;
+    int32_t& mode = Field<int32_t>(menu, MENU_MODE + 4 * team);
+    const int32_t before = mode;
+    listSlot = nullptr;
+    const uint64_t result = g_originalState246(menu, team, member, state, record, field);
+    listSlot = list;
+    const int32_t after = mode;
+    if (after == before || (after != 3 && after != 5 && after != 7)) return result;
+
+    void* battleSetting = Instance(SBATTLESETTING_GET_INSTANCE);
+    void* gameUi = Instance(SGAMEUI_GET_INSTANCE);
+    const int picked = (after - 3) / 2; // the member this assist state belongs to
+    uint8_t* shown = static_cast<uint8_t*>(menu) + MENU_RECORDS + (team * 3 + picked) * 12;
+    void* slot = battleSetting ? SlotRecord(battleSetting, static_cast<int>(team), picked) : nullptr;
+    const int32_t character = slot ? Field<int32_t>(slot, SLOT_CHARACTER) : -1;
+    if (!gameUi || !slot || !IsSpecialMember(character)) {
+        if (list) {
+            using Open = void(__fastcall*)(void*, int32_t, int32_t);
+            Native<Open>(ASSIST_OPEN)(list, static_cast<int32_t>(team) * 3 + picked,
+                                      *reinterpret_cast<int32_t*>(shown + 8));
+        }
+        return result;
+    }
+
+    using SetSlotValue = void(__fastcall*)(void*, int32_t);
+    using SetMemberAssist = void(__fastcall*)(void*, int32_t, int32_t, int32_t);
+    if (after < before) {
+        // Stepped back onto a member with no assist: it is picked again.
+        Native<SetSlotValue>(SLOT_SET_CHARACTER)(slot, 0);
+        Native<SetMemberAssist>(SGAMEUI_SET_MEMBER_ASSIST)(gameUi, static_cast<int32_t>(team),
+                                                           picked, 0);
+        *reinterpret_cast<int32_t*>(shown + 4) = 0;
+        Field<uint8_t>(menu, MENU_RAND_ALL + team) = 0;
+        mode = after - 1;
+        return result;
+    }
+    // A third NONE would leave nobody in the team: the pick is not taken.
+    if (character == 0 && picked == 2 &&
+        !Field<int32_t>(SlotRecord(battleSetting, static_cast<int>(team), 0), SLOT_CHARACTER) &&
+        !Field<int32_t>(SlotRecord(battleSetting, static_cast<int>(team), 1), SLOT_CHARACTER)) {
+        PlayCue(static_cast<int>(team), kCueBack);
+        *reinterpret_cast<int32_t*>(shown + 4) = 0;
+        mode = before;
+        return result;
+    }
+    Native<SetSlotValue>(SLOT_SET_COLOR)(slot, 0);
+    Native<SetSlotValue>(SLOT_SET_ASSIST)(slot, 0);
+    Native<SetMemberAssist>(SGAMEUI_SET_MEMBER_ASSIST)(gameUi, static_cast<int32_t>(team), picked,
+                                                       0);
+    *reinterpret_cast<int32_t*>(shown + 4) = 0;
+    *reinterpret_cast<int32_t*>(shown + 8) = 0;
+    if (after == 7) {
+        // uMenuChrSel__resetSlotState_368B00, and the cues that go with it.
+        mode = kStateTeamComplete;
+        Field<float>(menu, MENU_WAIT_COUNT + 4 * team) = 0.0f;
+        PlayTeamCompleteSounds(static_cast<int>(team));
+    } else {
+        using Advance = void(__fastcall*)(void*, uint32_t, int32_t);
+        Native<Advance>(MENU_ADVANCE_CURSOR)(menu, team, picked);
+        mode = after + 1;
+    }
+    return result;
+}
+
 uint64_t __fastcall Hook_State246(void* menu, uint32_t team, uint32_t member, uint64_t state,
                                   void* record, void* field)
 {
@@ -1138,7 +1398,9 @@ uint64_t __fastcall Hook_State246(void* menu, uint32_t team, uint32_t member, ui
     std::memcpy(global, g_drawRng, sizeof(g_drawRng));
     const bool randomAllBefore = Field<uint8_t>(menu, MENU_RAND_ALL + team) != 0;
 
-    const uint64_t result = g_originalState246(menu, team, member, state, record, field);
+    const uint64_t result = g.config.allowSpecial
+        ? PickWithSpecialMembers(menu, team, member, state, record, field)
+        : g_originalState246(menu, team, member, state, record, field);
 
     std::memcpy(g_drawRng, global, sizeof(g_drawRng));
     std::memcpy(global, savedGlobal, sizeof(savedGlobal));
@@ -1296,6 +1558,103 @@ uint64_t __fastcall Hook_CopyProfile(void* license, void* out)
     return result;
 }
 
+// What the two cells next to Jill hold under WACKY TEAMS.
+//  - NONE: no character (0) where a member is filled from the cell, so the
+//    pick puts 0 in it; "?" (0x34) to everything else, which makes it a cell
+//    the cursor can enter, never "taken", and one the card has an entry for.
+//  - Galactus: himself, except to the background loading the faces, which is
+//    given "?": his face texture does not exist and asking for it is fatal.
+using GridCell = int32_t(__fastcall*)(int32_t, int32_t);
+using CursorCanSelect = bool(__fastcall*)(void*, int32_t, int32_t);
+using CursorIsSelected = bool(__fastcall*)(void*, uint32_t);
+using RequestArchive = bool(__fastcall*)(void*, uint32_t, uint32_t, uint32_t);
+GridCell g_originalGridCell = nullptr;
+RequestArchive g_originalRequestArchive = nullptr;
+CursorCanSelect g_originalCursorCanSelect = nullptr;
+CursorIsSelected g_originalCursorIsSelected = nullptr;
+
+int32_t CellContent(int32_t column, int32_t row, bool fillsMember, bool loadsFace = false)
+{
+    if (row == 0 && SessionRules().special) {
+        if (column == static_cast<int32_t>(kCellNone)) return fillsMember ? 0 : kGridUnknown;
+        if (column == static_cast<int32_t>(kCellGalactus))
+            return loadsFace ? kGridUnknown : kGalactus;
+    }
+    return g_originalGridCell(column, row);
+}
+
+int32_t __fastcall Hook_GridCell(int32_t column, int32_t row)
+{
+    const uintptr_t caller = reinterpret_cast<uintptr_t>(__builtin_return_address(0));
+    return CellContent(column, row,
+                       caller == static_cast<uintptr_t>(_addr(GRID_CELL_RETURN_PICK)) ||
+                       caller == static_cast<uintptr_t>(_addr(GRID_CELL_RETURN_NEXT_FREE)),
+                       caller == static_cast<uintptr_t>(_addr(GRID_CELL_RETURN_FACES)));
+}
+
+// sCharacter__collectOtherTeamSlots (team, member, first*, second*): a
+// member's two partners, for the call-out archives every loader asks for
+// (categories 5 and 6: sound\\se\\chr\\archive\\CCCC\\CCCC_PP_VV holds C's
+// line for calling P). It takes "member" as a place among the team's
+// characters, counting only slots that hold one
+// (sBattleSetting__findCharBySlotMatch_locked). The battle's two loaders,
+// aAction__load and sCharacter__move, walk the six slots and pass a slot's own
+// place in its team instead. With an empty slot before a character the two
+// differ: for NONE / Doom / Magneto, Doom (place 1 by slot) was told his
+// partner is the character at place 0, himself, and Magneto's line was never
+// loaded; using it is fatal ("Failed open file ...\\drd_cc_en\\mag.srqr").
+// For those two callers the partners are read from the slots. Either way a
+// lone partner is given as both, so the line is there whichever of the two
+// archives the battle looks in.
+constexpr uintptr_t COLLECT_RETURN_ACTION_LOAD = 0x140204309;
+constexpr uintptr_t COLLECT_RETURN_CHARACTER_MOVE = 0x1400598C2;
+using CollectPartners = void(__fastcall*)(uint64_t, int32_t, int32_t*, int32_t*);
+CollectPartners g_originalCollectPartners = nullptr;
+
+void __fastcall Hook_CollectPartners(uint64_t team, int32_t member, int32_t* first, int32_t* second)
+{
+    const uintptr_t caller = reinterpret_cast<uintptr_t>(__builtin_return_address(0));
+    g_originalCollectPartners(team, member, first, second);
+    if (!first || !second) return;
+    void* battleSetting = Instance(SBATTLESETTING_GET_INSTANCE);
+    if (battleSetting && team < 2 && member >= 0 && member < 3 &&
+        (caller == static_cast<uintptr_t>(_addr(COLLECT_RETURN_ACTION_LOAD)) ||
+         caller == static_cast<uintptr_t>(_addr(COLLECT_RETURN_CHARACTER_MOVE)))) {
+        *first = *second = 0;
+        for (int place = 0; place < 3; ++place) {
+            if (place == member) continue;
+            const int32_t character = Field<int32_t>(
+                SlotRecord(battleSetting, static_cast<int>(team), place), SLOT_CHARACTER);
+            if (character <= 0) continue;
+            if (*first == 0) *first = character;
+            else if (*second == 0) *second = character;
+        }
+    }
+    if (*first > 0 && *second == 0) *second = *first;
+}
+
+// A member's call-outs to a partner who is not there: not asked for.
+bool __fastcall Hook_RequestArchive(void* characters, uint32_t category, uint32_t character,
+                                    uint32_t value)
+{
+    if ((category == 5 || category == 6) && !(value >> 16) && SessionRules().special) return false;
+    return g_originalRequestArchive(characters, category, character, value);
+}
+
+// WACKY TEAMS also lets a character repeat: the cursor's two tests no longer look at the team so far.
+bool __fastcall Hook_CursorCanSelect(void* cursor, int32_t column, int32_t row)
+{
+    if (!SessionRules().duplicates) return g_originalCursorCanSelect(cursor, column, row);
+    return CellContent(column, row, false) != 0;
+}
+
+bool __fastcall Hook_CursorIsSelected(void* cursor, uint32_t index)
+{
+    // (What the game's own answers when the character is not in the team:
+    // its base class's, which is "no".)
+    return SessionRules().duplicates ? false : g_originalCursorIsSelected(cursor, index);
+}
+
 template <typename Fn> bool Hook(uintptr_t address, Fn detour, Fn* original, const char* name)
 {
     void* target = reinterpret_cast<void*>(_addr(address));
@@ -1370,8 +1729,20 @@ bool Install()
     ok &= Hook(OPTION_CONFIRM_INPUT, &Hook_OptionConfirm, &g_originalOptionConfirm,
                "stage page confirm");
     ok &= Hook(OPTION_INPUT_MASK, &Hook_OptionMask, &g_originalOptionMask, "stage page rows");
+    ok &= Hook(MENU_GRID_CELL, &Hook_GridCell, &g_originalGridCell, "roster cells");
+    ok &= Hook(SCHARACTER_COLLECT_PARTNERS, &Hook_CollectPartners, &g_originalCollectPartners,
+               "call-out partners");
+    ok &= Hook(SCHARACTER_REQUEST_ARCHIVE, &Hook_RequestArchive, &g_originalRequestArchive,
+               "call-out archives");
+    ok &= Hook(CURSOR_CAN_SELECT, &Hook_CursorCanSelect, &g_originalCursorCanSelect,
+               "roster cursor: cell open");
+    ok &= Hook(CURSOR_IS_SELECTED, &Hook_CursorIsSelected, &g_originalCursorIsSelected,
+               "roster cursor: character taken");
     g_installed = ok;
     if (!ok) HookLog("NativeCharSel: hooks INCOMPLETE; the screen is not offered\n");
+    // The book's two spare cells (NONE and Galactus). Without these hooks the
+    // screen still works; the two cells are then there with nothing drawn.
+    if (ok) rostercells::Install();
     return ok;
 }
 
@@ -1379,7 +1750,8 @@ bool Begin(const Config& config)
 {
     if (!g_installed || g.active) return false;
     if (config.localTeam < 0 || config.localTeam > 1 ||
-        (!config.watch && !IsValidTeam(config.team))) {
+        (!config.watch &&
+         !IsValidTeam(config.team, Rules{config.allowSpecial, config.allowDuplicates}))) {
         HookLog("NativeCharSel: cannot open: the team in use is not valid here\n");
         return false;
     }
@@ -1421,8 +1793,9 @@ bool Begin(const Config& config)
     const RequestTransition request = *reinterpret_cast<RequestTransition*>(
         *reinterpret_cast<uint64_t*>(area) + SAREA_VT_REQUEST_TRANSITION);
     request(area, reinterpret_cast<void*>(_addr(ACHRSELECT_DTI)));
-    HookLog("NativeCharSel: opening %s %d, %u s to pick\n",
-            config.watch ? "to watch, team" : "as team", config.localTeam, config.seconds);
+    HookLog("NativeCharSel: opening %s %d, %u s to pick (none and galactus %d, same character %d)\n",
+            config.watch ? "to watch, team" : "as team", config.localTeam, config.seconds,
+            config.allowSpecial ? 1 : 0, config.allowDuplicates ? 1 : 0);
     return true;
 }
 

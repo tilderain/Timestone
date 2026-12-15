@@ -451,6 +451,7 @@ public:
         room.settings.charSelectOnly = settings.charSelectOnly;
         room.settings.noRematchTimer = settings.noRematchTimer;
         room.settings.allowHotkeys = settings.allowHotkeys;
+        room.settings.allowFreePicks = settings.allowFreePicks;
         char line[kChatCapacity];
         snprintf(line, sizeof(line), "Lobby settings have been changed: First to %d",
                  settings.firstTo);

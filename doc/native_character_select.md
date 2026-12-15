@@ -889,3 +889,192 @@ To be seen in game: that the layout loads and shows on the versus board, that
 nothing of the board or the set score is under it at the top centre, the
 fade-out when both have chosen, and the return to the room for both players
 when one lets the time run out.
+
+## Room rule: WACKY TEAMS
+
+Built 2026-12-14. Seen working in runs on a lobby test build: the two cells,
+their cursor frames and tiles, a match and a rematch with NONE and Galactus.
+Not yet run: the card's Galactus art, the empty NONE card, the call-out fix
+for an empty slot before a character.
+
+One advanced lobby setting (`RoomSettings::allowFreePicks`, lobby data `fp`,
+ini `RoomWackyTeams`), for friends-only and private lobbies only
+(`FreePicksActive`, as with the hotkeys). On the native select screen it adds
+two cells next to Jill, NONE (the member is left empty) and Galactus, and lets
+a character be picked more than once in a team. It is handed to the screen as
+`charsel::Config::allowSpecial` and `allowDuplicates`, always set together.
+Saved teams and the lobby's team panel stay the fifty characters. The match
+boots from the launch packet as before, whose path already took an empty
+member, Galactus and a repeated character.
+
+### What the game does with these ids (verified, static)
+
+- `uMenuChrSel__getGridCellCharacter` `0x140361FD0` is the one reader of the
+  grid table that matters. Three call sites (cursor "is its character taken"
+  `0x140372C6F`, cursor "can this cell be entered" `0x140372DA4`, the faces
+  `0x14036E0BA`), and `uMenuChrSel__gridIndexToCharacter` `0x140361FA0`
+  **tail-jumps** into it, so everything that goes through an index arrives
+  with its own caller's return address (the pick `0x14036531B`, the walk to
+  the next free character `0x1403681FA`).
+- The cursor never enters a cell whose content is 0. Row 0 of the grid is
+  Jill, two empty cells, RANDOM ONE, RANDOM ALL, two empty cells,
+  Shuma-Gorath; on the page the empty cells are under the CAPCOM and MARVEL
+  logos, which are part of the page's texture (`meku_chs01`).
+- The face loader asks for `f_<name>00` for a character, and a file that is
+  not there is a **fatal error**. Galactus has no face, body or name-plate
+  art in the select archives.
+- Id 0 in a member is ordinary: a step back out of the assist list writes it
+  (`slotState357`), `uMenuChrSelMakeTex__setPhase` returns for an id below 1,
+  "team complete" only asks for archives of ids above 0, and the announcer's
+  name call does nothing outside 1..54.
+- Galactus (`0x33`) is expected by name: the card's setup skips him when it
+  fills its body and name-plate tables, and `uMenuChrSelMakeTex` asks for his
+  archive set but skips his color art. The ownership test takes 1..51; the
+  selectable flag (`0x140A6FD30`) is 0 for him, which is also all that keeps
+  him out of the RANDOM draw, so that table is left alone.
+- The card shows a member from `mpTexChr[code]` (`+0x190`, 56 entries) and
+  `mpTexChrName[code]` (`+0x350`); a null body entry leaves the last picture
+  up, a null name entry hides the plate. For a picked member it prefers the
+  texture of that member's `uMenuChrSelMakeTex` (`mpMakeTex[3]` `+0x108`;
+  phase `+0x40`, character `+0x4C`, `rTexture*` `+0x60`, released by the unit).
+- The cursor refuses a character already in the team in two virtuals of its
+  inner cursor: `0x140372D90` (cursor, column, row) and `0x140372C50`.
+- The pick handler opens the assist list itself, inside the call
+  (`uMenuChrSelAssist__open` `0x14036BC50`), both after a pick and on a step
+  back from the next member.
+
+### The select screen (`native_charsel.cpp`)
+
+- A hook on the grid lookup, live only in a session with the rule on. Cell 1
+  is NONE: 0 to the pick and to the next-free walk, `0x34` to everything else
+  (so the cursor can enter it and it is never "taken"). Cell 2 is Galactus:
+  `0x33`, except to the face loader, which gets `0x34`.
+- `PickWithSpecialMembers` wraps the pick handler: the assist list is kept
+  from the game for the call and opened afterwards with the same arguments,
+  unless the member is NONE or Galactus. For those the assist step is left
+  out both ways: forward it does what choosing an assist does (next member,
+  or `0xB` after the third), back it does what a step back out of the list
+  does. A third NONE is not taken.
+- `CommitSide`: the reserve-unit commit skips a member with no character and
+  leaves the team short of complete; NONE members are emptied and the team
+  completed here.
+- The two cursor virtuals stop looking at the team (repeated characters).
+- The card: NONE's body entry (`0x34`) is the screen's own 4 x 4 clear texture
+  (`ui\chs\chs_ast1\none_BM` in `ui\mnchs`), so its card is empty. Galactus's
+  body entry is a silhouette and his `uMenuChrSelMakeTex` is given the same
+  cut-out in color once it reaches phase 2; neither has a name plate. Both
+  pictures are made in `roster_cells.cpp` from `gallery_art_chr51_00.arc`
+  (2048 x 2048, the figure on opaque white: the ground is the white reachable
+  from the rectangle's edge; pixels 560..1440 by 50..930) and live in two
+  country-flag texture resources nothing else draws (`lic_flag_bahrain`,
+  `lic_flag_kuwait`), whose `rTexture +0xE0` is replaced for the life of the
+  process.
+- Checks: `IsValidTeam`, `IsValidPeerPacket`, `IsRoomLaunchTeam`,
+  `IsPlausibleTeam` (0..51, for the team published while it is played) and
+  the spectator's `ConfigToBoot` / `FeedConfigToBoot`. A team is never three
+  NONE. A rematch select also allows what the teams just played contain, so
+  the fallback team is always one the screen takes.
+
+### The two cells in the book (`roster_cells.cpp`)
+
+The book's models (`mnchscmn.arc`; MOD v211, 40-byte vertices: int16 position
+scaled by the bounding box, eight-bone skinning, half-float UV at `+24`; the
+17 bones are a 4 x 4 lattice that bends the page) are changed as they load,
+in every mode, in ways that show nothing until a session asks for the tiles.
+`rModel__convert` `0x1405A2B70` reads a model; its vertex data goes into the
+locked buffer in one `MtDataReader__read` `0x1404C4780` of the header's size,
+after the piece table (`+0x90`, `0x38` each), the material names (`+0x270`,
+`0x80` each, ending `__mNN_`, NN the cell) and the bounds (`+0x100`, `+0x110`)
+are in place. Pieces are numbered column by column from the spine: cell 1 is
+piece 14, cell 2 piece 7.
+
+What the models hold:
+
+- The face models (`chs_meku_face_a` / `_b`) have 26 pieces: none for the two
+  free cells of their half. Piece 0 (RANDOM ONE) carries, besides its tile, a
+  plate of 44 vertices over cells 1 and 2 (11 columns by 4 rows, a column on
+  the line between the cells) drawn from a clear corner of its texture.
+- The highlight models have all 28. In `sel1_a` / `sel2_a` (the cursor
+  frames) pieces 7 and 14 are ordinary tiles **on top of RANDOM ONE**, and
+  piece 0 has the same plate as the face model's. In `seld1_a` / `seld2_a`
+  (the "picked" tags) pieces 0, 7 and 14 each span the whole row from cell 1
+  to RANDOM ONE (64 vertices, 16 columns by 4 rows). `selr1_a` (the glow, also
+  the model of the `selr2` units) has them as outlines on RANDOM ONE, and its
+  material file has **no animation** for materials 7 and 14 (size 0 where the
+  other 26 have `0x224` bytes), so the game's `sel_round_*` do nothing there.
+- The layout file puts the layers at unit z 0 (faces), 2 (`seld1`), 3
+  (`seld2`), 4 (`sel1`), 5 (`sel2`), 6 (`selr1`), 11 (`selr2`).
+
+**Over the two cells only what is at unit z 3 or nearer is drawn.** Seen in
+runs: `seld2`'s tag and both cursor frames show; the face model's plate (z 0)
+and pieces lowered to about z 1.3 did not, with the right texture (checked in
+the material's base-map state every tick), UVs and lighting. What hides the
+lower layers there was not found.
+
+What is done:
+
+- `sel1_a`, `sel2_a`: pieces 14 and 7 take the plate's vertices for cell 1
+  and cell 2 whole (position and skinning), by rank in their 6 x 4 grid, and
+  keep a tile's UVs. The game's own cursor frames then land on the cells.
+- `seld2_a`: pieces 14 and 7 draw their texture on their own cell (UVs only;
+  the rest of the row from the texture's clear edge). They carry the tiles:
+  in a session with the rule on each is given a 128 x 128 face texture (the
+  roster's "UNKNOWN" face for NONE; for Galactus his face from
+  `gallery_art_chr51_01.arc`, pixels 560..762 by 191..328, in a tile frame)
+  and kept lit, by a hook on `uMenuChrSelBgMain__setSelectionMaterialColor`
+  `0x14036E840` (model 6, pieces 7 and 14) and directly each tick.
+- `seld1_a`, `selr1_a`: pieces 7 and 14 are folded to a point.
+
+So on these two cells neither player has a "picked" tag (player 2's pieces
+are the tiles, player 1's would be under them) and there is no cursor glow.
+
+A material takes an `nDraw::Texture` (an `rTexture`'s `+0xE0`) through its
+vtable `+0x50` (`nDraw__Material__setBaseMap`; the texture state is found with
+`nDraw__Material__searchState` `0x1405DDA80`, hash `0xCD06F36B`, texture at
+`+8`) and a color through `+0x40`. Textures are made with the constructor the
+profile pictures use (format `0x2A`).
+
+### Call-out voices with an empty member
+
+Each character's lines for calling a partner are in archives of their own
+(`sound\se\chr\archive\CCCC\CCCC_PP_VV`: C's line for P; categories 5 and 6
+of `sCharacter`'s archive table, one per partner). Using a line whose archive
+is not loaded is fatal ("Failed open file ...\<abbr>_cc_en\<partner>.srqr").
+
+- `sCharacter__collectOtherTeamSlots` `0x140059180` (team, member, first*,
+  second*) gives a member's partners. It takes "member" as a place among the
+  team's characters, counting only slots that hold one
+  (`sBattleSetting__findCharBySlotMatch_locked`), and packs its answer.
+- The battle's two loaders, `aAction__load` (call at `0x140204304`) and
+  `sCharacter__move` (`0x1400598BD`), walk the six slots and pass a slot's own
+  place in its team. With an empty slot before a character the two differ:
+  for NONE / Doom / Magneto, Doom was told his partner is himself.
+- "Team complete" on the select screen asks through
+  `sCharacter__requestArchiveCategory` `0x140059770` whoever is there, and no
+  character has a partner-00 archive.
+
+The hook on the first function reads the partners from the slots for those
+two callers and gives a lone partner as both; the request for a partner 0 is
+dropped while the rule is on. Both are installed with the select screen's
+hooks, so a launcher match that never opened the lobby does not have them.
+
+### The rematch (`chrsel_imgui.cpp`)
+
+A restart reads the roster back from the battle's slots, where a team with an
+empty member is packed to the front. `ReadCurrentRoster` used to fail on such
+a team and fall back to the launch dialog's roster, which is only the match's
+on the player who received the launch: the other restarted both teams as Ryu.
+It now takes the layout from the configuration the battle was booted with
+(`TrainingBoot_GetConfig`), where the live characters are its characters in
+order, with each character's color and assist from the live slots.
+
+### Still to be seen in a run
+
+- Galactus's card: the silhouette, the change to color when he is picked and
+  back when the pick is undone, each slot on its own with him twice.
+- NONE's card empty from the first frame it is hovered.
+- NONE before a character (NONE / X / Y, NONE / NONE / X) through a whole
+  game with tags and assist calls, and after a rematch and a second select.
+- Nothing over the logos with the rule off, and in arcade and training.
+- The same character twice with two colors: that "team complete" still sees
+  its archives ready.

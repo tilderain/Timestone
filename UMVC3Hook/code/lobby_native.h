@@ -33,6 +33,10 @@ void Native_Shutdown();
 // already destroyed the units (e.g. the title area re-ran sUnit::killAll).
 void Native_Invalidate();
 bool Native_IsReady();
+// The game's texture resource (rTexture) behind one of the canvas's textures,
+// loading it and its archive as drawing it would; nullptr until it is there.
+// The backend keeps its own reference until Native_Shutdown.
+void* Native_TextureResource(Tex tex);
 // Texture showing a Steam user's profile picture; the default player icon
 // until it is available. Game thread, while the backend is up.
 Tex Native_AvatarTex(uint64_t steamId);

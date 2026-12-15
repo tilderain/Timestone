@@ -54,6 +54,9 @@ constexpr char kNoRematchTimerKey[] = "nrt";
 // Lobby data: "1" when the host allowed the match hotkeys (anything else is
 // off, as in lobbies that never wrote it).
 constexpr char kAllowHotkeysKey[] = "hk";
+// Lobby data: "1" when the host turned WACKY TEAMS on (anything else is off,
+// as in lobbies that never wrote it).
+constexpr char kFreePicksKey[] = "fp";
 constexpr int kMaxBans = 64;
 constexpr int kMemberVersion = 7;
 constexpr uint8_t kChatText = 'C';       // lobby chat payload: 'C' + UTF-8
@@ -91,11 +94,13 @@ int ParseFirstTo(const char* text)
     return value > kMaxFirstTo ? 1 : value;
 }
 
+// (0 and 51: a team picked on Character Select under WACKY TEAMS, which
+// is published while it is being played, can have an empty member or Galactus.)
 bool IsPlausibleTeam(const Team& team)
 {
     for (int i = 0; i < 3; ++i) {
         const bool character = IsRandomMember(team.chars[i]) ||
-                               (team.chars[i] >= 1 && team.chars[i] <= 50);
+                               (team.chars[i] >= 0 && team.chars[i] <= 51);
         if (!character || team.assists[i] < 0 || team.assists[i] > 2 || team.colors[i] < 0 ||
             team.colors[i] > 7)
             return false;
@@ -288,18 +293,24 @@ void SteamRoomService::PostSystemLine(const char* text)
 void SteamRoomService::AnnounceAdvanced()
 {
     const RoomSettings& settings = room_.settings;
+    static const char* const kNames[] = {
+        "Character select only", "No rematch timer", "Hotkeys (F11, F8, [ ])",
+        "Wacky teams (None, Galactus, same character)",
+    };
     const uint32_t active = (settings.charSelectOnly ? 1u : 0) | (settings.noRematchTimer ? 2u : 0) |
-                            (HotkeysActive(settings) ? 4u : 0);
+                            (HotkeysActive(settings) ? 4u : 0) |
+                            (FreePicksActive(settings) ? 8u : 0);
     if (!room_.inRoom || active == announcedAdvanced_) return;
     announcedAdvanced_ = active;
     if (!active) return;
     char line[kChatCapacity];
-    snprintf(line, sizeof(line), "Advanced settings active for this room: %s%s%s%s%s",
-             active & 1 ? "Character select only" : "",
-             (active & 1) && (active & 6) ? ", " : "",
-             active & 2 ? "No rematch timer" : "",
-             (active & 2) && (active & 4) ? ", " : "",
-             active & 4 ? "Hotkeys (F11, F8, [ ])" : "");
+    int used = snprintf(line, sizeof(line), "Advanced settings active for this room: ");
+    bool first = true;
+    for (size_t i = 0; i < sizeof(kNames) / sizeof(kNames[0]); ++i) {
+        if (!(active & (1u << i)) || used < 0 || used >= static_cast<int>(sizeof(line))) continue;
+        used += snprintf(line + used, sizeof(line) - used, "%s%s", first ? "" : ", ", kNames[i]);
+        first = false;
+    }
     PostSystemLine(line);
 }
 
@@ -323,6 +334,7 @@ void SteamRoomService::Create(const RoomSettings& settings)
     pendingCharSelectOnly_ = settings.charSelectOnly ? 1 : 0;
     pendingNoRematchTimer_ = settings.noRematchTimer ? 1 : 0;
     pendingAllowHotkeys_ = settings.allowHotkeys ? 1 : 0;
+    pendingFreePicks_ = settings.allowFreePicks ? 1 : 0;
     SteamRoom_Create(ToSteamType(settings.visibility), settings.maxMembers, settings.slotCount,
                      settings.name);
 }
@@ -342,6 +354,7 @@ void SteamRoomService::Join(uint64_t roomId)
     pendingCharSelectOnly_ = -1;
     pendingNoRematchTimer_ = -1;
     pendingAllowHotkeys_ = -1;
+    pendingFreePicks_ = -1;
     SteamLobby_Join(roomId);
 }
 
@@ -471,6 +484,12 @@ void SteamRoomService::ApplySettings(const RoomSettings& settings)
         room_.settings.allowHotkeys = settings.allowHotkeys; // Steam echoes it back later
         HookLog("LobbyRoom: host set allow hotkeys %d\n", settings.allowHotkeys ? 1 : 0);
         note("%s", settings.allowHotkeys ? "Hotkeys allowed" : "Hotkeys off");
+    }
+    if (settings.allowFreePicks != room_.settings.allowFreePicks) {
+        SteamRoom_SetData(kFreePicksKey, settings.allowFreePicks ? "1" : "0");
+        room_.settings.allowFreePicks = settings.allowFreePicks; // Steam echoes it back later
+        HookLog("LobbyRoom: host set free picks %d\n", settings.allowFreePicks ? 1 : 0);
+        note("%s", settings.allowFreePicks ? "Wacky teams allowed" : "Wacky teams off");
     }
     if (!changes[0]) return;
     // The notice comes back through the chat like everyone's.
@@ -993,6 +1012,7 @@ void SteamRoomService::RefreshRoom()
     next.settings.charSelectOnly = SteamRoom_GetData(kCharSelectOnlyKey)[0] == '1';
     next.settings.noRematchTimer = SteamRoom_GetData(kNoRematchTimerKey)[0] == '1';
     next.settings.allowHotkeys = SteamRoom_GetData(kAllowHotkeysKey)[0] == '1';
+    next.settings.allowFreePicks = SteamRoom_GetData(kFreePicksKey)[0] == '1';
     next.music = atoi(SteamRoom_GetData(kMusicKey));
     if (FindMusicTrack(next.music) < 0) next.music = kMusicDefault;
 
@@ -1350,6 +1370,11 @@ void SteamRoomService::Pump()
             room_.settings.allowHotkeys = pendingAllowHotkeys_ != 0;
         }
         pendingAllowHotkeys_ = -1;
+        if (pendingFreePicks_ >= 0) {
+            SteamRoom_SetData(kFreePicksKey, pendingFreePicks_ ? "1" : "0");
+            room_.settings.allowFreePicks = pendingFreePicks_ != 0;
+        }
+        pendingFreePicks_ = -1;
         HookLog("LobbyRoom: entered room %llu (%d members)\n",
                 static_cast<unsigned long long>(room_.id), room_.memberCount);
     }

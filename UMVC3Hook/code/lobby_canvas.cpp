@@ -46,6 +46,7 @@ const TexInfo kTextures[TEX_ICON_FIRST] = {
     {"ui\\net\\net_sprite\\ga_net_hp_a_BM_HQ_NOMIP", 256, 32, ARC_NETROOM, false},
     {"ui\\mainmenu\\ma_sprite\\meku_menu_co00_BM_NOMIP", 1280, 720, ARC_NETROOM, false},
     {"ui\\chs\\chs_sprite\\chs_opt_sel_b_BM_HQ_NOMIP", 128, 64, ARC_SELECT, false},
+    {"ui\\chs\\chs_ast1\\none_BM", 4, 4, ARC_SELECT, false},
 };
 
 // The license icon (ui\lic\lic_user_i, 000..239) showing each character, by
@@ -97,6 +98,12 @@ void BuildGenerated()
         else if (i == TEX_SPACE_STARS - TEX_ICON_FIRST)
             snprintf(g_generatedPaths[i], sizeof(g_generatedPaths[i]),
                      "ui\\lic\\lic_flag_i\\lic_flag_germany_BM_HQ_NOMIP");
+        else if (i == TEX_GALACTUS_CARD_HOST - TEX_ICON_FIRST)
+            snprintf(g_generatedPaths[i], sizeof(g_generatedPaths[i]),
+                     "ui\\lic\\lic_flag_i\\lic_flag_bahrain_BM_HQ_NOMIP");
+        else if (i == TEX_GALACTUS_CARD_COLOR_HOST - TEX_ICON_FIRST)
+            snprintf(g_generatedPaths[i], sizeof(g_generatedPaths[i]),
+                     "ui\\lic\\lic_flag_i\\lic_flag_kuwait_BM_HQ_NOMIP");
         else if (i == TEX_FACE_RANDOM - TEX_ICON_FIRST || i == TEX_FACE_RANDOM_ALL - TEX_ICON_FIRST) {
             snprintf(g_generatedPaths[i], sizeof(g_generatedPaths[i]),
                      "ui\\chs\\chs_face_a\\chs_cs_f\\f_Random%s_BM_HQ_NOMIP",

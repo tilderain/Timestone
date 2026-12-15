@@ -121,7 +121,8 @@ enum CreateRow {
 };
 // Rows of the ADVANCED SETTINGS panel the create screen opens.
 enum AdvancedRow {
-    ADVANCED_CHAR_SELECT_ONLY, ADVANCED_REMATCH_TIMER, ADVANCED_HOTKEYS, ADVANCED_ROWS
+    ADVANCED_CHAR_SELECT_ONLY, ADVANCED_REMATCH_TIMER, ADVANCED_HOTKEYS,
+    ADVANCED_FREE_PICKS, ADVANCED_ROWS
 };
 // Team-screen rows: preset selector, 3 x (character, assist, colour), entry, done.
 constexpr int kTeamRowPreset = 0;
@@ -698,9 +699,6 @@ void LobbyUi::UpdateTop(const Input& input)
         break;
     case TOP_CREATE:
         createCursor_ = 0;
-        prefs_.create.charSelectOnly = false; // advanced settings start off every time
-        prefs_.create.noRematchTimer = false;
-        prefs_.create.allowHotkeys = false;
         if (!prefs_.create.name[0])
             snprintf(prefs_.create.name, sizeof(prefs_.create.name), "%.40s's Lobby",
                      service_.LocalName());
@@ -763,9 +761,6 @@ void LobbyUi::UpdateBrowse(const Input& input)
     if (input.actionY) {
         Play(SFX_CONFIRM);
         createCursor_ = 0;
-        prefs_.create.charSelectOnly = false; // advanced settings start off every time
-        prefs_.create.noRematchTimer = false;
-        prefs_.create.allowHotkeys = false;
         if (!prefs_.create.name[0])
             snprintf(prefs_.create.name, sizeof(prefs_.create.name), "%.40s's Lobby",
                      service_.LocalName());
@@ -2742,15 +2737,16 @@ const char* LobbyUi::DrawCreate(Canvas& canvas) const
         }
         case CREATE_ADVANCED:
             // What is set in there, so it shows without opening the panel.
-            if (const int changed =
-                    draft.charSelectOnly + draft.noRematchTimer + HotkeysActive(draft);
+            if (const int changed = draft.charSelectOnly + draft.noRematchTimer +
+                                    HotkeysActive(draft) + FreePicksActive(draft);
                 changed > 1)
                 snprintf(value, sizeof(value), "%d CHANGED", changed);
             else
                 snprintf(value, sizeof(value), "%s",
                          draft.charSelectOnly ? "CHAR SELECT ONLY"
                          : draft.noRematchTimer ? "NO REMATCH TIMER"
-                         : HotkeysActive(draft) ? "HOTKEYS" : "OFF");
+                         : HotkeysActive(draft) ? "HOTKEYS"
+                         : FreePicksActive(draft) ? "WACKY TEAMS" : "OFF");
             break;
         default:
             snprintf(value, sizeof(value), "%s", kVisibilityNames[static_cast<int>(draft.visibility) % 3]);
@@ -2808,16 +2804,20 @@ const char* LobbyUi::DrawCreate(Canvas& canvas) const
         static const char* const kCreating[ADVANCED_ROWS] = {
             "Players cannot start with a saved team: every match goes through Character Select.",
             "Time to choose after a game. With 15 sec, a player who does not choose loses the seat.",
-            "In a match, either player can press F11 to restart, F8 for Character Select, [ ] for delay.",
+            "Allow pressing F11 restart, F8 Character Select, [ ] for delay.",
+            "Allow Galactus & None, and multiple same characters.",
         };
         static const char* const kEditing[ADVANCED_ROWS] = {
             "Every match goes through Character Select. Confirm APPLY CHANGES to keep it.",
             "15 sec to choose after a game, or no limit. Confirm APPLY CHANGES to keep it.",
             "F11 restart, F8 Character Select, [ ] delay in a match. Confirm APPLY CHANGES to keep it.",
+            "NONE, Galactus and repeated characters on Character Select. Confirm APPLY CHANGES to keep it.",
         };
         const int row = advancedCursor_ >= 0 && advancedCursor_ < ADVANCED_ROWS ? advancedCursor_ : 0;
         if (row == ADVANCED_HOTKEYS && CreateDraft().visibility == Visibility::Public)
             return "Hotkeys are for friends-only and private lobbies. Change the lobby type first.";
+        if (row == ADVANCED_FREE_PICKS && CreateDraft().visibility == Visibility::Public)
+            return "Wacky teams are for friends-only and private lobbies. Change the lobby type first.";
         return (editingRoom_ ? kEditing : kCreating)[row];
     }
     if (textTarget_ == TextTarget::RoomName) return "Type a name, then confirm.";
@@ -3362,9 +3362,20 @@ void LobbyUi::UpdateAdvancedMenu(const Input& input)
         }
         draft.allowHotkeys = !draft.allowHotkeys;
         break;
+    case ADVANCED_FREE_PICKS:
+        // Not for a public lobby either (FreePicksActive).
+        if (draft.visibility == Visibility::Public) {
+            Play(SFX_CANCEL);
+            return;
+        }
+        draft.allowFreePicks = !draft.allowFreePicks;
+        break;
     default:
         return;
     }
+    // Kept for the next lobby the player creates, like the rows above them.
+    // (A change to a lobby that is open is the room's, not the player's.)
+    if (!editingRoom_) prefsDirty_ = true;
     Play(SFX_MOVE);
 }
 
@@ -3403,6 +3414,13 @@ void LobbyUi::DrawAdvancedMenu(Canvas& canvas) const
             // Not for a public lobby: grayed out there, with nothing to change.
             available = draft.visibility != Visibility::Public;
             value = !available ? "(Friend/Private Only)" : draft.allowHotkeys ? "ON" : "OFF";
+            break;
+        case ADVANCED_FREE_PICKS:
+            // NONE, Galactus and repeated characters on Character Select
+            // (charsel::Config). Not for a public lobby, like the hotkeys.
+            label = "WACKY TEAMS";
+            available = draft.visibility != Visibility::Public;
+            value = !available ? "(Friend/Private Only)" : draft.allowFreePicks ? "ON" : "OFF";
             break;
         default:
             break;

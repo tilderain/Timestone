@@ -175,8 +175,9 @@ bool ConfigToBoot(const WireConfig& config, TrainingBootConfig& boot)
     boot = TrainingBoot_GetDefaultConfig();
     for (int team = 0; team < 2; ++team) {
         for (int i = 0; i < 3; ++i) {
-            // Untrusted: the same bounds the launch packet is held to.
-            if (config.chars[team][i] < 1 || config.chars[team][i] > 50 ||
+            // Untrusted: the same bounds the launch packet is held to (0 an
+            // empty member, 51 Galactus).
+            if (config.chars[team][i] < 0 || config.chars[team][i] > 51 ||
                 config.colors[team][i] < 0 || config.colors[team][i] > 8 ||
                 config.assists[team][i] < 0 || config.assists[team][i] > 2)
                 return false;
@@ -564,15 +565,13 @@ void OnSubscription(uint64_t from, const MsgSub& message)
             static_cast<unsigned long long>(from), message.game, message.nextFrame);
 }
 
-// A configuration from the feed. The feed is of a room match, where a team is
-// three different characters; a replay file may be of a launcher match, which
-// has no such rule, so this is not part of ConfigToBoot.
+// A configuration from the feed. The feed is of a room match, whose teams
+// can have an empty member or the same character twice where the room's
+// advanced settings allow it, but never nobody.
 bool FeedConfigToBoot(const WireConfig& config, TrainingBootConfig& boot)
 {
     for (int team = 0; team < 2; ++team) {
-        if (config.chars[team][0] == config.chars[team][1] ||
-            config.chars[team][0] == config.chars[team][2] ||
-            config.chars[team][1] == config.chars[team][2])
+        if (!config.chars[team][0] && !config.chars[team][1] && !config.chars[team][2])
             return false;
     }
     return ConfigToBoot(config, boot);
