@@ -60,6 +60,7 @@ import io
 import json
 import math
 import os
+import shutil
 import struct
 import subprocess
 import sys
@@ -76,7 +77,7 @@ import umvc3_ui  # noqa: E402
 
 CACHE = os.path.join(ROOT, 'build', 'ui_cache')
 WORK = os.path.join(ROOT, 'build', 'lobby_editor')
-HOST = os.path.join(WORK, 'host_edit')
+HOST = os.path.join(WORK, 'host_edit.exe' if os.name == 'nt' else 'host_edit')
 HOST_SOURCES = [
     'tools/lobby_preview/preview.cpp',
     'UMVC3Hook/code/lobby_ui.cpp',
@@ -116,9 +117,18 @@ def build_host():
     newest = max(newest, os.path.getmtime(os.path.join(ROOT, HOST_SOURCES[0])))
     if os.path.exists(HOST) and os.path.getmtime(HOST) >= newest:
         return
+    wanted = [os.environ['HOST_CXX']] if os.environ.get('HOST_CXX') else ['c++', 'g++', 'clang++']
+    compiler = next((name for name in wanted if shutil.which(name)), None)
+    if not compiler:
+        sys.exit('no C++ compiler found (%s): the editor compiles the lobby screen code to draw it.\n'
+                 'On Windows install MinGW-w64, for instance w64devkit or MSYS2, put its bin folder\n'
+                 'on PATH (or set HOST_CXX to the full path of g++.exe), and run this again.'
+                 % ', '.join(wanted))
     print('building the screen code...')
-    subprocess.run([os.environ.get('HOST_CXX', 'c++'), '-std=c++17', '-O1', '-w',
-                    '-DLOBBY_LAYOUT_EDIT', '-I' + code]
+    # Static on Windows, so the program does not need the compiler's DLLs on PATH to run.
+    subprocess.run([compiler, '-std=c++17', '-O1', '-w']
+                   + (['-static'] if os.name == 'nt' else [])
+                   + ['-DLOBBY_LAYOUT_EDIT', '-I' + code]
                    + [os.path.join(ROOT, source) for source in HOST_SOURCES] + ['-o', HOST],
                    check=True)
 
