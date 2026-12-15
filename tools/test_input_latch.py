@@ -74,6 +74,31 @@ int main() {
         assert(DropOpposedTaps(8 | 2, 8 | 2, maskOf) == (8 | 2));  // both held: untouched
         assert(DropOpposedTaps(1 | 2, 2, maskOf) == (1 | 2));      // up tap, right held: a diagonal
     }
+    {   // DirectInput hat and axes: D-pad up 0x10, right 0x20, down 0x40, left 0x80.
+        assert(KeepDirections(0, 0x10, 0) == 0x10);          // an up tap between two reads
+        assert(KeepDirections(0x10, 0x10, 0) == 0);          // shown before: it is let go
+        assert(KeepDirections(0, 0x10, 0x10) == 0);          // still held: the read has it
+        assert(KeepDirections(0, 0x80, 0x20) == 0);          // left tap, right held: dropped
+        assert(KeepDirections(0, 0x10, 0x40) == 0);          // up tap, down held: dropped
+        assert(KeepDirections(0, 0x10, 0x20) == 0x10);       // up tap, right held: a diagonal
+        assert(KeepDirections(0, 0x20 | 0x80, 0) == 0xA0);   // both tapped, neither held
+        assert(KeepDirections(0x20, 0x20 | 0x40, 0x20) == 0x40); // down tapped while right stays
+        assert(KeepDirections(0, 0x10000 | 0x20000, 0) == 0); // the left stick is not latched
+        assert(KeepDirections(0, 0x1000 | 0x10, 0) == 0x10);  // nor anything but the D-pad
+    }
+    {   // The left stick, counted only: up 0x10000, right 0x20000, down 0x40000, left 0x80000.
+        const auto taps = [](uint32_t before, uint32_t previous, uint32_t any, uint32_t current) {
+            const StickTaps t = MissedStick(before, previous, any, current);
+            return t.missed | uint64_t(t.afterOpposite) << 32;
+        };
+        assert(taps(0, 0, 0x10000, 0) == 0x10000);                 // a flick from rest
+        assert(taps(0, 0, 0x10000, 0x10000) == 0);                 // still held: the read has it
+        assert(taps(0, 0x10000, 0x10000, 0) == 0);                 // shown before
+        assert(taps(0, 0x20000, 0x20000 | 0x80000, 0) == (0x80000 | uint64_t(0x80000) << 32)); // right let go, left
+        assert(taps(0x20000, 0, 0x80000, 0) == (0x80000 | uint64_t(0x80000) << 32)); // ...a window later
+        assert(taps(0x20000, 0, 0x10000, 0) == 0x10000);           // up after right is no swing
+        assert(taps(0, 0, 0x80, 0) == 0);                          // only the stick
+    }
     {   // Keyboard: W S A D.
         const DirectionKeys wasd{{'W', 'S', 'A', 'D'}};
         const Keys a = Keys::Bit('A'), d = Keys::Bit('D'), w = Keys::Bit('W'), s = Keys::Bit('S'), j = Keys::Bit('J');

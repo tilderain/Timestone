@@ -197,7 +197,7 @@ void InputSuggest_PublishFrame(const InputSuggestFrame& frame)
             padInput |= Decode(xRead->shown, xRead->triggerThreshold, xRead->stickThreshold);
         } else if (diRead) {
             next.diPads[next.diPadCount++] = *diRead;
-            padInput |= Decode(diRead->decode, diRead->shown, diRead->hat);
+            padInput |= Decode(diRead->decode, diRead->shown, diRead->hat) | diRead->keptDirections;
         } else {
             const uint32_t input = *(const uint32_t*)(slotBase + PAD_SLOT_INPUT);
             next.otherPads |= input;

@@ -24,7 +24,7 @@
 // Frames in which no character read the pad collect nothing whatever is held:
 // their runs are logged with the game's state (InputDropCheck_Unread).
 //
-// Not covered: a DirectInput pad's hat and axes, anything below the driver (a
+// Not covered: anything below the driver (a
 // press never delivered was never seen here), and the step from the pad's
 // buttons to the game's logical input (bindings), except for a frame that
 // collected nothing at all with an XInput button shown down for two reads.
@@ -51,8 +51,9 @@ void InputDropCheck_Events(InputDropDevice device, InputDropWindow window, uint3
 // A DirectInput pad, beyond the press counts above. Its buttons: the spacing
 // of presses of different buttons in reads, and the taps only the latch
 // showed, by the event times DirectInput gives (their resolution is the
-// system's). Its hat and axes, which are not latched: directions that went
-// down and up again between two reads, so that no read showed them.
+// system's). Its hat and axes: directions that went down and up again between
+// two reads. The latch keeps the D-pad's; the left stick's are not shown
+// (InputDropCheck_Stick counts them for both kinds of pad).
 // The first press of a button in a window, as its event is read.
 void InputDropCheck_DiPress(uint32_t slot, uint32_t timeMs, uint32_t bit);
 struct InputDropDiRead {
@@ -62,6 +63,7 @@ struct InputDropDiRead {
     uint32_t keptAfterRelease; // ...begun within 30 ms of the same button's release
     uint32_t dirPresses;       // directions going down on the hat or the axes
     uint32_t dirMissed;        // pad mask bits of those no read showed
+    uint32_t dirKept;          // D-pad bits shown only because the latch kept them
     bool dirUnchecked;         // too many axis changes to follow in this window
     uint32_t readGapMs;
 };
@@ -70,6 +72,10 @@ void InputDropCheck_DiRead(uint32_t slot, const InputDropDiRead& read);
 // for the opposite direction held at the read (input_latch_logic.h). XInput's
 // are counted from InputDropCheck_Read's discardedOpposite.
 void InputDropCheck_Restored(InputDropDevice device);
+// Game thread, at a pad's read that continued the last: the left stick, which
+// is not latched. `shown` is the pad mask bits newly down in this read, the
+// other two input_latch_logic.h's MissedStick.
+void InputDropCheck_Stick(bool directInput, uint32_t shown, uint32_t missed, uint32_t afterOpposite);
 // Game thread, at any device's read: presses the latch kept as one hold (let
 // go and pressed again between two reads; on a worn pad, switch bounce).
 void InputDropCheck_Merged(uint32_t count);

@@ -72,6 +72,37 @@ uint32_t DropOpposedTaps(uint32_t latched, uint32_t current, MaskOf&& maskOf)
     return latched;
 }
 
+// DirectInput pads: the D-pad as the pad mask has it, whatever gives it (the
+// hat, or axes the device map reads as one). `anyDown` is every direction the
+// hat and axes gave inside the window, `previous` and `current` the masks of
+// the last read and of this one. Returns the directions to add to this read:
+// the ones Report would keep, less a tap against the opposite direction held
+// now. The left stick (0xF0000) is left as it reads.
+constexpr uint32_t KeepDirections(uint32_t previous, uint32_t anyDown, uint32_t current)
+{
+    const uint32_t held = current & 0xF0;
+    const uint32_t opposite = (held << 2 | held >> 2) & 0xF0;
+    return anyDown & ~previous & ~current & ~opposite & 0xF0;
+}
+
+// The left stick is not latched on any device. For the input check: its
+// directions (pad mask 0xF0000: up, right, down, left) that were down inside
+// the window and in neither read, and which of those came with the opposite
+// direction held in either of the last two reads or inside the window. That
+// is what a stick let go and swinging past its centre looks like; the others
+// are flicks from rest. `before` is the read before `previous`.
+constexpr uint32_t StickBits = 0xF0000;
+constexpr uint32_t OppositeStick(uint32_t directions)
+{
+    return ((directions & 0xC0000) >> 2) | ((directions & 0x30000) << 2);
+}
+struct StickTaps { uint32_t missed, afterOpposite; };
+constexpr StickTaps MissedStick(uint32_t before, uint32_t previous, uint32_t anyDown, uint32_t current)
+{
+    const uint32_t missed = anyDown & ~previous & ~current & StickBits;
+    return {missed, missed & OppositeStick(before | previous | anyDown)};
+}
+
 // The inputs Report keeps down though they were let go and pressed again
 // inside the window (allDown: down at every moment of it).
 template<typename T>

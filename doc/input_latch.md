@@ -40,7 +40,8 @@ read, or neither, are left alone. Per device:
 - DirectInput pads: which buttons are directions is the device map's to say,
   so the game's own decode is asked (on a copy of the slot) what the buttons
   down now give and what each kept tap adds. Only on a read that has a kept
-  tap. The hat and axes are not latched and take no part.
+  tap. For the D-pad given by the hat or the axes, the mask of the read
+  itself says what is held (`KeepDirections`).
 - Keyboard: the keys bound to up, down, left and right, told to the latch by
   the controller on netplay frames (`InputLatch_SetDirectionKeys`); none
   before the first. A direction bound to Shift, Ctrl or Alt is not covered.
@@ -68,9 +69,31 @@ hold" counts what the rule now absorbs. Not covered: a bounce at a release
 catch-up frames, which see a bounce as two presses with or without a latch.
 
 Applied to: XInput buttons including the D-pad, XInput triggers (digital at
-the slot threshold `slot+0x1D`), DirectInput buttons 0..31, and keyboard keys.
-Not applied to analog sticks or the DirectInput POV hat: those are still the
+the slot threshold `slot+0x1D`), DirectInput buttons 0..31, the DirectInput
+D-pad however the device gives it (POV hat, or axes its map reads as the
+D-pad), and keyboard keys. Not applied to analog sticks: those are still the
 value read at the frame.
+
+No pad's left stick is latched yet. A stick let go may swing past its centre,
+which a latch would show as a tap the other way; whether that happens is not
+known. The game summary's `left stick (not latched)` line counts, for XInput
+(from the 1 ms poller, by the slot's stick threshold `+0x1E`) and DirectInput
+pads, the stick directions shown by reads, the ones that went out and back
+between two reads, and how many of those had the opposite direction held in
+either of the last two reads or the same window. The last is what a swing
+back looks like; the rest are flicks from rest that a latch would keep.
+
+The DirectInput hat and axes have no button byte to set before the decode.
+Their buffered changes are replayed through the game's own decode on a copy
+of the slot (every hat change; up to 16 axis changes a window), which gives
+every direction they held inside the window. After the real decode, a D-pad
+direction that was in none of the two reads is added to the slot's mask as a
+press: mask `+0x164`, pressed `+0x16C`, released `+0x170`, changed `+0x174`
+and repeat `+0x178` are set as the decode would have set them. The next
+decode finds it in the mask before and lets it go. In the 0.6.101 logs 188 of
+9,998 direction presses on DirectInput pads (1.9%) were shown by no read;
+59 of them on one DualShock 4's D-pad. The 104 on another's left stick are
+still not shown.
 
 ## Devices
 
@@ -165,7 +188,7 @@ following checkpoints rather than treating a zero miss count as proof.
   quiet intro frames are excluded. Details are capped; summaries are not.
 
 These checks do not validate physical inputs absent from the driver, analog
-motion, DirectInput hats, bindings, or the game's command and cancel rules.
+motion, bindings, or the game's command and cancel rules.
 
 ## Sanitized text log
 

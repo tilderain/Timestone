@@ -48,6 +48,8 @@ struct InputSuggestDiRead {
     void* device;
     uint32_t shown, end, hat;
     InputSuggestLogic::DiDecode decode;
+    // D-pad directions the latch added to this read's mask (input_latch.cpp).
+    uint32_t keptDirections;
 };
 void InputSuggest_NoteDirectInputRead(const InputSuggestDiRead& read);
 // Game thread, once the keyboard has been read.

@@ -41,6 +41,8 @@ ScheduleAudit g_schedule;
 uint32_t g_missingDirs = 0, g_newDirs = 0;
 struct Opposites { uint32_t sampled, right, left, neutral, restoredRight, restoredLeft, restoredDown, restoredUp; } g_lr{};
 uint32_t g_restored[2] = {}; // keyboard, DirectInput
+struct StickCount { uint32_t shown, missed, afterOpposite; };
+StickCount g_stick[2] = {}; // XInput, DirectInput
 struct Delivery {
     uint32_t live, liveDiff, unobserved, unobservedNonzero, resim, resimDiff, lines;
     uint32_t queued, queueDiff, noQueue;
@@ -63,7 +65,7 @@ unsigned g_offlineBase[XUSER_MAX_COUNT][4] = {};
 // DirectInput pads, by slot.
 struct DiPad {
     ButtonSpacing spacing;
-    uint32_t keptHold[3], keptAfterRelease, dirPresses, dirMissed, dirUnchecked;
+    uint32_t keptHold[3], keptAfterRelease, dirPresses, dirMissed, dirKept, dirUnchecked;
     unsigned base[4];
     bool used;
 } g_di[4] = {};
@@ -337,6 +339,7 @@ void InputDropCheck_DiRead(uint32_t slot, const InputDropDiRead& read)
     pad.keptAfterRelease += read.keptAfterRelease;
     pad.dirPresses += read.dirPresses;
     pad.dirMissed += __builtin_popcount(read.dirMissed);
+    pad.dirKept += __builtin_popcount(read.dirKept);
     if (read.dirUnchecked) ++pad.dirUnchecked;
     const auto& pair = pad.spacing.example;
     if (pair.first && g_diLines < 8) {
@@ -348,8 +351,9 @@ void InputDropCheck_DiRead(uint32_t slot, const InputDropDiRead& read)
     if (read.dirMissed && g_diLines < 12) {
         ++g_diLines;
         HookLog("Input check: frame=%d DirectInput=%u a direction (pad mask %05X) went down and up "
-                "again between two reads %u ms apart, and no read showed it (the hat and the axes "
-                "are not latched)\n", Controller_GetExecutingFrame(), slot, read.dirMissed,
+                "again between two reads %u ms apart, and no read showed it (the left stick is not "
+                "latched; a D-pad tap against the opposite direction held is dropped)\n",
+                Controller_GetExecutingFrame(), slot, read.dirMissed,
                 read.readGapMs);
     }
 }
@@ -358,6 +362,15 @@ void InputDropCheck_Restored(InputDropDevice device)
 {
     if (!kInputDropCheck || !Netplay_IsActive()) return;
     ++g_restored[device == InputDropDevice::Keyboard ? 0 : 1];
+}
+
+void InputDropCheck_Stick(bool directInput, uint32_t shown, uint32_t missed, uint32_t afterOpposite)
+{
+    if (!kInputDropCheck || !Netplay_IsActive()) return;
+    StickCount& count = g_stick[directInput];
+    count.shown += __builtin_popcount(shown);
+    count.missed += __builtin_popcount(missed);
+    count.afterOpposite += __builtin_popcount(afterOpposite);
 }
 
 void InputDropCheck_Merged(uint32_t count)
@@ -474,6 +487,12 @@ void InputDropCheck_LogGameSummary()
     HookLog("Input check: held direction kept over an opposite tap: XInput right=%u left=%u down=%u up=%u "
             "| keyboard=%u | DirectInput=%u\n", g_lr.restoredRight, g_lr.restoredLeft,
             g_lr.restoredDown, g_lr.restoredUp, g_restored[0], g_restored[1]);
+    if (g_stick[0].shown | g_stick[0].missed | g_stick[1].shown | g_stick[1].missed)
+        HookLog("Input check: left stick (not latched): XInput %u directions shown, %u more let go "
+                "before a read showed them (%u of those with the opposite direction held just "
+                "before) | DirectInput %u shown, %u more (%u)\n",
+                g_stick[0].shown, g_stick[0].missed, g_stick[0].afterOpposite,
+                g_stick[1].shown, g_stick[1].missed, g_stick[1].afterOpposite);
     for (unsigned user = 0; user < XUSER_MAX_COUNT; ++user) {
         if (!g_pads[user].Count().presses) continue;
         const auto& s = g_pads[user].Spacing();
@@ -510,10 +529,11 @@ void InputDropCheck_LogGameSummary()
         HookLog("Input check: DirectInput=%u button pairs <=50ms apart, 0/1/2/3+ reads=%u/%u/%u/%u "
                 "same-time chords=%u excluded groups=%u | taps only the latch showed, held "
                 "<4/4-8/>=8ms=%u/%u/%u, %u of them within %.0f ms of the same button being let go | "
-                "hat and axes: %u directions pressed, %u let go before a read showed them, %u reads "
-                "not followed\n", slot, s.spacing[0], s.spacing[1], s.spacing[2], s.spacing[3],
+                "hat and axes: %u directions pressed, %u D-pad taps only the latch showed, %u let go "
+                "before a read showed them, %u reads not followed\n", slot, s.spacing[0], s.spacing[1], s.spacing[2], s.spacing[3],
                 s.chords, s.excluded, pad.keptHold[0], pad.keptHold[1], pad.keptHold[2],
-                pad.keptAfterRelease, kBounceMs, pad.dirPresses, pad.dirMissed, pad.dirUnchecked);
+                pad.keptAfterRelease, kBounceMs, pad.dirPresses, pad.dirKept, pad.dirMissed,
+                pad.dirUnchecked);
     }
     if (g_run.first >= 0) CloseRun(0, nullptr);
     HookLog("Input check: %u runs (%u frames) in which no character read the pad; the pad was held "
@@ -547,6 +567,7 @@ void InputDropCheck_Reset()
     g_missingDirs = g_newDirs = 0;
     g_lr = {};
     g_restored[0] = g_restored[1] = 0;
+    g_stick[0] = g_stick[1] = {};
     g_events[0] = g_events[1] = {};
     g_merged = 0;
     g_frames = 0;
