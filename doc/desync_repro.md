@@ -1,8 +1,9 @@
 # Reproducing a desync from the players' replays
 
-**Status: built 2026-12-15. Compiled; the as-played controller and the tool's
-reading of replays and traces are tested natively (`tools/test_replay.py`,
-`tools/test_desync_repro.py`). Nothing here has run in the game.**
+**Status: built 2026-12-15, in use since 2026-12-16. The as-played controller
+and the tool's reading of replays and traces are tested natively
+(`tools/test_replay.py`, `tools/test_desync_repro.py`). Run in the game on four
+matches of the players' reports; what it found is at the end.**
 
 A desync's replay (`*_DESYNC.tsr`, uploaded to the Discord channel) holds the
 final inputs of both players, and the recording player's own rollbacks: each
@@ -81,12 +82,40 @@ plus the boot. Traces are reused unless `--rerun`.
 
 Start with a game that had few rollbacks: `info` lists them per player.
 
+## What it found (2026-12-16)
+
+Four rollback faults, each fixed and checked with clean against as played on
+`e4f95847c044e981-g22`, `5a95fda0bac42f9f-g9`, `a59fd3701b366546-g7` and
+`c4275eaa79a339d4-g2` (366 rollbacks, no frame differing):
+
+- sGameEffect's tracked array (+0x120) was not rewound: an effect a script had
+  ended and replaced on an abandoned frame came back and stayed for good.
+- An effect the snapshot cannot hold (`OwnedEffectGraph`) was not rewound but
+  was replayed, and aged a frame for each frame replayed. A shot that ends
+  with its callback effect (`uShot::mpCallbackEffect0`) ended that much early.
+  Such effects are now left out of the replay.
+- The effect stream (sEffect +0x3C) was one stream with a memory. Not rewound,
+  it was off after any rollback; rewound, it was off whenever an effect left
+  out of the replay had drawn from it. It has no memory now: each effect's
+  update draws from a seed of the frame and the effect's own fields
+  (`rollback_rng.cpp`).
+
+Not a rollback fault, and not fixed: in both Frank West matches a helper
+(`uZombie`) went back to stopped one frame earlier on the machine of the player
+who did not own it. Its rollbacks, run as played, change nothing.
+
+The trace also has `e=` (the effect stream's state at the end of the frame,
+which may differ for one frame after a rollback and is reported apart) and a
+`T <microseconds>` line after each rollback run.
+
 ## Not verified
 
 - Everything in the game: the command-line open from the lobby, the trace, a
   recorded rollback run on a replay's live game, the forced snapdump.
 - That a spectator's live tick leaves behind what a player's does. If the
   as-played run never differs where the players' did, this is the first doubt.
-- Rollbacks recorded outside the fight step are not run (counted as skipped in
-  the trace's last line).
+- A rollback is run in every step the recorder rolls back in (sAction step 2
+  on: the players can move before the fight is called). One outside those is
+  not run; its frames are played right the first time, it is counted as
+  skipped in the trace's last line, and the tool says so.
 - Bisecting assumes the game keeps differing once a rollback has broken it.

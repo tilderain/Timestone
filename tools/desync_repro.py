@@ -275,6 +275,8 @@ class Trace:
         self.path = Path(path)
         self.final, self.shown, self.rollbacks, self.ended = {}, {}, [], False
         self.header = {}
+        self.end = {}
+        self.timings = []  # (frames replayed, microseconds) per rollback
         for line in self.path.read_text(errors="replace").splitlines():
             fields = line.split()
             if not fields:
@@ -286,10 +288,13 @@ class Trace:
                 self.shown.setdefault(frame, state)
             elif fields[0] == "R" and len(fields) == 3:
                 self.rollbacks.append((int(fields[1]), int(fields[2])))
+            elif fields[0] == "T" and len(fields) == 2 and self.rollbacks:
+                self.timings.append((self.rollbacks[-1][1] - self.rollbacks[-1][0], int(fields[1])))
             elif fields[0] == "H":
                 self.header = dict(f.split("=", 1) for f in fields[1:] if "=" in f)
             elif fields[0] == "E":
                 self.ended = True
+                self.end = dict(f.split("=", 1) for f in fields[1:] if "=" in f)
 
     def checksum(self, frame):
         state = self.final.get(frame)
@@ -350,8 +355,15 @@ def explain(key, a, b, replay):
         fa, fb = a.split(","), b.split(",")
         return "meter: " + ", ".join(f"P{i + 1} {as_float(fa[i]):.1f} / {as_float(fb[i]):.1f}"
                                      for i in range(2) if fa[i] != fb[i])
-    labels = {"g": "global RNG", "cs": "checksum", "p": "checksum parts"}
+    labels = {"g": "global RNG", "e": "effect RNG", "cs": "checksum", "p": "checksum parts"}
     return f"{labels.get(key, key)}: {a} / {b}"
+
+
+# The effect stream's state at the end of a frame. It is seeded anew every
+# tick (rollback_rng.cpp), so a difference here says only that the two ticks
+# drew a different number of values outside any effect's update; it cannot
+# reach the next frame. Counted apart, not as the game differing.
+STREAM_ONLY = {"e"}
 
 
 def first_difference(a, b):
@@ -362,12 +374,29 @@ def first_difference(a, b):
             continue
         ta, tb = tokens(a.final[frame]), tokens(b.final[frame])
         keys = [k for k in dict.fromkeys(list(ta) + list(tb)) if ta.get(k) != tb.get(k)]
+        if set(keys) <= STREAM_ONLY:
+            continue
         return frame, [(k, ta.get(k), tb.get(k)) for k in keys], len(common)
     return None, [], len(common)
 
 
+def stream_only_frames(a, b):
+    """Frames on which nothing but the effect stream's end state differs."""
+    out = []
+    for frame in sorted(set(a.final) & set(b.final)):
+        if a.final[frame] != b.final[frame]:
+            ta, tb = tokens(a.final[frame]), tokens(b.final[frame])
+            if {k for k in set(ta) | set(tb) if ta.get(k) != tb.get(k)} <= STREAM_ONLY:
+                out.append(frame)
+    return out
+
+
 def print_difference(label_a, a, label_b, b, replay):
     frame, diffs, compared = first_difference(a, b)
+    stream = stream_only_frames(a, b)
+    if stream:
+        print(f"  (the effect stream's state alone differs at the end of {len(stream)} frames, "
+              f"first {stream[0]}: reseeded each tick, so it goes no further)")
     if frame is None:
         print(f"  {label_a} and {label_b}: the same on all {compared} frames both have")
         return None
@@ -510,6 +539,15 @@ def run(args, replay_path, name, mode="asplayed", rollbacks=None, dump=None, end
     trace = Trace(trace_path)
     if not trace.ended:
         print(f"  [{name}] the trace stops at frame {max(trace.final, default=-1)} (crash, or closed early)")
+    if trace.timings:
+        times = sorted(us for _, us in trace.timings)
+        frames = sum(n for n, _ in trace.timings)
+        print(f"  [{name}] {len(times)} rollbacks, {frames} frames replayed: {sum(times) / 1000 / frames:.2f} ms a "
+              f"replayed frame; a rollback took {times[len(times) // 2] / 1000:.2f} ms at the median, "
+              f"{times[int(len(times) * 0.95)] / 1000:.2f} ms at the 95th percentile, {times[-1] / 1000:.2f} ms at most")
+    if int(trace.end.get("rollbacks_skipped", 0)):
+        print(f"  [{name}] {trace.end['rollbacks_skipped']} of the recorder's rollbacks could not be run "
+              "(outside the steps a replay re-simulates in); their frames were played right the first time")
     return trace
 
 

@@ -258,6 +258,7 @@ void Rollback_ReSimulate(int32_t start, int32_t end) {
 void Controller_SetFrameCounter(int32_t frame) { simFrame = frame; }
 std::vector<std::pair<int32_t, int32_t>> traced;
 void Replay_TraceRollback(int32_t start, int32_t live) { traced.push_back({start, live}); }
+void Replay_TraceRollbackDone() {}
 uint32_t Controller_ChecksumNow(uint32_t parts[4]) {
     for (int i = 0; i < 4; ++i) parts[i] = stateChecksum + i;
     return stateChecksum;
@@ -266,7 +267,7 @@ uint32_t Controller_ChecksumNow(uint32_t parts[4]) {
 
 PLAY_HARNESS = r"""
 constexpr int32_t kIntro = 120; // frames before the fight
-int32_t StepOf(int32_t frame) { return frame < kIntro ? 2 : 5; }
+int32_t StepOf(int32_t frame) { return frame < kIntro ? 1 : 5; }
 bool checksMatch = true;
 int restarts = 0, checked = 0;
 
@@ -312,7 +313,7 @@ bool Tick() {
     if (step == ReplayStep::Hold) return false;
     assert(ahead >= 0 && ahead <= 8);
     int32_t frame = simFrame;
-    Replay_PlayBeforeFrame(frame, StepOf(frame) == 5);
+    Replay_PlayBeforeFrame(frame, Replay_RollsBackInStep(StepOf(frame)));
     if (simFrame != frame) return true; // gone back: nothing more this tick
     if (ahead > 0 && StepOf(frame) == 5) Rollback_SaveSnapshot(frame);
     const int32_t live = frame + ahead; // the frame that is drawn
@@ -550,7 +551,8 @@ int main() {
     assert(g_play.tested == 5 && g_play.skipped == 1 && simFrame == 1500);
     // Each frame was first played with what the recorder had guessed...
     assert(liveInputs[500] == 0xAA && liveInputs[501] == 0xAB && liveInputs[1001] == 0xBB);
-    assert(liveInputs[502] == 0x200000u + 502 && liveInputs[61] == 0x11);
+    // (one in the intro, which cannot be rolled back to, is played right)
+    assert(liveInputs[502] == 0x200000u + 502 && liveInputs[61] == 0x200000u + 61);
     // ...and the game ends on the inputs that were final.
     assert(PlayGame()->inputs == final);
     assert(mostPins == 0); // the ring only
@@ -579,6 +581,15 @@ int main() {
     assert(resims.size() == 1 && resims[0] == std::make_pair(501, 505));
     assert(liveInputs[500] == 0x200000u + 500 && liveInputs[501] == 0xAC && liveInputs[1001] == 0x200000u + 1001);
     assert(PlayGame()->inputs == final);
+    Replay_Close();
+
+    // The recorder rolls back from step 2 on, before the fight is called.
+    firstEvent = 0, lastEvent = INT32_MAX;
+    Open(1500, ReplayMode::AsPlayed, rollbacks);
+    assert(!Replay_RollsBackInStep(1) && Replay_RollsBackInStep(2) && Replay_RollsBackInStep(5));
+    Replay_Close();
+    Open(1500, ReplayMode::Watch);
+    assert(!Replay_RollsBackInStep(2) && Replay_RollsBackInStep(5)); // watching: the fight only
     Replay_Close();
 
     // None: the reference game.

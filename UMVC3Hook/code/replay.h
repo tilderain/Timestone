@@ -262,6 +262,9 @@ enum class ReplayMenuAction : uint8_t { None, Restart, TakeP1, TakeP2, Retry, Re
 void Replay_RequestMenuAction(ReplayMenuAction action);
 int Replay_ShownTakeoverTeam(); // any thread; -1: none
 bool Replay_ShownRollbackTest(); // any thread
+// Whether the replay re-simulates in this step of sAction: the fight, and for
+// a game played as it was every step its recorder rolled back in. Game thread.
+bool Replay_RollsBackInStep(int32_t actionStep);
 // The build a replay must name to be this one's.
 const char* Replay_BuildVersion();
 // The taken-over team's input for a frame, as it is pressed (controller.cpp).

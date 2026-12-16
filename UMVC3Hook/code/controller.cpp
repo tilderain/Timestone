@@ -2916,7 +2916,7 @@ extern "C" uint32_t Controller_ChecksumNow(uint32_t parts[4])
 // line. Far more than the checksum sums up: every character of both team
 // lists on its own with its position and life as the floats they are, the
 // team meters, the global RNG and every shot in the game's lists.
-//   g=<global RNG>  m=<meter P1>,<meter P2>
+//   g=<global RNG>  e=<effect RNG>  m=<meter P1>,<meter P2>
 //   c<team>.<place in the list>=<member>,<has parent>,<mChrF>,<x>,<y>,<z>,
 //       <life>,<action>,<RNG hash>
 //   s<list>=<vtable RVA>,<x>,<y>,<z>
@@ -2932,6 +2932,12 @@ extern "C" size_t Controller_TraceState(char* out, size_t size)
     const auto bits = [](uint64_t address) { return *(uint32_t*)address; };
     const uint32_t* globalRng = (const uint32_t*)_addr(0x140D765D8);
     put(" g=%08X%08X%08X%08X", globalRng[0], globalRng[1], globalRng[2], globalRng[3]);
+    // sEffect's own stream (+0x3C of the singleton at 0x140E17A38): what
+    // effects draw from, and through their lengths what shots end on.
+    if (const uint64_t sEffect = *(uint64_t*)_addr(0x140E17A38)) {
+        const uint32_t* effectRng = (const uint32_t*)(sEffect + 0x3C);
+        put(" e=%08X%08X%08X%08X", effectRng[0], effectRng[1], effectRng[2], effectRng[3]);
+    }
     const uint64_t sCharacter = *(uint64_t*)_addr(PTR_SCHARACTER);
     if (!sCharacter) return used;
     put(" m=%08X,%08X", bits(sCharacter + TEAM0_OFFSET + 0x78), bits(sCharacter + TEAM1_OFFSET + 0x78));

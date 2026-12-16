@@ -750,7 +750,7 @@ static bool SpectatorFrameStart(void* sMvc3Main)
         // The replay's own work at this frame: going back to a kept snapshot,
         // keeping a new one, running a recorded rollback again. The first of
         // these leaves the game on another frame.
-        Replay_PlayBeforeFrame(frame, step == 5 && Rollback_CanReSimulate() &&
+        Replay_PlayBeforeFrame(frame, Replay_RollsBackInStep(step) && Rollback_CanReSimulate() &&
                                           !FrameStepper_IsMatchRestartPending());
         const int32_t now = Controller_SpectatorFrameStart();
         if (now < 0)

@@ -390,20 +390,6 @@ void Rollback_RewindCutins(const RollbackSnapshotSlot& slot)
 {
     uint64_t cutins[MAX_REGISTERED_CUTINS];
     uint32_t count = CollectAliveCutins(cutins);
-    // DIAGNOSTIC (2026-12-16, doc/desync_repro.md): a cut-in the snapshot had
-    // that the abandoned frames ended is not brought back below, while the
-    // effects it owned are (rollback_unit.cpp). Said here so a run shows it.
-    for (const RollbackCutinState& saved : slot.cutins) {
-        bool alive = false;
-        for (uint32_t c = 0; c < count; ++c) alive = alive || cutins[c] == (uint64_t)saved.cutin;
-        if (!alive)
-            HookLog("Rollback: cut-in 0x%llX of the snapshot of frame %d (%u participants) is not "
-                    "alive at the restore and stays gone\n", (unsigned long long)(uint64_t)saved.cutin,
-                    slot.frame, saved.participantCount);
-    }
-    if (!slot.cutins.empty() || count)
-        HookLog("Rollback: restore of frame %d: %zu cut-ins in the snapshot, %u alive now\n",
-                slot.frame, slot.cutins.size(), count);
     for (uint32_t c = 0; c < count; ++c) {
         const RollbackCutinState* saved = FindSavedCutin(slot, cutins[c]);
         if (saved) {

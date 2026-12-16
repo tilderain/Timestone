@@ -1092,6 +1092,12 @@ def build_report(dump_a, dump_b, max_regions, max_diffs, include_timeline=False,
     return report
 
 
+def clip(value, limit=96):
+    """A field's value for the text summary: a whole array of matrices is in the JSON report."""
+    text = str(value)
+    return text if len(text) <= limit else f"{text[:limit]}... ({len(text)} characters)"
+
+
 def print_text_summary(report):
     print(f"Verdict: {report['verdict']}")
     coverage = report["coverage"]
@@ -1125,7 +1131,7 @@ def print_text_summary(report):
                 for field in fields:
                     if "a_value" in field:
                         print(f"      {field['name']} @ {field['offset']}: "
-                              f"A={field['a_value']} B={field['b_value']}")
+                              f"A={clip(field['a_value'])} B={clip(field['b_value'])}")
     for shot in first.get("shots", []):
         if shot["kind"] == "missing_peer":
             print(f"  shot #{shot['spawn_sequence']}: missing on one peer")

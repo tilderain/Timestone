@@ -1101,6 +1101,8 @@ extern "C" void Controller_SetFrameCounter(int32_t frame);
 extern "C" uint32_t Controller_ChecksumNow(uint32_t parts[4]);
 // A line in the state trace (below): a recorded rollback is about to be run.
 void Replay_TraceRollback(int32_t start, int32_t live);
+// ...and it is over: how long it took goes in the trace.
+void Replay_TraceRollbackDone();
 
 // [playback-begin] (no platform code up to the end marker: tools/test_replay.py)
 namespace {
@@ -1108,6 +1110,10 @@ namespace {
 // sAction's step while the fight itself runs: the only time the game can be
 // re-simulated, so the only time snapshots are kept or gone back to.
 constexpr int32_t kFightStep = 5;
+// ...and the first step a player's game rolls back in (controller.cpp,
+// IsPastIntroStep): the players can already move before the fight is called.
+// A game played as it was has to roll back wherever its recorder did.
+constexpr int32_t kFirstRollbackStep = 2;
 constexpr int32_t kJumpFrames = 5 * 60; // back / forward
 // Frames simulated ahead of each drawn one while going to a frame: what the
 // spectator's catch-up has always used.
@@ -1423,6 +1429,7 @@ void RunAsPlayed(int32_t frame)
         if (event.live == frame && Rollback_HasSnapshot(event.start)) {
             Replay_TraceRollback(event.start, event.live);
             Rollback_ReSimulate(event.start, event.live);
+            Replay_TraceRollbackDone();
             Controller_SetFrameCounter(event.live);
             ++p.tested;
         } else {
@@ -1478,6 +1485,12 @@ bool Replay_ShownRollbackTest()
     return g_status.test.load(std::memory_order_relaxed);
 }
 
+bool Replay_RollsBackInStep(int32_t actionStep)
+{
+    return actionStep == kFightStep ||
+           (g_play.playing && g_play.mode == ReplayMode::AsPlayed && actionStep >= kFirstRollbackStep);
+}
+
 const char* Replay_BuildVersion()
 {
     return UMVC3HOOK_VERSION;
@@ -1515,7 +1528,8 @@ ReplayStep Replay_PlayNext(int32_t frame, int32_t actionStep, int32_t* fastForwa
     if (!p.playing) return ReplayStep::Hold;
     p.frame = frame;
     p.shown = frame - 1;
-    p.inFight = actionStep == kFightStep;
+    p.inFight = actionStep == kFightStep ||
+                (p.mode == ReplayMode::AsPlayed && actionStep >= kFirstRollbackStep);
     switch (g_menuAction.exchange(ReplayMenuAction::None, std::memory_order_acq_rel)) {
     case ReplayMenuAction::Restart: Replay_PlayRestart(); break;
     case ReplayMenuAction::TakeP1: Replay_PlayTakeover(0); break;
@@ -1582,6 +1596,16 @@ ReplayStep Replay_PlayNext(int32_t frame, int32_t actionStep, int32_t* fastForwa
     StopOnCheck(frame, &ahead);
     // Still the last tick of the way with whatever was taken off the count.
     if (arriving && frame + ahead == p.seekTarget) p.seekTarget = -1;
+    // As played, a frame that cannot be rolled back to is played right the
+    // first time: a guess here would never be corrected.
+    if (step == ReplayStep::Play && p.mode == ReplayMode::AsPlayed && !p.inFight) {
+        ReplayGame* game = PlayGame();
+        const size_t team = 1 - (p.file.header.localSide & 1);
+        for (int32_t f = frame; game && f <= frame + ahead; ++f) {
+            const size_t at = static_cast<size_t>(f) * 2 + team;
+            if (at < game->inputs.size() && at < p.file.inputs.size()) game->inputs[at] = p.file.inputs[at];
+        }
+    }
     if (step == ReplayStep::Play) {
         if (fastForward) *fastForward = ahead;
         // Before the fight fewer may be simulated than asked; the next tick
@@ -2021,9 +2045,25 @@ void Replay_CommandLineOpen()
     HookLog("Replay: tracing every frame to %s\n", tracePath);
 }
 
+static LARGE_INTEGER g_traceRollbackStart = {};
+
 void Replay_TraceRollback(int32_t start, int32_t live)
 {
-    if (g_commandLine.trace) fprintf(g_commandLine.trace, "R %d %d\n", start, live);
+    if (!g_commandLine.trace) return;
+    fprintf(g_commandLine.trace, "R %d %d\n", start, live);
+    QueryPerformanceCounter(&g_traceRollbackStart);
+}
+
+// "T <microseconds>": the restore and the replayed frames of the rollback
+// just traced, as Rollback_ReSimulate took them.
+void Replay_TraceRollbackDone()
+{
+    if (!g_commandLine.trace) return;
+    LARGE_INTEGER now, frequency;
+    QueryPerformanceCounter(&now);
+    QueryPerformanceFrequency(&frequency);
+    fprintf(g_commandLine.trace, "T %lld\n",
+            (long long)((now.QuadPart - g_traceRollbackStart.QuadPart) * 1000000 / frequency.QuadPart));
 }
 
 void Replay_TraceFrame(int32_t frame, bool resimulated)
