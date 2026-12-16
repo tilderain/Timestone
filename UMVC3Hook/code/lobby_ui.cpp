@@ -4082,8 +4082,7 @@ bool LobbyUi::DrawModal(Canvas& canvas) const
     else if (confirm_ == Confirm::AutoUpload)
         message = "Help fix crashes, desyncs and dropped inputs?\n"
                   "Send the game log when you close the game,\n"
-                  "the crash log if the game crashes,\n"
-                  "and desyncs replays.\n"
+                  "crash logs, and desync replays,\n"
                   "Names and Steam IDs are removed first.\n"
                   "Turn it off any time in SETTINGS.";
     char kick[160];
