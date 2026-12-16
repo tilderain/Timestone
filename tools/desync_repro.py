@@ -355,7 +355,8 @@ def explain(key, a, b, replay):
         fa, fb = a.split(","), b.split(",")
         return "meter: " + ", ".join(f"P{i + 1} {as_float(fa[i]):.1f} / {as_float(fb[i]):.1f}"
                                      for i in range(2) if fa[i] != fb[i])
-    labels = {"g": "global RNG", "e": "effect RNG", "cs": "checksum", "p": "checksum parts"}
+    labels = {"g": "global RNG", "e": "effect RNG", "cs": "checksum", "p": "checksum parts",
+              "v": "projection scale x,y"}
     return f"{labels.get(key, key)}: {a} / {b}"
 
 
@@ -363,7 +364,7 @@ def explain(key, a, b, replay):
 # tick (rollback_rng.cpp), so a difference here says only that the two ticks
 # drew a different number of values outside any effect's update; it cannot
 # reach the next frame. Counted apart, not as the game differing.
-STREAM_ONLY = {"e"}
+STREAM_ONLY = {"e", "v"}  # ...and "v": the projection's scales, the window's shape, not the game's
 
 
 def first_difference(a, b):
@@ -395,8 +396,8 @@ def print_difference(label_a, a, label_b, b, replay):
     frame, diffs, compared = first_difference(a, b)
     stream = stream_only_frames(a, b)
     if stream:
-        print(f"  (the effect stream's state alone differs at the end of {len(stream)} frames, "
-              f"first {stream[0]}: reseeded each tick, so it goes no further)")
+        print(f"  (on {len(stream)} frames, first {stream[0]}, only the effect stream's end state or the "
+              f"window's shape differs: neither is the game's state)")
     if frame is None:
         print(f"  {label_a} and {label_b}: the same on all {compared} frames both have")
         return None
@@ -413,6 +414,22 @@ def print_difference(label_a, a, label_b, b, replay):
         print(f"      (the players' checksum does not see this"
               + (f" until frame {later})" if later is not None else " on any frame traced)"))
     return frame
+
+
+def against_opponent_totals(label, trace, replay):
+    """With one player's file only: the opponent's whole checksum of the frames
+    up to the desync is in it too (no parts). Says whether a run is the
+    opponent's game."""
+    pairs = [(frame, remote) for frame, valid, _, remote in replay.desync_pairs if valid & 2]
+    if not pairs:
+        return
+    bad = [frame for frame, remote in pairs if trace.checksum(frame) and trace.checksum(frame)[0] != remote]
+    seen = sum(1 for frame, _ in pairs if trace.checksum(frame))
+    if not bad:
+        print(f"  {label} vs the opponent's checksums in this file: all {seen} match")
+    else:
+        print(f"  {label} vs the opponent's checksums in this file: {seen - len(bad)} match, "
+              f"{len(bad)} differ, first at frame {bad[0]}")
 
 
 def against_recording(label, trace, replay, checks, what):
@@ -479,6 +496,8 @@ def run(args, replay_path, name, mode="asplayed", rollbacks=None, dump=None, end
                f"-replay-name={name}"]
     if not args.keep_open:
         command.append("-replay-exit")
+    if args.native_frustum:
+        command.append("-replay-native-frustum")
     if rollbacks is not None:
         command.append(f"-replay-rollbacks={rollbacks[0]}-{rollbacks[1]}")
     if dump is not None:
@@ -579,6 +598,14 @@ def compare_dumps(replay, names, frame, clean_of=None):
 
 
 def command_run(args):
+    if args.against:
+        # A run already made, against both players' checksums in the file.
+        replay = Replay(staged(args.replay, args.game))
+        trace = Trace(f"{replay.path}.{args.against}.trace")
+        against_recording(args.against, trace, replay, replay.checks + replay.desync_parts,
+                          f"P{replay.side + 1}'s recording")
+        against_opponent_totals(args.against, trace, replay)
+        return 0
     name = args.name or (args.mode if args.rollbacks is None else f"rb{args.rollbacks[0]}-{args.rollbacks[1]}")
     trace = run(args, args.replay, name, args.mode, args.rollbacks, args.dump, args.end)
     return 0 if trace else 1
@@ -601,6 +628,8 @@ def report(args, replay, others, clean_of=None):
                           f"P{replay.side + 1}'s recording")
         for other in others:
             against_recording(label, trace, other, other.desync_parts, f"P{other.side + 1}'s recording")
+        if not others:
+            against_opponent_totals(label, trace, replay)
     print("Clean run against the run as played:")
     frame = print_difference("clean", clean, "as played", played, replay)
     if frame is not None:
@@ -664,7 +693,9 @@ def command_auto(args):
         same = next((r for r in replays[:index]
                      if r.match_id == replay.match_id and r.game_id == replay.game_id and
                      r.desync_frame == replay.desync_frame and same_game(r, replay)), None)
-        report(args, replay, [r for r in replays if r is not replay], same)
+        others = [r for r in replays if r is not replay and r.match_id == replay.match_id and
+                  r.game_id == replay.game_id]
+        report(args, replay, others, same)
         print()
     return 0
 
@@ -748,6 +779,9 @@ def main():
     parser.add_argument("--rerun", action="store_true", help="play again even where a trace exists")
     parser.add_argument("--keep-open", action="store_true", help="the game stays open at the end")
     parser.add_argument("--timeout", type=float, default=0, help="seconds a run may take")
+    parser.add_argument("--native-frustum", action="store_true",
+                        help="gameplay follows the window's shape, as before the 16:9 rule: to play a "
+                             "replay as a player with an oddly shaped window had it")
     parser.add_argument("-j", "--jobs", type=int, default=1,
                         help="auto: this many copies of the game at a time (default 1)")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -768,6 +802,8 @@ def main():
     sub.add_argument("--dump", type=int, help="write a snapdump of the frames up to this one")
     sub.add_argument("--end", type=int, help="play no further than this frame")
     sub.add_argument("--name", help="of the trace (default: the mode)")
+    sub.add_argument("--against", metavar="NAME",
+                     help="no run: compare the trace of that name with the checksums in the file")
     sub.set_defaults(run=command_run)
 
     sub = commands.add_parser("auto", help="clean and as-played runs of each replay, compared")

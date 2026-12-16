@@ -281,6 +281,8 @@ void Replay_DrawOverlay();
 //   -replay-name=<name>                       of the trace; the mode's otherwise
 //   -replay-dump=<frame>                      a snapdump of the frames up to it
 //   -replay-end=<frame>                       played no further than this
+//   -replay-native-frustum                    gameplay follows the window's shape
+//                                             again, as before the 16:9 rule
 //   -replay-exit                              the game closes at the end
 void Replay_CommandLine(const char* commandLine);
 // The lobby is idle on its top menu: opens the command line's replay, once.

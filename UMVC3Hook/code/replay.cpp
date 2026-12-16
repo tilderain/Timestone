@@ -1968,6 +1968,8 @@ void Replay_CommandLine(const char* commandLine)
         return;
     c.wanted = true;
     c.exit = strstr(commandLine, "-replay-exit") != nullptr;
+    extern bool g_replayNativeFrustum; // rollback_runtime.cpp
+    g_replayNativeFrustum = strstr(commandLine, "-replay-native-frustum") != nullptr;
     char value[64] = {};
     const char* modeName = "asplayed";
     if (Option(commandLine, "-replay-mode=", value, sizeof(value))) {

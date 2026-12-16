@@ -2938,6 +2938,10 @@ extern "C" size_t Controller_TraceState(char* out, size_t size)
         const uint32_t* effectRng = (const uint32_t*)(sEffect + 0x3C);
         put(" e=%08X%08X%08X%08X", effectRng[0], effectRng[1], effectRng[2], effectRng[3]);
     }
+    // The main viewport's projection scales (sCamera +0x50 +0xE0 and +0xF4):
+    // the picture's shape, which gameplay must not follow (rollback_runtime.cpp).
+    if (const uint64_t sCamera = *(uint64_t*)_addr(0x140E17930))
+        put(" v=%08X,%08X", bits(sCamera + 0x50 + 0xE0), bits(sCamera + 0x50 + 0xF4));
     const uint64_t sCharacter = *(uint64_t*)_addr(PTR_SCHARACTER);
     if (!sCharacter) return used;
     put(" m=%08X,%08X", bits(sCharacter + TEAM0_OFFSET + 0x78), bits(sCharacter + TEAM1_OFFSET + 0x78));
