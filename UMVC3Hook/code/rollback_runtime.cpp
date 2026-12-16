@@ -6,6 +6,7 @@
 #include "rollback_profile.h"
 #include "mk10utils.h"
 #include "netplay.h"
+#include <cmath>
 #include "gameplay_hooks.h"
 #include "share_pose.h"
 #include "generator_tail_watch.h" // TEMPORARY: see that file.
@@ -965,6 +966,57 @@ void Rollback_PatchBattleUiAllocationFailure()
                 "(%d/%d/%d)\n", first, second, third);
 }
 
+// --- The camera's frustum, as gameplay sees it -------------------------------------
+// sCamera::Viewport::updateFrustum (0x1405351D0) builds the main viewport's
+// side planes from the view and projection matrices, and gameplay reads them:
+// uCharacter::classifyCameraBounds (0x14004ECA0) asks whether a character has
+// left the screen, which is when an assist on its way out changes pace and a
+// helper is parked. The projection's horizontal scale holds the picture's
+// shape, so a window that is not 16:9 put those planes elsewhere and that
+// player's game went its own way: every desync report of 2026-12-15/16 came
+// from one of two players whose window was 1280x701 or 1768x992, and playing
+// their replays in such a window reproduced it (doc/desync_repro.md).
+//
+// In a netplay game the planes are built as for a 16:9 picture, whatever the
+// window is. The projection itself is put back, so what is drawn is unchanged;
+// only what is culled at the far left and right follows the fixed shape.
+static constexpr uintptr_t FN_VIEWPORT_UPDATE_FRUSTUM = 0x1405351D0;
+static constexpr uintptr_t PTR_SCAMERA_FRUSTUM = 0x140E17930;
+static constexpr size_t SCAMERA_MAIN_VIEWPORT = 0x50;
+static constexpr size_t VIEWPORT_PROJECTION_X = 0xE0; // projection [0][0]
+static constexpr size_t VIEWPORT_PROJECTION_Y = 0xF4; // projection [1][1]
+using ViewportUpdateFrustumFn = void(__fastcall*)(void*);
+static ViewportUpdateFrustumFn g_originalViewportUpdateFrustum = nullptr;
+
+// -replay-native-frustum (replay.cpp): the planes follow the window again, to
+// play a replay as a player with an oddly shaped window had it.
+bool g_replayNativeFrustum = false;
+
+static void __fastcall hkViewportUpdateFrustum(void* viewport)
+{
+    const uint64_t sCamera = *(uint64_t*)_addr(PTR_SCAMERA_FRUSTUM);
+    if (g_replayNativeFrustum || !Netplay_IsActive() || !sCamera || viewport != (void*)(sCamera + SCAMERA_MAIN_VIEWPORT)) {
+        g_originalViewportUpdateFrustum(viewport);
+        return;
+    }
+    float& scaleX = *(float*)((uint8_t*)viewport + VIEWPORT_PROJECTION_X);
+    const float scaleY = *(float*)((uint8_t*)viewport + VIEWPORT_PROJECTION_Y);
+    const float saved = scaleX;
+    // The game's own shape goes to the log whenever it changes, so a desync
+    // report shows what each player's picture really was.
+    static float loggedRatio = 0.0f;
+    const float ratio = saved != 0.0f ? std::fabs(scaleY / saved) : 0.0f;
+    if (ratio != loggedRatio) {
+        loggedRatio = ratio;
+        HookLog("Rollback: the game's picture ratio is %.6f (16:9 is %.6f); gameplay uses 16:9\n",
+                ratio, 16.0f / 9.0f);
+    }
+    const float fixed = std::fabs(scaleY) * (9.0f / 16.0f);
+    scaleX = saved < 0.0f ? -fixed : fixed;
+    g_originalViewportUpdateFrustum(viewport);
+    scaleX = saved;
+}
+
 void Rollback_InitNativeNullGuards()
 {
     const MH_STATUS motionDtorStatus = GameplayHooks_Create(
@@ -1001,6 +1053,15 @@ void Rollback_InitNativeNullGuards()
     if (!(characterModelStatus == MH_OK &&
         GameplayHooks_QueueEnable((LPVOID)_addr(0x1402021E0)) == MH_OK)) {
         HookLog("Rollback: FAILED to install headless character model post-move filter\n");
+    }
+
+    const MH_STATUS frustumStatus = GameplayHooks_Create(
+        (LPVOID)_addr(FN_VIEWPORT_UPDATE_FRUSTUM), (LPVOID)&hkViewportUpdateFrustum,
+        (LPVOID*)&g_originalViewportUpdateFrustum);
+    if (!(frustumStatus == MH_OK &&
+          GameplayHooks_QueueEnable((LPVOID)_addr(FN_VIEWPORT_UPDATE_FRUSTUM)) == MH_OK)) {
+        HookLog("Rollback: FAILED to give the camera's gameplay frustum a fixed shape (%d)\n",
+                frustumStatus);
     }
 
     const MH_STATUS frameIndexStatus = GameplayHooks_Create(
