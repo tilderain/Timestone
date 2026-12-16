@@ -52,7 +52,7 @@ int g_lines = 0;
 // Keyboard, DirectInput: this game's windows.
 struct EventCounts { uint32_t presses, lost, afterGap, incomplete; };
 EventCounts g_events[2] = {};
-uint32_t g_merged = 0;
+uint32_t g_merged = 0, g_blips = 0;
 // Read intervals between the two the summary always had: [8,15) and (18,25] ms.
 uint32_t g_short = 0, g_long = 0;
 // Action buttons shown down at this frame's pad read and at the one before.
@@ -141,6 +141,13 @@ Counters Total()
         for (int i = 0; i < 3; ++i) total.releaseGaps[i] += pad.Count().releaseGaps[i];
         for (int i = 0; i < 3; ++i) total.keptHold[i] += pad.Count().keptHold[i];
         total.keptAfterRelease += pad.Count().keptAfterRelease;
+        total.releases += pad.Count().releases;
+        total.releasesLate += pad.Count().releasesLate;
+        for (int i = 0; i < 3; ++i) total.releaseWait[i] += pad.Count().releaseWait[i];
+        total.releaseWaitMs += pad.Count().releaseWaitMs;
+        if (pad.Count().releaseWaitMost > total.releaseWaitMost)
+            total.releaseWaitMost = pad.Count().releaseWaitMost;
+        total.heldPastRelease += pad.Count().heldPastRelease;
     }
     return total;
 }
@@ -186,7 +193,8 @@ void Drain()
 void InputDropCheck_Read(uint32_t user, uint8_t triggerThreshold,
                          uint16_t rawButtons, uint8_t rawLeft, uint8_t rawRight,
                          uint16_t shownButtons, uint8_t shownLeft, uint8_t shownRight,
-                         double now, bool continuing, uint16_t discardedOpposite)
+                         double now, bool continuing, uint16_t discardedOpposite,
+                         uint32_t releaseBlips)
 {
     if (!kInputDropCheck || user >= XUSER_MAX_COUNT) return;
     const uint32_t down = Down(rawButtons, rawLeft, rawRight, triggerThreshold);
@@ -209,7 +217,8 @@ void InputDropCheck_Read(uint32_t user, uint8_t triggerThreshold,
         if (gap >= InputLatchLogic::StaleWindowMs) ++g_gapResets;
         pad.Forget(down);
     }
-    count = pad.Read(now, down, shown, misses, kInputs, discardedOpposite);
+    // A tap left out on purpose is not a press the game is owed.
+    count = pad.Read(now, down, shown, misses, kInputs, discardedOpposite | releaseBlips);
     g_shownNow |= shown & ButtonSpacing::kXInputActions;
     const unsigned* spacing = pad.Spacing().spacing;
     unsigned* base = g_offlineBase[user];
@@ -262,6 +271,12 @@ void InputDropCheck_Read(uint32_t user, uint8_t triggerThreshold,
         HookLog("Input check: frame=%d delay=%d XInput=%u collapsed=%05X raw=%05X shown=%05X "
                 "readGap=%.1fms longestRelease=%.1fms\n", Controller_GetExecutingFrame(),
                 Controller_GetDelayFrames(), user, pad.CollapsedLast(), down, shown, gap, pad.LongestReleaseMs());
+    }
+    if (pad.HeldPastRelease() && g_lines < kLinesPerGame) {
+        ++g_lines;
+        HookLog("Input check: frame=%d XInput=%u inputs %05X were shown down by a read at which they "
+                "were up, and by the read before (raw=%05X shown=%05X readGap=%.1fms)\n",
+                Controller_GetExecutingFrame(), user, pad.HeldPastRelease(), down, shown, gap);
     }
     for (int i = 0; i < count && g_lines < kLinesPerGame; ++i, ++g_lines) {
         const Miss& miss = misses[i];
@@ -351,8 +366,8 @@ void InputDropCheck_DiRead(uint32_t slot, const InputDropDiRead& read)
     if (read.dirMissed && g_diLines < 12) {
         ++g_diLines;
         HookLog("Input check: frame=%d DirectInput=%u a direction (pad mask %05X) went down and up "
-                "again between two reads %u ms apart, and no read showed it (the left stick is not "
-                "latched; a D-pad tap against the opposite direction held is dropped)\n",
+                "again between two reads %u ms apart, and no read showed it (a tap against the "
+                "opposite direction, held now or just before, is not kept)\n",
                 Controller_GetExecutingFrame(), slot, read.dirMissed,
                 read.readGapMs);
     }
@@ -377,6 +392,12 @@ void InputDropCheck_Merged(uint32_t count)
 {
     if (!kInputDropCheck || !Netplay_IsActive()) return;
     g_merged += count;
+}
+
+void InputDropCheck_Blips(uint32_t count)
+{
+    if (!kInputDropCheck || !Netplay_IsActive()) return;
+    g_blips += count;
 }
 
 void InputDropCheck_Resolved(int32_t frame, uint32_t mask, bool resim, uint32_t recorded)
@@ -488,11 +509,11 @@ void InputDropCheck_LogGameSummary()
             "| keyboard=%u | DirectInput=%u\n", g_lr.restoredRight, g_lr.restoredLeft,
             g_lr.restoredDown, g_lr.restoredUp, g_restored[0], g_restored[1]);
     if (g_stick[0].shown | g_stick[0].missed | g_stick[1].shown | g_stick[1].missed)
-        HookLog("Input check: left stick (not latched): XInput %u directions shown, %u more let go "
-                "before a read showed them (%u of those with the opposite direction held just "
-                "before) | DirectInput %u shown, %u more (%u)\n",
-                g_stick[0].shown, g_stick[0].missed, g_stick[0].afterOpposite,
-                g_stick[1].shown, g_stick[1].missed, g_stick[1].afterOpposite);
+        HookLog("Input check: left stick: XInput %u directions shown by a read, %u flicks between "
+                "two reads kept by the latch, %u not kept (the opposite direction held just before) "
+                "| DirectInput %u, %u, %u\n",
+                g_stick[0].shown, g_stick[0].missed - g_stick[0].afterOpposite, g_stick[0].afterOpposite,
+                g_stick[1].shown, g_stick[1].missed - g_stick[1].afterOpposite, g_stick[1].afterOpposite);
     for (unsigned user = 0; user < XUSER_MAX_COUNT; ++user) {
         if (!g_pads[user].Count().presses) continue;
         const auto& s = g_pads[user].Spacing();
@@ -522,6 +543,16 @@ void InputDropCheck_LogGameSummary()
             "button shown down for two reads\n",
             total.keptHold[0], total.keptHold[1], total.keptHold[2], total.keptAfterRelease,
             kBounceMs, g_shownNotCollected);
+    // The pad's part only: the frame that plays the release is the input
+    // delay later, as for a press.
+    HookLog("Input check: XInput releases=%u, shown up %.1f ms after on average (longest %.1f ms), "
+            "<=8/8-17/>17ms=%u/%u/%u, %u not by the first read after | %u times a read showed an "
+            "input down that was up at that read and shown down the read before\n",
+            total.releases, total.releases ? total.releaseWaitMs / total.releases : 0.0,
+            total.releaseWaitMost, total.releaseWait[0], total.releaseWait[1], total.releaseWait[2],
+            total.releasesLate, total.heldPastRelease);
+    HookLog("Input check: %u taps not shown on any device: the same button had been let go the "
+            "read before (a switch bouncing as it is released)\n", g_blips);
     for (unsigned slot = 0; slot < 4; ++slot) {
         const DiPad& pad = g_di[slot];
         if (!pad.used) continue;
@@ -529,7 +560,7 @@ void InputDropCheck_LogGameSummary()
         HookLog("Input check: DirectInput=%u button pairs <=50ms apart, 0/1/2/3+ reads=%u/%u/%u/%u "
                 "same-time chords=%u excluded groups=%u | taps only the latch showed, held "
                 "<4/4-8/>=8ms=%u/%u/%u, %u of them within %.0f ms of the same button being let go | "
-                "hat and axes: %u directions pressed, %u D-pad taps only the latch showed, %u let go "
+                "hat and axes: %u directions pressed, %u taps only the latch showed, %u let go "
                 "before a read showed them, %u reads not followed\n", slot, s.spacing[0], s.spacing[1], s.spacing[2], s.spacing[3],
                 s.chords, s.excluded, pad.keptHold[0], pad.keptHold[1], pad.keptHold[2],
                 pad.keptAfterRelease, kBounceMs, pad.dirPresses, pad.dirKept, pad.dirMissed,
@@ -569,7 +600,7 @@ void InputDropCheck_Reset()
     g_restored[0] = g_restored[1] = 0;
     g_stick[0] = g_stick[1] = {};
     g_events[0] = g_events[1] = {};
-    g_merged = 0;
+    g_merged = g_blips = 0;
     g_frames = 0;
     g_frameMisses = 0;
     g_lines = 0;

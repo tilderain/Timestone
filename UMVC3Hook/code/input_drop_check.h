@@ -14,6 +14,8 @@
 //     something else is logged with both values.
 //  3. Local timeline resolution versus the finalized local frame record,
 //     before facing conversion, separately for live play and resimulation.
+// XInput releases are timed the same way: from the sample a button shown
+// down is seen going up in, to the read that shows it up.
 // Detail lines are capped per game; totals keep counting.
 //
 // The keyboard and DirectInput pad buttons have an event queue the latch
@@ -41,7 +43,8 @@ void InputDropCheck_Raw(uint32_t user, uint16_t buttons, uint8_t leftTrigger, ui
 void InputDropCheck_Read(uint32_t user, uint8_t triggerThreshold,
                          uint16_t rawButtons, uint8_t rawLeft, uint8_t rawRight,
                          uint16_t shownButtons, uint8_t shownLeft, uint8_t shownRight,
-                         double readMs, bool continuing, uint16_t discardedOpposite);
+                         double readMs, bool continuing, uint16_t discardedOpposite,
+                         uint32_t releaseBlips = 0);
 // Game thread, at a keyboard or DirectInput pad read: the latch's window.
 // firstLost is a virtual-key code or a button number, -1 if nothing was lost.
 enum class InputDropDevice : uint8_t { Keyboard, DirectInput };
@@ -72,13 +75,17 @@ void InputDropCheck_DiRead(uint32_t slot, const InputDropDiRead& read);
 // for the opposite direction held at the read (input_latch_logic.h). XInput's
 // are counted from InputDropCheck_Read's discardedOpposite.
 void InputDropCheck_Restored(InputDropDevice device);
-// Game thread, at a pad's read that continued the last: the left stick, which
-// is not latched. `shown` is the pad mask bits newly down in this read, the
-// other two input_latch_logic.h's MissedStick.
+// Game thread, at a pad's read that continued the last: the left stick.
+// `shown` is the pad mask bits newly down at this read, the other two
+// input_latch_logic.h's MissedStick: the flicks between the reads, which the
+// latch shows, and those of them it does not (the opposite was held before).
 void InputDropCheck_Stick(bool directInput, uint32_t shown, uint32_t missed, uint32_t afterOpposite);
 // Game thread, at any device's read: presses the latch kept as one hold (let
 // go and pressed again between two reads; on a worn pad, switch bounce).
 void InputDropCheck_Merged(uint32_t count);
+// Game thread, at any device's read: taps the latch did not keep because the
+// same input had just been let go (a switch bouncing on release).
+void InputDropCheck_Blips(uint32_t count);
 // Game thread, at the end of a live netplay frame: what it collected from
 // the pad, what was scheduled, and the finalized record for the current tick.
 // Returns whether this was a playable frame in which no character of the

@@ -50,6 +50,37 @@ int main()
         s.Read(1u << 20 | 1u << 21, 0);
         assert(s.spacing[1] == 1 && s.chords == 1 && s.excluded == 0 && !s.example.first);
     }
+    {   // Releases: when the game was shown the button up.
+        Tracker t;
+        t.Read(0, 0, 0, out, kInputs);
+        t.Raw(4, A);
+        t.Read(16, A, A, out, kInputs);
+        t.Raw(26, 0);                           // let go 6 ms before the read
+        t.Read(32, 0, 0, out, kInputs);
+        assert(t.Count().releases == 1 && t.Count().releaseWait[0] == 1 && !t.Count().releasesLate);
+        assert(t.Count().releaseWaitMs == 6 && !t.Count().heldPastRelease);
+        t.Raw(36, A);
+        t.Read(48, A, A, out, kInputs);
+        t.Raw(50, 0);
+        t.Read(64, 0, A, out, kInputs);         // a read that holds the release back
+        assert(t.HeldPastRelease() == A && t.Count().heldPastRelease == 1 && t.Count().releases == 1);
+        t.Read(80, 0, 0, out, kInputs);
+        assert(t.Count().releases == 2 && t.Count().releasesLate == 1 && t.Count().releaseWait[2] == 1);
+        assert(t.Count().releaseWaitMost == 30 && !t.HeldPastRelease());
+        // Let go and pressed again before a read: the latch's merged hold, not a release.
+        t.Raw(84, A);
+        t.Read(96, A, A, out, kInputs);
+        t.Raw(100, 0); t.Raw(104, A);
+        t.Read(112, A, A, out, kInputs);
+        assert(t.Count().releases == 2 && t.Count().heldPastRelease == 1);
+        // A tap only the latch showed is not a release held back.
+        t.Raw(114, 0);
+        t.Read(128, 0, 0, out, kInputs);
+        t.Raw(130, B); t.Raw(133, 0);
+        t.Read(144, 0, B, out, kInputs);
+        t.Read(160, 0, 0, out, kInputs);
+        assert(t.Count().releases == 3 && t.Count().heldPastRelease == 1);
+    }
     {   // Identical samples 10ms apart, different game read timing.
         for (int n = 0; n <= 2; ++n) {
             Tracker t;

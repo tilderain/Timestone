@@ -99,6 +99,27 @@ int main() {
         assert(taps(0x20000, 0, 0x10000, 0) == 0x10000);           // up after right is no swing
         assert(taps(0, 0, 0x80, 0) == 0);                          // only the stick
     }
+    {   // A bounce as a button is let go: shown down, shown up, then a tap inside the next window.
+        static_assert(ReleaseBlips<uint16_t>(0x1000, 0, 0x1000, 0) == 0x1000);
+        static_assert(ReleaseBlips<uint16_t>(0, 0, 0x1000, 0) == 0);           // a tap from rest is kept
+        static_assert(ReleaseBlips<uint16_t>(0x1000, 0, 0x1000, 0x1000) == 0); // pressed and held: a press
+        static_assert(ReleaseBlips<uint16_t>(0x1000, 0x1000, 0, 0) == 0);      // only just let go
+        static_assert(ReleaseBlips<uint16_t>(0x1000, 0, 0x3000, 0) == 0x1000); // the other button's tap stays
+        static_assert(TriggerReleaseBlip(255, 0, 0, 200, 30) && !TriggerReleaseBlip(0, 0, 0, 200, 30));
+        static_assert(!TriggerReleaseBlip(255, 0, 200, 200, 30) && !TriggerReleaseBlip(255, 255, 0, 255, 30));
+        const Keys j = Keys::Bit('J');
+        const Keys out = ReleaseBlips(j, Keys{}, j, Keys{});
+        assert(out.Has('J'));
+    }
+    {   // The left stick: a flick out and back is kept, a swing past the centre is not.
+        static_assert(KeepStick(0, 0, 0x10000, 0) == 0x10000);        // up from rest
+        static_assert(KeepStick(0, 0x40000, 0x10000, 0) == 0);        // down was held at the last read
+        static_assert(KeepStick(0x40000, 0, 0x10000, 0) == 0);        // ...or at the one before
+        static_assert(KeepStick(0, 0, 0x10000 | 0x40000, 0) == 0);    // both inside the window
+        static_assert(KeepStick(0, 0, 0x20000, 0x20000) == 0);        // held at the read: nothing to add
+        static_assert(KeepStick(0, 0x20000, 0x10000, 0x20000) == 0x10000); // up flicked with right held
+        static_assert(KeepStick(0, 0, 0x10, 0) == 0);                 // the D-pad has its own rule
+    }
     {   // Keyboard: W S A D.
         const DirectionKeys wasd{{'W', 'S', 'A', 'D'}};
         const Keys a = Keys::Bit('A'), d = Keys::Bit('D'), w = Keys::Bit('W'), s = Keys::Bit('S'), j = Keys::Bit('J');

@@ -69,6 +69,15 @@ struct Counters {
     // go: a switch bouncing on release looks like this, and so does the game
     // being shown a press nobody made.
     uint32_t keptAfterRelease;
+    // Releases: a button the game had been shown down, seen going up. Paid by
+    // the first read that shows it up; one pressed again before that is not
+    // counted here (the latch's merged holds are).
+    uint32_t releases, releasesLate; // late: not by the first read after it
+    uint32_t releaseWait[3];         // release to that read: <=8, (8,17], >17 ms
+    double releaseWaitMs, releaseWaitMost;
+    // Reads that showed an input down which was up at that very read and had
+    // been shown down by the read before: a release the read held back.
+    uint32_t heldPastRelease;
 };
 constexpr double kBounceMs = 30.0;
 
@@ -138,6 +147,7 @@ public:
                     repressed_ |= bit;
                 }
                 window_ |= bit;
+                releaseOwed_ &= ~bit; // down again before a read showed it up
                 // A new press cannot pay for an older tap that already
                 // went through an empty read. Keep the newer press pending.
                 if ((owed_ & bit) && age_[i]) {
@@ -158,6 +168,11 @@ public:
                 everReleased_ |= bit;
                 released_[i] = ms;
                 if ((owed_ & bit) && end_[i] < 0.0) end_[i] = ms;
+                if ((shown_ & bit) && !(releaseOwed_ & bit)) {
+                    releaseOwed_ |= bit;
+                    releaseStart_[i] = ms;
+                    releaseAge_[i] = 0;
+                }
             }
         }
         down_ = down;
@@ -192,6 +207,20 @@ public:
         spacing_.Read(shown & ~shown_, collapsedLast_);
         longestLast_ = longest_;
         ClearWindow();
+        // Both sides of this are the read's own: no sample order comes into it.
+        heldPastLast_ = shown & shown_ & ~down;
+        counters_.heldPastRelease += __builtin_popcount(heldPastLast_);
+        for (uint32_t bits = releaseOwed_; bits; bits &= bits - 1) {
+            const int i = __builtin_ctz(bits);
+            if (shown & (1u << i)) { ++releaseAge_[i]; continue; }
+            releaseOwed_ &= ~(1u << i);
+            const double wait = ms - releaseStart_[i];
+            ++counters_.releases;
+            if (releaseAge_[i]) ++counters_.releasesLate;
+            ++counters_.releaseWait[wait <= 8 ? 0 : wait <= 17 ? 1 : 2];
+            counters_.releaseWaitMs += wait;
+            if (wait > counters_.releaseWaitMost) counters_.releaseWaitMost = wait;
+        }
         int count = 0;
         const double gap = lastRead_ >= 0.0 ? ms - lastRead_ : 0.0;
         for (int i = 0; i < kInputs; ++i) {
@@ -235,6 +264,7 @@ public:
         spacing_.count = 0;
         ClearWindow();
         owed_ = 0;
+        releaseOwed_ = 0;
         down_ = down;
         shown_ = down;
         directions_ = 1u << (down & 15);
@@ -246,6 +276,7 @@ public:
     uint32_t CollapsedLast() const { return collapsedLast_; }
     double LongestReleaseMs() const { return longestLast_; }
     uint32_t Pending() const { return __builtin_popcount(owed_); }
+    uint32_t HeldPastRelease() const { return heldPastLast_; }
     unsigned MissingDirs() const { return missingDirs_; }
     unsigned NewDirs() const { return newDirs_; }
     unsigned HorizontalConflict() const { return horizontalConflict_; }
@@ -273,6 +304,9 @@ private:
     double sinceRelease_[kInputs] = {};
     uint32_t everReleased_ = 0;
     int age_[kInputs] = {};
+    uint32_t releaseOwed_ = 0, heldPastLast_ = 0;
+    double releaseStart_[kInputs] = {};
+    int releaseAge_[kInputs] = {};
     bool heldBefore_[kInputs] = {};
     double lastRead_ = -1.0;
     Counters counters_ = {};

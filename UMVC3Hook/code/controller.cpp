@@ -1349,6 +1349,79 @@ static constexpr uint32_t PAD_INPUT_SOURCE = 0xC30;
 // "IG_" in it, which is what the WMI lookup was after. Such a DirectInput
 // slot is left out while an XInput slot is open. With no XInput slot it is
 // the only way to the controller and is read as before.
+//
+// A second way to the same end, which the path cannot show: a wrapper that
+// makes a virtual Xbox controller out of another pad (DS4Windows, Steam Input,
+// the drivers for Switch pads) and leaves the pad itself visible. Two devices
+// then, one of each API, and every press arrives twice with two layouts
+// (logs of 2026-12-15/16: a DualShock 4, a Razer Panthera and a Pokken pad,
+// each beside an "XBOX 360 For Windows"). They are told by what they do:
+// a DirectInput slot whose presses come with an XInput slot's, kPairPresses
+// times running, is that controller again and is left out the same way.
+// Two people on two pads do not press together that many times in a row.
+// It has to hold both ways: an XInput press with nothing from the DirectInput
+// slot starts the count again, so an XInput pad that presses by itself all
+// the time (a stick that drifts) does not get a real pad left out. The
+// sticks and the triggers are not counted: analog, and the copy's dead zones
+// are its own.
+static constexpr uint32_t kPairBits = ~(0x00FF0000u | 0x00000C00u);
+static constexpr uint32_t PAD_SLOT_PRESSED = PAD_SLOT_INPUT + 8; // rising edges of the last poll
+static constexpr uint8_t kPairPresses = 16;
+static uint64_t g_pairedDevice[PAD_MAX_SLOTS] = {}; // the DirectInput device found to be a copy
+
+// Once a pad poll (hkpadPollAllSlots).
+static void NotePadPairs(uint64_t pad)
+{
+    static uint8_t since[PAD_MAX_SLOTS] = {250, 250, 250, 250}; // polls since the slot's last press
+    static uint8_t run[PAD_MAX_SLOTS] = {};
+    static bool pending[PAD_MAX_SLOTS] = {}; // pressed at the last poll, not judged yet
+    bool alone = false; // an XInput press of the poll before that no DirectInput slot had
+    uint8_t kind[PAD_MAX_SLOTS];
+    bool pressed[PAD_MAX_SLOTS];
+    for (uint32_t slot = 0; slot < PAD_MAX_SLOTS; ++slot) {
+        const uint64_t slotBase = pad + slot * PAD_SLOT_STRIDE;
+        kind[slot] = *(const uint8_t*)(slotBase + PAD_SLOT_ACTIVE)
+            ? *(const uint8_t*)(slotBase + PAD_SLOT_DEVICE_KIND) : 0;
+        pressed[slot] = kind[slot] && (*(const uint32_t*)(slotBase + PAD_SLOT_PRESSED) & kPairBits) != 0;
+        since[slot] = pressed[slot] ? 0 : since[slot] < 250 ? since[slot] + 1 : 250;
+        if (!kind[slot]) { since[slot] = 250; run[slot] = 0; pending[slot] = false; }
+    }
+    for (uint32_t slot = 0; slot < PAD_MAX_SLOTS; ++slot) {
+        if (!kind[slot] || kind[slot] == 2) continue;
+        if (pending[slot]) {
+            bool matched = false;
+            for (uint32_t d = 0; d < PAD_MAX_SLOTS; ++d)
+                if (kind[d] == 2 && since[d] <= 2) matched = true;
+            if (!matched) alone = true;
+        }
+        pending[slot] = pressed[slot];
+    }
+    for (uint32_t slot = 0; slot < PAD_MAX_SLOTS; ++slot) {
+        if (kind[slot] != 2) { g_pairedDevice[slot] = 0; continue; }
+        if (alone) run[slot] = 0;
+        const uint64_t slotBase = pad + slot * PAD_SLOT_STRIDE;
+        const uint32_t index = *(const uint32_t*)(slotBase + PAD_SLOT_DEVICE_INDEX);
+        const uint64_t device = index < 4 ? *(const uint64_t*)(pad + PAD_DIRECTINPUT_DEVICES + index * 8) : 0;
+        if (g_pairedDevice[slot] && g_pairedDevice[slot] != device) { g_pairedDevice[slot] = 0; run[slot] = 0; }
+        if (pending[slot] && !g_pairedDevice[slot]) {
+            // Its press of the poll before: an XInput press at that poll, the
+            // one before it or this one is the same press (the copy runs a
+            // few milliseconds behind or ahead).
+            int other = -1;
+            for (uint32_t x = 0; x < PAD_MAX_SLOTS; ++x)
+                if (kind[x] && kind[x] != 2 && since[x] <= 2) other = (int)x;
+            run[slot] = other >= 0 ? run[slot] + 1 : 0;
+            if (run[slot] >= kPairPresses && device) {
+                g_pairedDevice[slot] = device;
+                HookLog("Input: pad slot %u (DirectInput) pressed together with XInput slot %d %u times "
+                        "running: one controller on both, and the DirectInput side is left out\n",
+                        slot, other, kPairPresses);
+            }
+        }
+        pending[slot] = pressed[slot];
+    }
+}
+
 extern "C" bool Pad_SlotIsXInputTwin(uint64_t pad, uint32_t slot)
 {
     struct Known {
@@ -1406,7 +1479,7 @@ extern "C" bool Pad_SlotIsXInputTwin(uint64_t pad, uint32_t slot)
                     (unsigned long)result, path[0] ? path : "no path");
         }
     }
-    if (!known[slot].xinput) return false;
+    if (!known[slot].xinput && g_pairedDevice[slot] != device) return false;
     for (uint32_t other = 0; other < PAD_MAX_SLOTS; ++other) {
         const uint64_t otherBase = pad + other * PAD_SLOT_STRIDE;
         const uint8_t kind = *(const uint8_t*)(otherBase + PAD_SLOT_DEVICE_KIND);
@@ -3430,6 +3503,7 @@ static void __fastcall hkpadPollAllSlots(uint64_t sPad)
     RollbackHookProfileScope profile(RollbackHookProfileId::PadPollAll);
     InputSuggest_BeginPadRead();
     opadPollAllSlots(sPad);
+    NotePadPairs(sPad);
     NotePadRead();
     // The netplay Esc menu reads this frame's decoded pad (Start toggles it)
     // and, while open, clears it before anything else consumes it.

@@ -115,6 +115,14 @@ device for its interface path (`GetProperty(DIPROP_GUIDANDPATH)`, vtable
 names each DirectInput device's path once (`Input: pad slot N is a DirectInput
 device ...`). Not yet confirmed on the reporter's machine.
 
+A wrapper that makes a virtual Xbox controller from another pad (DS4Windows,
+Steam Input, Switch pad drivers) and leaves the pad visible gives two
+separate devices, which no path tells apart. `NotePadPairs` (controller.cpp)
+goes by behaviour: a DirectInput slot whose button presses come within a poll
+of an XInput slot's 16 times running, with no XInput press alone in between,
+is taken for the same controller and left out through the same check. Sticks
+and triggers are not counted. Built 2026-12-16, not run.
+
 ## XInput Translation
 
 `sPad__decodeXInputState_toButtons` at `0x1405111B0` converts XInput state into

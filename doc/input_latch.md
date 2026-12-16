@@ -64,24 +64,37 @@ tester's worn Xbox 360 pad showed why not: its buttons bounce (down 4 ms, up
 read fell inside those 10 ms the game was shown press, release, press. That
 is 60% of bounces at 60 reads a second, against none for the game alone. The
 game summary's "let go and pressed again between two reads was kept as one
-hold" counts what the rule now absorbs. Not covered: a bounce at a release
-(a blip down after letting go is kept as a tap), and reads a few ms apart on
+hold" counts what the rule now absorbs. Not covered: reads a few ms apart on
 catch-up frames, which see a bounce as two presses with or without a latch.
+
+A bounce at a release is taken out too (`ReleaseBlips`, 2026-12-16): a tap is
+not kept on a button the game was shown down two reads ago and up at the
+last. With a read between the release and the second contact, the rule above
+showed a press nobody made, which the game alone would not (880 times in the
+2,189 games of 0.6.103, 8,017 in 0.6.102's 13,033; 24 of 207 XInput installs
+had one a game or more). Buttons, triggers and keys, not directions: a
+direction tapped twice running is a dash. The summary counts them (`taps not
+shown on any device`), and `within 30 ms of the same button being let go`
+should now stay near zero.
 
 Applied to: XInput buttons including the D-pad, XInput triggers (digital at
 the slot threshold `slot+0x1D`), DirectInput buttons 0..31, the DirectInput
 D-pad however the device gives it (POV hat, or axes its map reads as the
-D-pad), and keyboard keys. Not applied to analog sticks: those are still the
-value read at the frame.
+D-pad), keyboard keys, and the left stick's directions. The right stick is
+still the value read at the frame.
 
-No pad's left stick is latched yet. A stick let go may swing past its centre,
-which a latch would show as a tap the other way; whether that happens is not
-known. The game summary's `left stick (not latched)` line counts, for XInput
-(from the 1 ms poller, by the slot's stick threshold `+0x1E`) and DirectInput
-pads, the stick directions shown by reads, the ones that went out and back
-between two reads, and how many of those had the opposite direction held in
-either of the last two reads or the same window. The last is what a swing
-back looks like; the rest are flicks from rest that a latch would keep.
+The left stick is latched since 2026-12-16, on XInput and DirectInput pads: a
+direction that went out and back between two reads is shown for that read
+(`KeepStick`). A stick let go may swing past its centre, which would show as
+a tap the other way, so a flick is not kept when the opposite direction was
+held in either of the last two reads or inside the same window. In the
+0.6.102 and 0.6.103 logs that was 18 to 40% of the flicks no read showed; the
+rest, about 8,900 in 15,000 games, were from rest. XInput: the poller samples
+the stick against the slot's threshold (`+0x1E`) and the axis is put past it
+before the decode. DirectInput: added to the slot's mask after the decode,
+with the D-pad's. Not known: how a stick resting near its threshold behaves.
+The game summary's `left stick` line counts the directions reads showed, the
+flicks kept and the ones not kept.
 
 The DirectInput hat and axes have no button byte to set before the decode.
 Their buffered changes are replayed through the game's own decode on a copy
@@ -92,8 +105,7 @@ press: mask `+0x164`, pressed `+0x16C`, released `+0x170`, changed `+0x174`
 and repeat `+0x178` are set as the decode would have set them. The next
 decode finds it in the mask before and lets it go. In the 0.6.101 logs 188 of
 9,998 direction presses on DirectInput pads (1.9%) were shown by no read;
-59 of them on one DualShock 4's D-pad. The 104 on another's left stick are
-still not shown.
+59 of them on one DualShock 4's D-pad.
 
 ## Devices
 
@@ -160,6 +172,14 @@ following checkpoints rather than treating a zero miss count as proof.
   is a confirmed loss. Read intervals pool all XInput users. Keyboard and
   DirectInput buttons use separate event counts. Do not add the all-device
   latch merge count to the XInput count; they overlap.
+- **Releases (XInput):** a button the game had been shown down, sampled
+  going up, is timed to the first read that shows it up. `not by the first
+  read after` and the count of reads that showed an input down which was up
+  at that read (and shown down the read before) should both be zero: the
+  latch shows a held button as it is at the read. A release followed by a
+  press before any read is a merged hold, not counted here. This is the pad's
+  part only; the frame that plays the release is the input delay later.
+  DirectInput pads and the keyboard are not timed.
 - **D-pad:** intermediate diagonals were sampled between reads but shown at
   neither endpoint. Unsampled diagonals were shown without a matching sample.
   The masks use bit `1 << direction` (XInput down-right = 10, bit `0x400`).

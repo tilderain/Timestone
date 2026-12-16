@@ -36,6 +36,19 @@ constexpr T Report(T previous, T anyDown, T current)
     return static_cast<T>((~previous & anyDown) | (previous & current));
 }
 
+// A switch can bounce as it is let go: up, then down again for a few
+// milliseconds. With a read between the two, the rule above takes the second
+// contact for a tap and shows a press nobody made; the game alone would not
+// (it is over before the next read). So a tap is not kept on an input the
+// game was shown down two reads ago and up at the last one. `latched` is
+// Report's answer; the result is the taps to take out of it. For buttons
+// only: a direction tapped twice in a row is a dash.
+template<typename T>
+constexpr T ReleaseBlips(T before, T previous, T latched, T current)
+{
+    return static_cast<T>(before & ~previous & latched & ~current);
+}
+
 // Opposite directions. A tap the rule keeps must not stand against the
 // opposite direction held at the read: what cleans up opposites afterwards
 // (ApplySOCD, left and up first; the game itself for the keyboard) does not
@@ -77,7 +90,7 @@ uint32_t DropOpposedTaps(uint32_t latched, uint32_t current, MaskOf&& maskOf)
 // hat and axes gave inside the window, `previous` and `current` the masks of
 // the last read and of this one. Returns the directions to add to this read:
 // the ones Report would keep, less a tap against the opposite direction held
-// now. The left stick (0xF0000) is left as it reads.
+// now. The left stick (0xF0000) has its own rule (KeepStick).
 constexpr uint32_t KeepDirections(uint32_t previous, uint32_t anyDown, uint32_t current)
 {
     const uint32_t held = current & 0xF0;
@@ -85,7 +98,7 @@ constexpr uint32_t KeepDirections(uint32_t previous, uint32_t anyDown, uint32_t 
     return anyDown & ~previous & ~current & ~opposite & 0xF0;
 }
 
-// The left stick is not latched on any device. For the input check: its
+// The left stick: its
 // directions (pad mask 0xF0000: up, right, down, left) that were down inside
 // the window and in neither read, and which of those came with the opposite
 // direction held in either of the last two reads or inside the window. That
@@ -101,6 +114,15 @@ constexpr StickTaps MissedStick(uint32_t before, uint32_t previous, uint32_t any
 {
     const uint32_t missed = anyDown & ~previous & ~current & StickBits;
     return {missed, missed & OppositeStick(before | previous | anyDown)};
+}
+
+// The left stick's directions to show though neither read has them: a flick
+// out and back between two reads, unless the opposite direction was held just
+// before (the stick swinging past its centre as it is let go).
+constexpr uint32_t KeepStick(uint32_t before, uint32_t previous, uint32_t anyDown, uint32_t current)
+{
+    const StickTaps taps = MissedStick(before, previous, anyDown, current);
+    return taps.missed & ~taps.afterOpposite;
 }
 
 // The inputs Report keeps down though they were let go and pressed again
@@ -158,6 +180,12 @@ constexpr uint8_t ReportTrigger(uint8_t previous, uint8_t current, uint8_t maxim
 {
     if (previous <= threshold && maximum > threshold) return maximum;
     return current;
+}
+// ReleaseBlips for a trigger: `before` is what was shown two reads ago.
+constexpr bool TriggerReleaseBlip(uint8_t before, uint8_t previous, uint8_t current, uint8_t maximum,
+                                  uint8_t threshold)
+{
+    return before > threshold && previous <= threshold && current <= threshold && maximum > threshold;
 }
 
 // Event-buffered devices (DirectInput pads and keyboard): a window built from
