@@ -1248,7 +1248,38 @@ HRESULT WINAPI PresentFrame(IDirect3DDevice9* device, const RECT* src, const REC
         }
     }
     if (result == S_PRESENT_OCCLUDED) return D3D_OK;
-    if (result == S_PRESENT_MODE_CHANGED) return D3DERR_DEVICELOST;
+    // A display mode change is told to the game as a lost device, once, so it
+    // rebuilds against the new mode. On some machines Present goes on saying
+    // it after the rebuild, even after a ResetEx that succeeded (2026-12-16:
+    // 39 sessions from 28 installs rebuilt every frame, up to 8348 times; two
+    // more ended with Present failing mid-match). The device can still be drawn to in that state, so after the
+    // one rebuild the game is told the frame was shown, until Present has not
+    // said it for five seconds.
+    {
+        static double lastModeChange = 0.0; // 0: none being handled
+        static unsigned modeChangePresents = 0;
+        const double tick = NowMs();
+        if (result == S_PRESENT_MODE_CHANGED) {
+            const bool first = lastModeChange == 0.0;
+            lastModeChange = tick;
+            ++modeChangePresents;
+            if (first) {
+                HookLog("D3D9Ex: Present reports a display mode change (device state 0x%08X); asking the game for one rebuild\n",
+                        (unsigned)exDevice->CheckDeviceState(deviceWindow));
+                return D3DERR_DEVICELOST;
+            }
+            if (modeChangePresents == 2)
+                HookLog("D3D9Ex: Present still reports the mode change after the rebuild (device state 0x%08X); drawing on without another\n",
+                        (unsigned)exDevice->CheckDeviceState(deviceWindow));
+            return D3D_OK;
+        }
+        if (lastModeChange != 0.0 && tick - lastModeChange >= 5000.0) {
+            HookLog("D3D9Ex: display mode change over after %u presents reported it\n",
+                    modeChangePresents);
+            lastModeChange = 0.0;
+            modeChangePresents = 0;
+        }
+    }
     // A Present that fails for want of memory, or is refused, loses that
     // picture and nothing else: the game and the match go on, and the next
     // one may well be taken (2026-11-26: one out-of-memory failure closed the
