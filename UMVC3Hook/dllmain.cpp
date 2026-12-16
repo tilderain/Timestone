@@ -338,8 +338,10 @@ static DWORD WINAPI HookLogExitUploadThread(LPVOID parameter)
 	char* path = static_cast<char*>(parameter);
 	// First, and small: the replay of a desynced game that closing ended.
 	char replay[MAX_PATH];
-	if (Replay_TakeUnsentDesync(replay, sizeof(replay)) && !LogUpload_Paused(LogUploadKind::Desync))
-		HookLogTryWriteFatal(LogUpload_SendDesyncReplay(replay)
+	bool desynced = false;
+	if (Replay_TakeUnsent(replay, sizeof(replay), desynced) && desynced &&
+		!LogUpload_Paused(LogUploadKind::Desync))
+		HookLogTryWriteFatal(LogUpload_SendReplay(LogUploadKind::Desync, replay)
 			? "UMVC3Hook: desync replay sent to the developer (AutoUploadLogs)\n"
 			: "UMVC3Hook: the desync replay could not be sent (AutoUploadLogs)\n");
 	if (LogUpload_Paused(LogUploadKind::Log)) {

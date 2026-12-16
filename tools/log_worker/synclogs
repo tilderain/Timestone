@@ -1,5 +1,5 @@
 #!/bin/sh
-# Mirror the uploaded logs, crash reports and desync replays into
+# Mirror the uploaded logs, crash reports, crash replays and desync replays into
 # TNSLogs/bucket/ (ignored by git), unpacked, keeping the bucket's folders:
 # <kind>/<version>/<day>/...
 # Only files not already there are fetched.
@@ -42,7 +42,7 @@ done
 # One "url / output file" pair for each key not on disk yet.
 : > "$work/todo"
 while read -r name; do
-  case "$name" in crash/*.log|crash/*.log.gz|log/*.log|log/*.log.gz|desync/*.tsr|desync/*.tsr.gz) ;; *) continue ;; esac
+  case "$name" in crash/*.log|crash/*.log.gz|crash/*.tsr|crash/*.tsr.gz|log/*.log|log/*.log.gz|desync/*.tsr|desync/*.tsr.gz) ;; *) continue ;; esac
   file="$out/${name%.gz}"
   [ -s "$file" ] && continue
   mkdir -p "$(dirname "$file")"
@@ -56,7 +56,7 @@ if [ "$new" -gt 0 ]; then
 fi
 missing=0
 while read -r name; do
-  case "$name" in crash/*.log|crash/*.log.gz|log/*.log|log/*.log.gz|desync/*.tsr|desync/*.tsr.gz) ;; *) continue ;; esac
+  case "$name" in crash/*.log|crash/*.log.gz|crash/*.tsr|crash/*.tsr.gz|log/*.log|log/*.log.gz|desync/*.tsr|desync/*.tsr.gz) ;; *) continue ;; esac
   [ -s "$out/${name%.gz}" ] && continue
   rm -f "$out/${name%.gz}"
   missing=$((missing + 1))

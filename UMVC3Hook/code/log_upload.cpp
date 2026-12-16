@@ -123,6 +123,7 @@ const wchar_t* UploadPath(LogUploadKind kind)
     switch (kind) {
     case LogUploadKind::Crash: return L"/upload/crash";
     case LogUploadKind::Desync: return L"/upload/desync";
+    case LogUploadKind::CrashReplay: return L"/upload/crashreplay";
     default: return L"/upload/log";
     }
 }
@@ -156,11 +157,13 @@ bool LogUpload_SendFile(LogUploadKind kind, const char* sanitizedPath)
     return ReadFile(sanitizedPath, text) && Send(kind, text);
 }
 
-bool LogUpload_SendDesyncReplay(const char* replayPath)
+bool LogUpload_SendReplay(LogUploadKind kind, const char* replayPath)
 {
     std::vector<uint8_t> file;
     if (!ReadFile(replayPath, file) || file.size() < sizeof(ReplayFileHeader)) return false;
     std::memset(file.data() + offsetof(ReplayFileHeader, names), 0, sizeof(ReplayFileHeader::names));
+    // A crashed game's replay is stored beside its crash report, by install.
+    if (kind != LogUploadKind::Desync) return Send(LogUploadKind::CrashReplay, file);
     // The match id and the game's number in it go into the stored name, so
     // the two players' files of one game sit side by side.
     ReplayFileHeader header;

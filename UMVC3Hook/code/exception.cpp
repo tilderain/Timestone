@@ -1469,8 +1469,9 @@ LONG HandleException(PEXCEPTION_POINTERS info, bool catastrophicOnly, const char
         bool sent = false;
         if (copied) {
             std::snprintf(message, sizeof(message),
-                "The game just freaking crashed! Send the crash log to the developer? "
-                "(Player names, Steam IDs and folder names are taken out of it.)\n\n"
+                "The game just freaking crashed! Send the crash log to the developer, "
+                "and replay (if available)? "
+                "(Player names, Steam IDs and folder names are taken out.)\n\n"
                 "Crash log available at %s", crashLogPath);
             // AutoUploadLogs already holds the answer; otherwise this crash is asked about.
             const bool automatic = LogUpload_AutoEnabled();
@@ -1484,15 +1485,16 @@ LONG HandleException(PEXCEPTION_POINTERS info, bool catastrophicOnly, const char
                     if (!what->paused)
                         what->sent = LogUpload_SendFile(LogUploadKind::Crash, what->path);
                 }, &send);
-                // AutoUploadLogs also covers the replay of a desynced game
-                // this crash ended; a yes to the question above does not.
-                if (automatic)
-                    Exception_RunGuarded([](void*) {
-                        char replay[MAX_PATH];
-                        if (Replay_TakeUnsentDesync(replay, sizeof(replay)) &&
-                            !LogUpload_Paused(LogUploadKind::Desync))
-                            LogUpload_SendDesyncReplay(replay);
-                    }, nullptr);
+                // With it, the replay of the netplay game this crash ended:
+                // AutoUploadLogs and the question above both cover it.
+                Exception_RunGuarded([](void*) {
+                    char replay[MAX_PATH];
+                    bool desynced = false;
+                    if (!Replay_TakeUnsent(replay, sizeof(replay), desynced)) return;
+                    const LogUploadKind kind =
+                        desynced ? LogUploadKind::Desync : LogUploadKind::CrashReplay;
+                    if (!LogUpload_Paused(kind)) LogUpload_SendReplay(kind, replay);
+                }, nullptr);
                 sent = send.sent;
                 MessageBoxA(nullptr, send.sent
                     ? (automatic ? "The game just freaking crashed! The crash log was sent to the developer. Thank you!"

@@ -6,8 +6,8 @@
 #   tools/log_worker/pause              what is paused now
 #   tools/log_worker/pause log on       logs are paused
 #   tools/log_worker/pause log off      logs are unpaused
-#   tools/log_worker/pause crash on     crash logs are paused
-#   tools/log_worker/pause crash off    crash logs are unpaused
+#   tools/log_worker/pause crash on     crash logs and crash replays are paused
+#   tools/log_worker/pause crash off    crash logs and crash replays are unpaused
 #   tools/log_worker/pause desync on    desync replays are paused
 #   tools/log_worker/pause desync off   desync replays are unpaused
 #

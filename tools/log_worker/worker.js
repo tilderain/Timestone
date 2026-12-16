@@ -6,6 +6,10 @@
 //   POST /upload/log     a session log, plain or gzip, up to 2 MB
 //   POST /upload/desync  the replay (.tsr) of a game that desynced, names
 //                        blanked, plain or gzip, up to 300 KB
+//   POST /upload/crashreplay  the replay (.tsr) of the netplay game a crash
+//                        ended, names blanked, plain or gzip, up to 300 KB.
+//                        Kept under crash/ beside the crash report (the same
+//                        install ID begins both names) and paused with crash
 //   GET  /upload/<kind>  whether that kind is being taken: "ok", or 503 "paused"
 //   GET  /view/<key>?sig=<signature>   one stored file, unpacked: a log as
 //                                      text, a replay as a download
@@ -22,8 +26,9 @@
 // control/paused-<kind>, which nothing here serves.
 //
 // Secrets (wrangler secret put): DISCORD_WEBHOOK posts a line per crash.
-// Logs and desync replays get a line there too, unless DISCORD_WEBHOOK_LOGS
-// or DISCORD_WEBHOOK_DESYNC names another channel for them. With LINK_KEY
+// Crash replays, logs and desync replays get a line there too, unless
+// DISCORD_WEBHOOK_LOGS or DISCORD_WEBHOOK_DESYNC names another channel for
+// the last two. With LINK_KEY
 // set, that line carries a signed /view link; whoever can read the channel
 // can read the file. LIST_KEY is for tools/log_worker/synclogs: sent as
 // "Authorization: Bearer <LIST_KEY>" it lists the bucket and opens /view
@@ -49,6 +54,13 @@ const KINDS = {
   desync: {
     limit: 300_000,
     extension: ".tsr",
+    looksRight: (head) => head.startsWith("TSRP"),
+  },
+  // Stored and paused as part of "crash".
+  crashreplay: {
+    limit: 300_000,
+    extension: ".tsr",
+    folder: "crash",
     looksRight: (head) => head.startsWith("TSRP"),
   },
 };
@@ -97,25 +109,26 @@ const CHARACTERS = [
   "Ghost Rider", "Iron Fist", "Dr. Strange", "Hawkeye", "Galactus",
 ];
 
-// What a desync replay's header says, as a line for Discord: the two teams,
-// the frame the desync was noticed on and which player sent the file. Read
-// from fixed places in ReplayFileHeader (replay.h; little-endian, unpadded):
-// desyncFrame at 64, localSide at 84, config.chars[2][3] at 90. Numbers and
-// names from the list above only. Empty when the header is not all there.
-function desyncLine(head) {
+// What a replay's header says, as a line for Discord: the two teams, the
+// frame the desync was noticed on (or the one the crash was on) and which
+// player sent the file. Read from fixed places in ReplayFileHeader (replay.h;
+// little-endian, unpadded): desyncFrame at 64, crashFrame at 68, localSide at
+// 84, config.chars[2][3] at 90. Numbers and names from the list above only.
+// Empty when the header is not all there.
+function replayLine(head, crash) {
   if (head.length < 114) return "";
   const view = new DataView(head.buffer, head.byteOffset, head.byteLength);
   const team = (index) => [0, 1, 2]
     .map((slot) => CHARACTERS[view.getInt32(90 + (index * 3 + slot) * 4, true)] || "?")
     .join("/");
-  const frame = view.getInt32(64, true);
+  const frame = view.getInt32(crash ? 68 : 64, true);
   const side = view.getUint8(84);
-  return `${team(0)} vs ${team(1)}, desync at frame ${frame >= 0 ? frame : "?"}` +
+  return `${team(0)} vs ${team(1)}, ${crash ? "crash" : "desync"} at frame ${frame >= 0 ? frame : "?"}` +
     (side < 2 ? `, sent by P${side + 1}` : "") + "\n";
 }
 
 const KEY_SHAPE =
-  /^((crash|log)\/[0-9.a-z]{1,16}\/\d{4}-\d{2}-\d{2}\/[0-9a-z-]{1,80}\.log|desync\/[0-9.a-z]{1,16}\/\d{4}-\d{2}-\d{2}\/[0-9a-z-]{1,120}\.tsr)(\.gz)?$/;
+  /^((crash|log)\/[0-9.a-z]{1,16}\/\d{4}-\d{2}-\d{2}\/[0-9a-z-]{1,80}\.log|(desync|crash)\/[0-9.a-z]{1,16}\/\d{4}-\d{2}-\d{2}\/[0-9a-z-]{1,120}\.tsr)(\.gz)?$/;
 
 function hmacKey(secret) {
   return crypto.subtle.importKey("raw", new TextEncoder().encode(secret),
@@ -178,7 +191,7 @@ async function view(request, url, env) {
   const body = key.endsWith(".gz")
     ? object.body.pipeThrough(new DecompressionStream("gzip"))
     : object.body;
-  const replay = key.startsWith("desync/");
+  const replay = /\.tsr(\.gz)?$/.test(key);
   return new Response(body, {
     headers: {
       "content-type": replay ? "application/octet-stream" : "text/plain; charset=utf-8",
@@ -198,7 +211,7 @@ const webhookFor = (kind, env) =>
   (kind === "log" && env.DISCORD_WEBHOOK_LOGS) ||
   (kind === "desync" && env.DISCORD_WEBHOOK_DESYNC) ||
   env.DISCORD_WEBHOOK;
-const KIND_NAMES = { crash: "Crash logs", log: "Logs", desync: "Desync replays" };
+const KIND_NAMES = { crash: "Crash logs and crash replays", log: "Logs", desync: "Desync replays" };
 
 // POST /pause/<kind>/<on|off>. A wrong or missing key is the same 404 as no
 // such address.
@@ -229,16 +242,16 @@ export default {
     const switched = url.pathname.match(/^\/pause\/(crash|log|desync)\/(on|off)$/);
     if (request.method === "POST" && switched)
       return pause(request, env, switched[1], switched[2] === "on");
-    const match = url.pathname.match(/^\/upload\/(crash|log|desync)$/);
+    const match = url.pathname.match(/^\/upload\/(crash|log|desync|crashreplay)$/);
     if (!match || (request.method !== "POST" && request.method !== "GET"))
       return new Response("not found", { status: 404 });
     const kind = match[1];
+    const { limit, looksRight, extension = ".log", folder = kind } = KINDS[kind];
     // Before anything else, so a paused upload costs no read and no count.
-    if (await env.LOGS.head(pauseMarker(kind)))
+    if (await env.LOGS.head(pauseMarker(folder)))
       return new Response("paused", { status: 503 });
     if (request.method === "GET")
       return new Response("ok", { headers: { "cache-control": "no-store" } });
-    const { limit, looksRight, extension = ".log" } = KINDS[kind];
 
     // The sender's address is the counting key only; it is not stored.
     if (env.UPLOADS) {
@@ -271,20 +284,20 @@ export default {
       /^\d{1,10}$/.test(request.headers.get("x-timestone-game") || "")
       ? `${request.headers.get("x-timestone-match")}-g${request.headers.get("x-timestone-game")}`
       : "";
-    const key = `${kind}/${version}/${day}/${pairing && pairing + "-"}${install}-${crypto.randomUUID()}` +
+    const key = `${folder}/${version}/${day}/${pairing && pairing + "-"}${install}-${crypto.randomUUID()}` +
       extension + (gzipped ? ".gz" : "");
 
     await env.LOGS.put(key, bytes, {
       httpMetadata: {
         contentType: gzipped ? "application/gzip"
-          : kind === "desync" ? "application/octet-stream" : "text/plain",
+          : extension === ".tsr" ? "application/octet-stream" : "text/plain",
       },
     });
 
     // A line in Discord for each upload. Logs and desync replays go to
     // DISCORD_WEBHOOK_LOGS and DISCORD_WEBHOOK_DESYNC when those are set, else
     // to the crashes' channel.
-    const webhook = webhookFor(kind, env);
+    const webhook = webhookFor(folder, env);
     if (webhook) {
       const size = `${Math.max(1, Math.round(bytes.byteLength / 1024))} KB`;
       // <...> keeps Discord from fetching the link for a preview.
@@ -293,9 +306,9 @@ export default {
         : `\`${key}\``;
       const content = kind === "crash"
         ? crashLine(head, version, where)
-        : `${kind === "desync" ? "Desync replay" : "Log"} from ${version} ` +
+        : `${{ desync: "Desync replay", crashreplay: "Crash replay" }[kind] || "Log"} from ${version} ` +
           `(${size}, install ${install.slice(0, 8)}${pairing && ", match " + pairing})\n` +
-          `${kind === "desync" ? desyncLine(headBytes) : ""}${where}`;
+          `${extension === ".tsr" ? replayLine(headBytes, kind === "crashreplay") : ""}${where}`;
       ctx.waitUntil(fetch(webhook, {
         method: "POST",
         headers: { "content-type": "application/json" },

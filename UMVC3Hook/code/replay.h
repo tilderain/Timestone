@@ -179,9 +179,12 @@ void Replay_RecIncomplete(int32_t frame);
 // From the crash handler, on the crashing thread. Allocates nothing.
 void Replay_OnCrash(uint32_t code, uint64_t address);
 // The replay of a desynced game that Replay_Shutdown or Replay_OnCrash closed,
-// once: those paths upload nothing themselves, so the caller sends it
-// (LogUpload_SendDesyncReplay) if AutoUploadLogs is on. False when there is none.
-bool Replay_TakeUnsentDesync(char* path, size_t size);
+// or of the game a crash ended, once: those paths upload nothing themselves,
+// so the caller sends it (LogUpload_SendReplay) if AutoUploadLogs is on or,
+// after a crash, the player said yes.
+// `desynced` says which of the two it is (a game that did both counts as
+// desynced). False when there is none.
+bool Replay_TakeUnsent(char* path, size_t size, bool& desynced);
 
 // --- The library ---------------------------------------------------------------------
 struct ReplayEntry {

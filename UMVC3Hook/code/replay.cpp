@@ -528,14 +528,14 @@ void Prune()
 // AutoUploadLogs: the replay of a game that desynced goes to the developer
 // once its file is closed, on a thread of its own (the upload can take ten
 // seconds). The crash and exit paths close the file themselves and send it
-// with the log (Replay_TakeUnsentDesync).
+// with the log (Replay_TakeUnsent).
 DWORD WINAPI DesyncUploadThread(LPVOID parameter)
 {
     char* path = static_cast<char*>(parameter);
     if (LogUpload_Paused(LogUploadKind::Desync))
         HookLog("Replay: desync replay uploads are paused by the developer; nothing sent\n");
     else
-        HookLog(LogUpload_SendDesyncReplay(path)
+        HookLog(LogUpload_SendReplay(LogUploadKind::Desync, path)
                     ? "Replay: desync replay sent to the developer (AutoUploadLogs)\n"
                     : "Replay: the desync replay could not be sent (AutoUploadLogs)\n");
     delete[] path;
@@ -715,18 +715,20 @@ bool TryLock(SRWLOCK* lock, DWORD milliseconds)
     return true;
 }
 
-// A desynced game's file closed by the exit or crash path, which starts no
-// upload of its own: whoever sends the log there takes it (one is enough,
-// the process is ending). The path is whole before the flag says so.
-char g_unsentDesync[MAX_PATH] = {};
-std::atomic<bool> g_hasUnsentDesync{false};
+// A desynced game's file closed by the exit or crash path, or the file of
+// the game a crash ended. Those paths start no upload of their own: whoever
+// sends the log there takes it (one is enough, the process is ending). The
+// path is whole before the flag says so.
+char g_unsent[MAX_PATH] = {};
+std::atomic<bool> g_hasUnsent{false}, g_unsentDesynced{false};
 
-void NoteUnsentDesync(uint32_t flags, const char* finalPath)
+void NoteUnsent(uint32_t flags, const char* finalPath)
 {
-    if (!(flags & REPLAY_FLAG_DESYNC)) return;
-    g_hasUnsentDesync = false;
-    snprintf(g_unsentDesync, sizeof(g_unsentDesync), "%s", finalPath);
-    g_hasUnsentDesync = true;
+    if (!(flags & (REPLAY_FLAG_DESYNC | REPLAY_FLAG_CRASH))) return;
+    g_hasUnsent = false;
+    snprintf(g_unsent, sizeof(g_unsent), "%s", finalPath);
+    g_unsentDesynced = (flags & REPLAY_FLAG_DESYNC) != 0;
+    g_hasUnsent = true;
 }
 
 // What the writer has not written yet is written by the calling thread,
@@ -746,8 +748,8 @@ void FinishNow(bool crash, uint32_t code, uint64_t address)
         for (const Job& job : g_jobs) {
             Execute(job);
             if (job.type == Job::Close && job.bytes.size() >= sizeof(ReplayFileHeader))
-                NoteUnsentDesync(reinterpret_cast<const ReplayFileHeader*>(job.bytes.data())->flags,
-                                 job.path);
+                NoteUnsent(reinterpret_cast<const ReplayFileHeader*>(job.bytes.data())->flags,
+                           job.path);
         }
     g_jobsWritten = true;
     if (open && g_file != INVALID_HANDLE_VALUE) {
@@ -795,7 +797,7 @@ void FinishNow(bool crash, uint32_t code, uint64_t address)
         char finalPath[MAX_PATH];
         FinalName(finalPath, sizeof(finalPath), g_rec.base, header.flags);
         CloseFile(reinterpret_cast<const uint8_t*>(&header), sizeof(header), finalPath);
-        NoteUnsentDesync(header.flags, finalPath);
+        NoteUnsent(header.flags, finalPath);
     }
     if (open) g_rec.game = 0;
     ReleaseSRWLockExclusive(&g_queueLock);
@@ -833,10 +835,11 @@ void Replay_OnCrash(uint32_t code, uint64_t address)
     FinishNow(true, code, address);
 }
 
-bool Replay_TakeUnsentDesync(char* path, size_t size)
+bool Replay_TakeUnsent(char* path, size_t size, bool& desynced)
 {
-    if (AutoTest_IsActive() || !g_hasUnsentDesync.exchange(false)) return false;
-    snprintf(path, size, "%s", g_unsentDesync);
+    if (AutoTest_IsActive() || !g_hasUnsent.exchange(false)) return false;
+    snprintf(path, size, "%s", g_unsent);
+    desynced = g_unsentDesynced;
     return true;
 }
 
