@@ -132,11 +132,123 @@ static bool IsPresentationRngCallsite(uint64_t caller)
     return false;
 }
 
+// --- The effect stream --------------------------------------------------------------
+// Effects draw from sEffect's own XorShift state (+0x3C of the singleton at
+// 0x140E17A38), and through the lengths that come of it decide when a shot
+// that ends with its effect ends. As one stream with a memory, shared by every
+// effect, it could not survive a rollback: an effect the snapshot cannot hold
+// is neither rewound nor replayed, so its draws were missing from the stream
+// after one, and every effect from then on drew other values than on a peer
+// that had not rolled back (seen 2026-12-16, doc/desync_repro.md).
+//
+// So the stream has no memory any more. An effect's update draws from a state
+// seeded from the frame and that effect's own fields, whatever ran before it;
+// draws outside any effect's update (a spawn) come from a state seeded from
+// the frame alone at the first use in each tick. Nothing here needs rewinding.
+static constexpr uintptr_t PTR_SEFFECT = 0x140E17A38;
+static constexpr uintptr_t FN_UEFFECT_MOVE = 0x1405E5720;       // uEffect::move
+static constexpr uintptr_t FN_UEFFECT_MOVE_AFTER = 0x1405E57A0; // uEffect::moveAfter
+extern uint32_t g_resimSerial; // rollback_resim.cpp: one per re-simulation
+
+using EffectUpdateFn = void(__fastcall*)(void*);
+static EffectUpdateFn oEffectMove = nullptr;
+static EffectUpdateFn oEffectMoveAfter = nullptr;
+static uint64_t g_effectStreamTick = ~0ull;
+
+static uint64_t MixEffectSeed(uint64_t x)
+{
+    x += 0x9E3779B97F4A7C15ull;
+    x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ull;
+    x = (x ^ (x >> 27)) * 0x94D049BB133111EBull;
+    return x ^ (x >> 31);
+}
+
+static void SeedEffectStream(uint32_t* state, uint64_t seed)
+{
+    for (int i = 0; i < 4; ++i) {
+        seed = MixEffectSeed(seed);
+        state[i] = (uint32_t)seed | (i == 0 ? 1u : 0u); // never all zero
+    }
+}
+
+static uint32_t* EffectStream()
+{
+    const uint64_t sEffect = *(uint64_t*)_addr(PTR_SEFFECT);
+    return sEffect ? (uint32_t*)(sEffect + 0x3C) : nullptr;
+}
+
+static int32_t EffectStreamFrame()
+{
+    return g_isResimulating ? g_resimulateCurrentFrame : Controller_GetExecutingFrame();
+}
+
+// The stream outside effect updates, seeded once a tick. A frame played again
+// by a rollback is another tick of the same frame and starts from the same
+// seed, which is the point.
+static void BeginEffectStreamTick(uint32_t* state)
+{
+    const int32_t frame = EffectStreamFrame();
+    const uint64_t tick = ((uint64_t)g_resimSerial << 33) |
+        ((uint64_t)(g_isResimulating ? 1 : 0) << 32) | (uint32_t)frame;
+    if (tick == g_effectStreamTick) return;
+    g_effectStreamTick = tick;
+    SeedEffectStream(state, 0x5EFFEC7000000000ull ^ (uint32_t)frame);
+}
+
+// What tells one effect from another without naming an address or a counter
+// of this process: its class, where it is, how long it has run. Two effects
+// alike in all of these draw alike, which shows as twins and harms nothing.
+static uint64_t EffectSeed(void* effect, uint32_t phase)
+{
+    const uint8_t* e = (const uint8_t*)effect;
+    const auto u32 = [e](size_t at) { return (uint64_t)*(const uint32_t*)(e + at); };
+    uint64_t seed = ((uint64_t)(uint32_t)EffectStreamFrame() << 32) | phase;
+    seed = MixEffectSeed(seed ^ (*(const uint64_t*)e - _addr(0x140000000))); // class
+    // Its own position (an offset, for one that follows something), not the
+    // world matrix at +0xC0: that comes out of the parent's joints, which a
+    // rollback has been seen to leave different for a few frames.
+    seed = MixEffectSeed(seed ^ (u32(0x50) | (u32(0x54) << 32)));            // mPos x, y
+    seed = MixEffectSeed(seed ^ u32(0x58));                                  // mPos z
+    seed = MixEffectSeed(seed ^ (u32(0x124) | (u32(0x1D4) << 32)));          // mTimer; life timer and frame
+    seed = MixEffectSeed(seed ^ (u32(0x1E4) | (u32(0x204) << 32)));          // mSetNo; generator counts
+    return seed;
+}
+
+static void EffectUpdate(void* effect, EffectUpdateFn original, uint32_t phase)
+{
+    uint32_t* state = EffectStream();
+    if (!state || !effect || !Netplay_IsActive()) {
+        original(effect);
+        return;
+    }
+    BeginEffectStreamTick(state);
+    uint32_t outside[4];
+    std::memcpy(outside, state, sizeof(outside));
+    SeedEffectStream(state, EffectSeed(effect, phase));
+    original(effect);
+    // Whatever this effect drew, the stream outside it is where it was: an
+    // effect that is not ticked (one left on live time through a replay)
+    // changes nothing for the others.
+    std::memcpy(state, outside, sizeof(outside));
+}
+
+static void __fastcall hkEffectMove(void* effect)
+{
+    EffectUpdate(effect, oEffectMove, 1);
+}
+
+static void __fastcall hkEffectMoveAfter(void* effect)
+{
+    EffectUpdate(effect, oEffectMoveAfter, 2);
+}
+
 static uint64_t __fastcall hkEffectNextRandom(void* effect, int useEffectRng)
 {
+    if (!GameplayHooks_IsActive()) return oEffectNextRandom(effect, useEffectRng);
     // The native zero path advances the shared gameplay stream. Effects have
     // their own state at sEffect+0x3C, so always draw from that local stream.
-    return oEffectNextRandom(effect, GameplayHooks_IsActive() ? 1 : useEffectRng);
+    if (Netplay_IsActive() && effect) BeginEffectStreamTick((uint32_t*)((uint8_t*)effect + 0x3C));
+    return oEffectNextRandom(effect, 1);
 }
 
 using SoundRandomVariantFn = int(__fastcall*)(uint64_t, void*, int);
@@ -497,6 +609,18 @@ void Rollback_InitRngHooks()
             HookLog("Rollback: failed to enable effect RNG isolation (%d)\n", status);
     } else {
         HookLog("Rollback: failed to hook effect RNG isolation (%d)\n", status);
+    }
+
+    const struct { uintptr_t address; LPVOID detour; LPVOID* original; } effectUpdates[] = {
+        {FN_UEFFECT_MOVE, (LPVOID)&hkEffectMove, (LPVOID*)&oEffectMove},
+        {FN_UEFFECT_MOVE_AFTER, (LPVOID)&hkEffectMoveAfter, (LPVOID*)&oEffectMoveAfter},
+    };
+    for (const auto& hook : effectUpdates) {
+        status = GameplayHooks_Create((LPVOID)_addr(hook.address), hook.detour, hook.original);
+        if (status == MH_OK) status = GameplayHooks_QueueEnable((LPVOID)_addr(hook.address));
+        if (status != MH_OK)
+            HookLog("Rollback: failed to hook the effect update at 0x%llX for its own draws (%d)\n",
+                    (unsigned long long)hook.address, status);
     }
 
     status = GameplayHooks_Create((LPVOID)_addr(FN_SELECT_PROFILE_VARIANT),

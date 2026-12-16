@@ -119,6 +119,10 @@ bool Rollback_CanReSimulate()
     return g_mainInstance != 0 && !g_isResimulating;
 }
 
+// One per re-simulation: tells a frame played again from the tick it was
+// first played in (rollback_rng.cpp, the effect stream).
+uint32_t g_resimSerial = 0;
+
 void Rollback_InitReSimulationHooks()
 {
     Rollback_InitMainHooks(&g_originalMainMove);
@@ -168,6 +172,7 @@ void Rollback_ReSimulate(int32_t startFrame, int32_t endFrame)
     const uint64_t profileStart = Profile_Now();
     Rollback_ClearDeferredModelBounds();
     g_isResimulating = true;
+    ++g_resimSerial;
     Replay_RecRollback(startFrame, endFrame); // no-op unless a player's game is being saved
 
     uint64_t phaseStart = Profile_Now();
