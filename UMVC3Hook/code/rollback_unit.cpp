@@ -225,6 +225,13 @@ struct ModelUnitState {
 constexpr uintptr_t EffectManagerGlobal = 0x140D46470;
 constexpr size_t EffectKillOrderOffset = 0x1D48;
 constexpr uint32_t EffectKillOrderMask = 0x3FFF8000;
+// sGameEffect's tracked effects: a non-owning MtArray at +0x120 (length +8,
+// buffer +0x18). An action script ends everything in it and empties it
+// (anmchr level 3 command 0x10, killAndClearTrackedArray 0x140130D00), then
+// puts the effect it spawns next in it (command 0x11, addToTrackedArray
+// 0x140130510): how a hyper's screen effect is replaced by the next one.
+constexpr size_t EffectTrackedArrayOffset = 0x120;
+constexpr uintptr_t MtArrayAdd = 0x1407768E0;
 
 struct RollbackUnitSnapshot {
     bool valid = false;
@@ -257,6 +264,7 @@ struct RollbackUnitSnapshot {
     // sGameEffect's queued kill order, the effect counterpart of shotControls[0].
     void* effectManager = nullptr;
     uint32_t effectKillOrder = 0;
+    std::vector<void*> effectTracked;
     std::vector<ShotListEntry> shotLists[10];
     std::vector<ShotPendingEntry> shotPending;
     std::vector<ShotConstraintState> constraints;
@@ -1357,6 +1365,14 @@ void CaptureEffects(SnapshotManifest& manifest, void* manager)
     manifest.effectManager = Read<void*>((void*)_addr(EffectManagerGlobal), 0);
     manifest.effectKillOrder = manifest.effectManager
         ? Read<uint32_t>(manifest.effectManager, EffectKillOrderOffset) & EffectKillOrderMask : 0;
+    manifest.effectTracked.clear();
+    if (manifest.effectManager) {
+        void* tracked = static_cast<uint8_t*>(manifest.effectManager) + EffectTrackedArrayOffset;
+        const uint32_t length = Read<uint32_t>(tracked, 8);
+        void* entries = Read<void*>(tracked, 0x18);
+        for (uint32_t i = 0; entries && i < length && i < 256; ++i)
+            manifest.effectTracked.push_back(Read<void*>(entries, size_t(i) * sizeof(void*)));
+    }
     manifest.effects.clear();
     manifest.spans.clear();
     manifest.payload.clear();
@@ -2519,6 +2535,23 @@ void RollbackUnit_RestoreEffects(int32_t frame)
     Push("retiring_restore_applied", nullptr, nullptr, uint32_t(frame), count, held, 0, false);
     ValidateActiveSlots();
     ReleaseSRWLockExclusive(&g_lock);
+    // The tracked effects as the snapshot had them. Left as the abandoned
+    // frames made it, an effect a script there had ended and replaced came
+    // back with this restore but not into the array: the same script, played
+    // again, then ended nothing, and that effect stayed for good, frozen with
+    // the hyper (seen 2026-12-16, doc/desync_repro.md). Only what this restore
+    // brought back goes in; the array owns nothing, so emptying it frees nothing.
+    if (manifest.effectManager && Read<void*>((void*)_addr(EffectManagerGlobal), 0) == manifest.effectManager) {
+        void* tracked = static_cast<uint8_t*>(manifest.effectManager) + EffectTrackedArrayOffset;
+        Write(tracked, 8, uint32_t(0));
+        for (void* wanted : manifest.effectTracked) {
+            bool restored = false;
+            for (size_t i = 0; i < count && !restored; ++i) restored = manifest.effects[i].object == wanted;
+            for (size_t i = 0; i < manifest.models.size() && !restored; ++i)
+                restored = manifest.models[i].object == wanted;
+            if (restored) ((void(__fastcall*)(void*, void*))_addr(MtArrayAdd))(tracked, wanted);
+        }
+    }
     for (size_t i = 0; i < count; ++i)
         if (releasedResources[i]) releaseResourceRef(releasedResources[i]);
     RetireHeldParticleChildren(abandonedChildren);

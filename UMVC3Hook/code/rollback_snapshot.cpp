@@ -500,6 +500,21 @@ static void TraverseAndAddDynamicList(uint64_t listHead, size_t nextOffset,
 #endif
     );
 
+    // The effect RNG: sEffect's own XorShift state at +0x3C (sEffect__getRandomU32
+    // 0x140543B70; the singleton is at 0x140E17A38). Effects are rewound and
+    // replayed, so the stream they draw from has to be too: left live, every
+    // rollback put it somewhere a peer that had not rolled back never was,
+    // every effect after it got other random values and lengths, and a shot
+    // that ends with its effect ended on another frame (seen 2026-12-16,
+    // doc/desync_repro.md).
+    if (uint64_t sEffect = read.operator()<uint64_t>(_addr(0x140E17A38))) {
+        add((void*)(sEffect + 0x3C), 16, 0, 0, false
+#if ROLLBACK_SNAPDUMP_ENABLED
+            , "sEffect.rng"
+#endif
+        );
+    }
+
     // Shot/effect rewind is unavailable. Keep their manager ownership and IDs live.
 
     // Hit solver snapshot is not needed, rebuilds hit solver data after each frame ...
