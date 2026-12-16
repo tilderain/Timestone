@@ -292,7 +292,7 @@ left, right or confirm and applied at once:
 |---|---|---|
 | RESOLUTION | the game's `config.ini` | `D3D9Reset_SetResolution` |
 | FULLSCREEN | the game's `config.ini` | `D3D9Reset_SetFullscreen` |
-| VSYNC | `[Display] VSYNC_` | `D3D9Reset_SetVsync` |
+| VSYNC | `[Display] VSYNC_2` | `D3D9Reset_SetVsync` |
 | STEAM ROUTING | `[Network] SteamRelayOnly` | read at the next connection (`ConnectionOptions`) |
 | NETWORK STATS | `[FrameStepper] StatusHudMode` (0 off, 1 compact, 2 full) | `FrameStepper_SetStatusHudMode` |
 | SPECTATOR OVERLAY | `[Lobby] SpectatorOverlayLevel` (0 none, 1 compact, 2 full) | `LobbyFlow_SetSpectatorOverlay` |

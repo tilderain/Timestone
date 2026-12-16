@@ -49,7 +49,7 @@ bool g_savedDarkMode = true;
 char g_gameResolution[64] = {};
 bool g_gameFullscreen = false;
 bool g_displayChanged = false;
-std::atomic<bool> g_vsyncEnabled { true };
+std::atomic<bool> g_vsyncEnabled { false };
 bool g_vsyncChanged = false;
 
 bool GetGameConfigPath(wchar_t (&path)[MAX_PATH])
@@ -135,7 +135,7 @@ void LoadSettings()
     GetSettingsPath(path, sizeof(path));
     g_darkMode = GetPrivateProfileIntA("General", "LaunchMenuDarkMode", 1, path) != 0;
     g_savedDarkMode = g_darkMode;
-    g_vsyncEnabled.store(GetPrivateProfileIntA("Display", "VSYNC_", 1, path) != 0);
+    g_vsyncEnabled.store(GetPrivateProfileIntA("Display", "VSYNC_2", 0, path) != 0);
     g_settingsLoaded = true;
 }
 
@@ -484,7 +484,7 @@ bool IsLaunchMenuDarkModeEnabled()
 }
 
 // TEMPORARY: VSync is forced off whatever the setting says. Set this to false
-// to honour [Display] VSYNC_ again. The saved setting is not touched.
+// to honour [Display] VSYNC_2 again. The saved setting is not touched.
 constexpr bool kForceVsyncOff = false;
 
 bool IsLaunchVsyncEnabled()
@@ -497,7 +497,7 @@ bool SetLaunchVsyncEnabled(bool enabled)
 {
     char path[MAX_PATH] = {};
     GetSettingsPath(path, sizeof(path));
-    if (!IniSafe_WriteString("Display", "VSYNC_", enabled ? "1" : "0", path))
+    if (!IniSafe_WriteString("Display", "VSYNC_2", enabled ? "1" : "0", path))
         return false;
     g_vsyncEnabled.store(enabled);
     return true;
