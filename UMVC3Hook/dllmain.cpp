@@ -595,6 +595,10 @@ static void WarnAboutLocalD3D9()
 	if (_stricmp(d3d9Path, gamePath) != 0)
 		return;
 	HookLog("UMVC3Hook: d3d9.dll is loaded from the game folder, not from Windows\n");
+	// A replay run from the command line (tools/desync_repro.py) has nobody
+	// at it to press OK, and several may start at once.
+	if (strstr(GetCommandLineA(), "-replay="))
+		return;
 	MessageBoxA(nullptr,
 		"There is a d3d9.dll in the game folder (BK4RB, DXVK, dgVoodoo, ReShade or similar),\r\n"
 		"and the game is using it instead of the Windows one.\r\n\r\n"
@@ -2270,6 +2274,7 @@ void OnInitializeHook()
 	// between Linux/GCC (32-bit) and Windows/MSVC (16-bit) under Wine/Proton)
 	const char* cmdLineA = GetCommandLineA();
 	HookLog("UMVC3Hook: Raw Command Line: %s\n", cmdLineA);
+	Replay_CommandLine(cmdLineA); // -replay=<file>: doc/desync_repro.md
 	g_disableDesyncPause = strstr(cmdLineA, "-no-desync-pause") != nullptr;
 	if (g_disableDesyncPause)
 		HookLog("UMVC3Hook: Desync auto-pause disabled; detection and dumps remain enabled\n");

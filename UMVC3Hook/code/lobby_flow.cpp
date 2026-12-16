@@ -1985,6 +1985,12 @@ void WatchSelectFrame();
 void UpdateReplayLaunch()
 {
     uint32_t gameId = 0;
+    // -replay=<file>: opened here once the top menu stands idle, as if picked
+    // from the REPLAYS screen.
+    if (g_phase == Phase::Lobby && !g_spectating && !g_mainMenuReleaseAt && !g_entrancePending &&
+        g_updateFlow == UpdateFlow::Idle && !g_updateOfferPending &&
+        !(g_service && g_service->Room().inRoom) && g_ui->CanShowStartupTip())
+        Replay_CommandLineOpen();
     if (g_phase != Phase::Lobby || !Replay_TakeLaunch(&gameId)) return;
     TrainingBootConfig config;
     int cpuMode = 0;

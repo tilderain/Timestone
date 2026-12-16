@@ -6,12 +6,15 @@
 #include "netplay.h"
 #include "rollback.h"
 #include "rollback_diagnostics.h"
+#include "rollback_snapdump.h"
 
 #include <Windows.h>
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <cfloat>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 
@@ -1096,6 +1099,8 @@ bool Replay_LibraryDelete(int index)
 // ---------------------------------------------------------------------------
 extern "C" void Controller_SetFrameCounter(int32_t frame);
 extern "C" uint32_t Controller_ChecksumNow(uint32_t parts[4]);
+// A line in the state trace (below): a recorded rollback is about to be run.
+void Replay_TraceRollback(int32_t start, int32_t live);
 
 // [playback-begin] (no platform code up to the end marker: tools/test_replay.py)
 namespace {
@@ -1121,6 +1126,7 @@ struct TestEvent {
     struct Wrong {
         int32_t frame;
         uint32_t used;
+        uint32_t actual; // what the rollback replayed the frame with
     };
     std::vector<Wrong> wrong;
 };
@@ -1156,8 +1162,11 @@ struct Playback {
     int takeTeam = -1;
     int32_t takeFrame = -1;
     bool takeKeyWanted = false;
-    // Rollback test.
+    // Rollback test, and the rollbacks of a game played as it was.
     std::vector<TestEvent> events;
+    // As played: only the rollbacks numbered [firstEvent, lastEvent] happen;
+    // the frames of the others are simulated right the first time.
+    int32_t firstEvent = 0, lastEvent = INT32_MAX;
     size_t nextEvent = 0;
     int tested = 0, failed = 0, skipped = 0;
 };
@@ -1166,7 +1175,7 @@ Playback g_play;
 // What the overlay thread draws from.
 struct Status {
     std::atomic<bool> playing{false}, paused{false}, ended{false}, seeking{false},
-        mismatch{false}, test{false};
+        mismatch{false}, test{false}, asPlayed{false};
     std::atomic<int32_t> frame{0}, frames{0}, speed{1}, desyncFrame{-1}, crashFrame{-1},
         takeFrame{-1}, takeTeam{-1}, tested{0}, failed{0}, events{0};
 };
@@ -1185,7 +1194,8 @@ void PublishStatus()
     g_status.ended = p.ended;
     g_status.seeking = p.seekTarget >= 0;
     g_status.mismatch = p.mismatch;
-    g_status.test = p.mode == ReplayMode::RollbackTest;
+    g_status.test = p.mode != ReplayMode::Watch;
+    g_status.asPlayed = p.mode == ReplayMode::AsPlayed;
     g_status.frame = p.shown;
     g_status.frames = p.frames;
     g_status.speed = p.speed;
@@ -1315,8 +1325,14 @@ void BuildTestEvents()
             p.events.push_back(test);
         } else if (!p.events.empty() && event.frame >= p.events.back().start &&
                    event.frame < p.events.back().live) {
-            p.events.back().wrong.push_back({event.frame, event.used});
+            p.events.back().wrong.push_back({event.frame, event.used, event.actual});
         }
+    }
+    if (p.firstEvent > 0 || static_cast<size_t>(p.lastEvent) + 1 < p.events.size()) {
+        const size_t first = std::min(static_cast<size_t>(p.firstEvent), p.events.size());
+        const size_t end = std::min(static_cast<size_t>(p.lastEvent) + 1, p.events.size());
+        p.events.erase(p.events.begin() + std::max(first, end), p.events.end());
+        p.events.erase(p.events.begin(), p.events.begin() + first);
     }
 }
 
@@ -1371,6 +1387,50 @@ void RestoreInputs()
     game->checks = g_play.file.checks;
 }
 
+// As played: the opponent's team gets, for each frame, the input the recorder
+// first simulated it with. Each rollback then puts in what it replayed the
+// frame with (which may be another guess, corrected by a later one).
+void SetWrong(const TestEvent& event, bool corrected)
+{
+    ReplayGame* game = PlayGame();
+    if (!game) return;
+    const int team = 1 - (g_play.file.header.localSide & 1); // the recorder's opponent
+    for (const TestEvent::Wrong& wrong : event.wrong) {
+        const size_t at = static_cast<size_t>(wrong.frame) * 2 + team;
+        if (wrong.frame >= 0 && at < game->inputs.size())
+            game->inputs[at] = corrected ? wrong.actual : wrong.used;
+    }
+}
+
+void ResetAsPlayedInputs()
+{
+    Playback& p = g_play;
+    p.nextEvent = 0;
+    if (p.mode != ReplayMode::AsPlayed) return;
+    RestoreInputs();
+    // Last to first, so a frame guessed more than once ends on its first guess.
+    for (size_t i = p.events.size(); i-- > 0;) SetWrong(p.events[i], false);
+}
+
+// Before `frame` is played live: the recorder's rollbacks that happened with
+// the game on this frame, as they happened.
+void RunAsPlayed(int32_t frame)
+{
+    Playback& p = g_play;
+    while (p.nextEvent < p.events.size() && p.events[p.nextEvent].live <= frame) {
+        const TestEvent& event = p.events[p.nextEvent++];
+        SetWrong(event, true);
+        if (event.live == frame && Rollback_HasSnapshot(event.start)) {
+            Replay_TraceRollback(event.start, event.live);
+            Rollback_ReSimulate(event.start, event.live);
+            Controller_SetFrameCounter(event.live);
+            ++p.tested;
+        } else {
+            ++p.skipped; // began before the fight did
+        }
+    }
+}
+
 } // namespace
 
 bool Replay_TakeLaunch(uint32_t* gameId)
@@ -1387,6 +1447,7 @@ bool Replay_TakeLaunch(uint32_t* gameId)
     game.opening[0] = p.file.header.opening[0] <= 2 ? p.file.header.opening[0] : 0;
     game.opening[1] = p.file.header.opening[1] <= 2 ? p.file.header.opening[1] : 0;
     RestoreInputs();
+    ResetAsPlayedInputs();
     p.playing = true;
     PublishStatus();
     if (gameId) *gameId = p.game;
@@ -1430,6 +1491,9 @@ void Replay_Close()
             HookLog("Replay: rollback test of %s: %d of %zu rollbacks run, %d failed, %d not "
                     "reached in the fight\n", g_play.name, g_play.tested, g_play.events.size(),
                     g_play.failed, g_play.skipped);
+        if (g_play.mode == ReplayMode::AsPlayed)
+            HookLog("Replay: %s as played: %d of %zu rollbacks run, %d not reached in the "
+                    "fight\n", g_play.name, g_play.tested, g_play.events.size(), g_play.skipped);
         HookLog("Replay: closed %s\n", g_play.name);
     }
     g_play = Playback{};
@@ -1465,7 +1529,7 @@ ReplayStep Replay_PlayNext(int32_t frame, int32_t actionStep, int32_t* fastForwa
         DropAllKeys();
         p.jumpKey = -1;
         p.verifyFrom = -1;
-        p.nextEvent = 0;
+        ResetAsPlayedInputs(); // the rollbacks from the first again
         p.ended = false;
         p.shown = -1;
         PublishStatus();
@@ -1511,7 +1575,8 @@ ReplayStep Replay_PlayNext(int32_t frame, int32_t actionStep, int32_t* fastForwa
         }
     }
     // The rollback test looks at every frame of the fight: none is skipped.
-    if (p.mode == ReplayMode::RollbackTest && p.inFight) ahead = 0;
+    // As played, every frame is a live one, as it was for the player.
+    if (p.mode != ReplayMode::Watch && p.inFight) ahead = 0;
     if (end != INT32_MAX && frame + ahead >= end) ahead = std::max(0, end - 1 - frame);
     if (p.jumpKey >= 0) ahead = 0;
     StopOnCheck(frame, &ahead);
@@ -1552,6 +1617,12 @@ void Replay_PlayBeforeFrame(int32_t frame, bool inFight)
         return;
     }
     if (!inFight) return;
+    if (p.mode == ReplayMode::AsPlayed) {
+        RunAsPlayed(frame);
+        // Every frame's snapshot goes to the ring, as in the match itself.
+        Rollback_SaveSnapshot(frame);
+        return;
+    }
     if (p.mode == ReplayMode::RollbackTest) {
         while (p.nextEvent < p.events.size() && p.events[p.nextEvent].live < frame) {
             ++p.nextEvent;
@@ -1596,6 +1667,9 @@ void Replay_PlayOnCheck(int32_t frame, bool matches)
     }
     if (!matches && !p.mismatch) {
         p.mismatch = true;
+        if (p.mode == ReplayMode::AsPlayed)
+            HookLog("Replay: AS PLAYED, the game differs from the recorder's at frame %d, after "
+                    "%d of its rollbacks\n", frame, p.tested);
         HookLog("Replay: this simulation differs from the players' at frame %d (build %s, "
                 "replay's %s)\n", frame, UMVC3HOOK_VERSION, p.file.header.build);
     }
@@ -1737,6 +1811,52 @@ bool LoadFile(const char* name, ReplayFile* out)
 
 } // namespace
 
+namespace {
+bool LoadPath(const char* path, ReplayFile* out)
+{
+    const HANDLE file = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                                    FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return false;
+    const DWORD size = GetFileSize(file, nullptr);
+    std::vector<uint8_t> bytes(size != INVALID_FILE_SIZE && size <= 16u * 1024 * 1024 ? size : 0);
+    DWORD read = 0;
+    const bool good = !bytes.empty() && ReadFile(file, bytes.data(), size, &read, nullptr) &&
+                      read == size && Replay_Parse(bytes.data(), bytes.size(), out);
+    CloseHandle(file);
+    return good;
+}
+
+const char* ModeName(ReplayMode mode)
+{
+    return mode == ReplayMode::RollbackTest ? ", rollback test"
+         : mode == ReplayMode::AsPlayed ? ", as played" : "";
+}
+
+// g_play.file is read: the rest of what playing it needs.
+void OpenLoaded(const char* name, ReplayMode mode, int32_t firstRollback, int32_t lastRollback)
+{
+    Playback& p = g_play;
+    snprintf(p.name, sizeof(p.name), "%s", name);
+    p.file.header.names[0][sizeof(p.file.header.names[0]) - 1] = '\0';
+    p.file.header.names[1][sizeof(p.file.header.names[1]) - 1] = '\0';
+    p.file.header.build[sizeof(p.file.header.build) - 1] = '\0';
+    p.mode = mode;
+    // A crash's last frames were simulated too, on inputs not yet final.
+    p.frames = static_cast<int32_t>((p.file.inputs.size() + p.file.tail.size()) / 2);
+    if (mode == ReplayMode::AsPlayed) {
+        p.firstEvent = std::max(0, firstRollback);
+        p.lastEvent = lastRollback;
+    }
+    if (mode != ReplayMode::Watch) BuildTestEvents();
+    p.launchPending = true;
+    HookLog("Replay: opened %s (%d frames, %zu checks, %zu rollbacks%s)\n", p.name, p.frames,
+            p.file.checks.size(), p.file.rollbacks.size(), ModeName(mode));
+    if (mode == ReplayMode::AsPlayed)
+        HookLog("Replay: as played by player %d, with %zu of its rollbacks\n",
+                (p.file.header.localSide & 1) + 1, p.events.size());
+}
+} // namespace
+
 bool Replay_Open(int index, ReplayMode mode)
 {
     const ReplayEntry* entry = Replay_LibraryEntry(index);
@@ -1747,19 +1867,200 @@ bool Replay_Open(int index, ReplayMode mode)
         HookLog("Replay: %s could not be read\n", entry->name);
         return false;
     }
-    CopyText(p.name, entry->name);
-    p.file.header.names[0][sizeof(p.file.header.names[0]) - 1] = '\0';
-    p.file.header.names[1][sizeof(p.file.header.names[1]) - 1] = '\0';
-    p.file.header.build[sizeof(p.file.header.build) - 1] = '\0';
-    p.mode = mode;
-    // A crash's last frames were simulated too, on inputs not yet final.
-    p.frames = static_cast<int32_t>((p.file.inputs.size() + p.file.tail.size()) / 2);
-    if (mode == ReplayMode::RollbackTest) BuildTestEvents();
-    p.launchPending = true;
-    HookLog("Replay: opened %s (%d frames, %zu checks, %zu rollbacks%s)\n", p.name, p.frames,
-            p.file.checks.size(), p.file.rollbacks.size(),
-            mode == ReplayMode::RollbackTest ? ", rollback test" : "");
+    OpenLoaded(entry->name, mode, 0, INT32_MAX);
     return true;
+}
+
+bool Replay_OpenPath(const char* path, ReplayMode mode, int32_t firstRollback,
+                     int32_t lastRollback)
+{
+    if (!path || !path[0] || g_play.playing || g_rec.game) return false;
+    Playback& p = g_play;
+    p = Playback{};
+    if (!LoadPath(path, &p.file) || p.file.inputs.empty()) {
+        HookLog("Replay: %s could not be read\n", path);
+        p = Playback{};
+        return false;
+    }
+    const char* name = path;
+    for (const char* at = path; *at; ++at)
+        if (*at == '\\' || *at == '/') name = at + 1;
+    OpenLoaded(name, mode, firstRollback, lastRollback);
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// Reproducing a desync: a replay from the command line and its state trace
+// (doc/desync_repro.md, tools/desync_repro.py)
+// ---------------------------------------------------------------------------
+extern "C" size_t Controller_TraceState(char* out, size_t size);
+extern void HookLogFlush();
+extern void HookLogSetFile(const char* filename);
+
+namespace {
+struct CommandLineReplay {
+    bool wanted = false; // not opened yet
+    bool exit = false;
+    char path[MAX_PATH] = {};
+    char name[48] = {};
+    ReplayMode mode = ReplayMode::AsPlayed;
+    int32_t firstRollback = 0, lastRollback = INT32_MAX;
+    int32_t dumpFrame = -1;
+    int32_t endFrame = 0; // the replay is cut off here; 0: its own end
+    FILE* trace = nullptr;
+    bool closed = false;
+};
+CommandLineReplay g_commandLine;
+
+// The value of `-option=value` or `-option="value"`. False without the option.
+bool Option(const char* commandLine, const char* option, char* value, size_t size)
+{
+    const char* at = strstr(commandLine, option);
+    if (!at) return false;
+    at += strlen(option);
+    const char end = *at == '"' ? *at++ : ' ';
+    size_t length = 0;
+    while (at[length] && at[length] != end && at[length] != '"' && length + 1 < size) ++length;
+    memcpy(value, at, length);
+    value[length] = '\0';
+    return true;
+}
+
+void CloseTrace()
+{
+    CommandLineReplay& c = g_commandLine;
+    if (!c.trace) return;
+    fprintf(c.trace, "E frames=%d rollbacks_run=%d rollbacks_skipped=%d check_mismatch=%d\n",
+            g_play.frames, g_play.tested, g_play.skipped, g_play.mismatch ? 1 : 0);
+    fclose(c.trace);
+    c.trace = nullptr;
+}
+} // namespace
+
+void Replay_CommandLine(const char* commandLine)
+{
+    CommandLineReplay& c = g_commandLine;
+    if (!commandLine || !Option(commandLine, "-replay=", c.path, sizeof(c.path)) || !c.path[0])
+        return;
+    c.wanted = true;
+    c.exit = strstr(commandLine, "-replay-exit") != nullptr;
+    char value[64] = {};
+    const char* modeName = "asplayed";
+    if (Option(commandLine, "-replay-mode=", value, sizeof(value))) {
+        if (!strcmp(value, "clean")) {
+            // As played by a peer that never guessed wrong: no rollbacks.
+            c.lastRollback = -1;
+            modeName = "clean";
+        } else if (!strcmp(value, "test")) {
+            c.mode = ReplayMode::RollbackTest;
+            modeName = "test";
+        } else if (!strcmp(value, "watch")) {
+            c.mode = ReplayMode::Watch;
+            modeName = "watch";
+        }
+    }
+    if (c.mode == ReplayMode::AsPlayed && c.lastRollback >= 0 &&
+        Option(commandLine, "-replay-rollbacks=", value, sizeof(value))) {
+        int first = 0, last = INT32_MAX;
+        const int read = sscanf(value, "%d-%d", &first, &last);
+        if (read >= 1) {
+            c.firstRollback = std::max(0, first);
+            c.lastRollback = read == 2 ? std::max(first, last) : first;
+        }
+    }
+    if (!Option(commandLine, "-replay-name=", c.name, sizeof(c.name)) || !c.name[0])
+        snprintf(c.name, sizeof(c.name), "%s", modeName);
+    for (char& letter : c.name) // a part of a file name
+        if (letter && !isalnum(static_cast<unsigned char>(letter)) && letter != '-' && letter != '_')
+            letter = '_';
+    // Its own log, so runs side by side do not write (or rotate) one file.
+    char logName[80];
+    snprintf(logName, sizeof(logName), "Timestone_replay_%s.log", c.name);
+    HookLogSetFile(logName);
+    if (Option(commandLine, "-replay-dump=", value, sizeof(value))) {
+        c.dumpFrame = atoi(value);
+#if ROLLBACK_SNAPDUMP_ENABLED
+        if (c.dumpFrame >= 0) SnapDump_ForceCapture();
+#endif
+    }
+    if (Option(commandLine, "-replay-end=", value, sizeof(value))) c.endFrame = atoi(value);
+    HookLog("Replay: command line asks for %s (%s, rollbacks %d-%d, dump %d, end %d%s)\n", c.path,
+            c.name, c.firstRollback, c.lastRollback, c.dumpFrame, c.endFrame,
+            c.exit ? ", then exit" : "");
+}
+
+void Replay_CommandLineOpen()
+{
+    CommandLineReplay& c = g_commandLine;
+    if (!c.wanted) return;
+    c.wanted = false;
+    if (!Replay_OpenPath(c.path, c.mode, c.firstRollback, c.lastRollback)) {
+        if (c.exit) {
+            HookLogFlush();
+            TerminateProcess(GetCurrentProcess(), 3);
+        }
+        return;
+    }
+    if (c.endFrame > 0) g_play.frames = std::min(g_play.frames, c.endFrame);
+    char tracePath[MAX_PATH + 64];
+    snprintf(tracePath, sizeof(tracePath), "%s.%s.trace", c.path, c.name);
+    c.trace = fopen(tracePath, "wb");
+    if (!c.trace) {
+        HookLog("Replay: the trace %s could not be written\n", tracePath);
+        return;
+    }
+    static char buffer[1 << 20];
+    setvbuf(c.trace, buffer, _IOFBF, sizeof(buffer));
+    const ReplayFileHeader& header = g_play.file.header;
+    fprintf(c.trace,
+            "H name=%s build=%s replay_build=%s frames=%d desync=%d side=%d rollbacks=%zu "
+            "first=%d last=%d mode=%d\n",
+            c.name, UMVC3HOOK_VERSION, header.build, g_play.frames, header.desyncFrame,
+            header.localSide & 1, g_play.events.size(), c.firstRollback, c.lastRollback,
+            static_cast<int>(c.mode));
+    HookLog("Replay: tracing every frame to %s\n", tracePath);
+}
+
+void Replay_TraceRollback(int32_t start, int32_t live)
+{
+    if (g_commandLine.trace) fprintf(g_commandLine.trace, "R %d %d\n", start, live);
+}
+
+void Replay_TraceFrame(int32_t frame, bool resimulated)
+{
+    CommandLineReplay& c = g_commandLine;
+    if (!c.trace || !g_play.playing) return;
+    static char line[16384];
+    uint32_t parts[4];
+    const uint32_t checksum = Controller_ChecksumNow(parts);
+    int used = snprintf(line, sizeof(line), "F %d %c cs=%08X p=%08X,%08X,%08X,%08X", frame,
+                        resimulated ? 'R' : 'L', checksum, parts[0], parts[1], parts[2], parts[3]);
+    used += static_cast<int>(Controller_TraceState(line + used, sizeof(line) - used - 2));
+    line[used++] = '\n';
+    fwrite(line, 1, static_cast<size_t>(used), c.trace);
+    if (frame % 60 == 0) fflush(c.trace);
+#if ROLLBACK_SNAPDUMP_ENABLED
+    if (!resimulated && frame == c.dumpFrame) {
+        char relative[200];
+        snprintf(relative, sizeof(relative), "repro/%.100s.%s.f%d.usdp", g_play.name, c.name, frame);
+        HookLog("Replay: snapdump at frame %d: %s\n", frame,
+                SnapDump_WriteHistory(frame, relative) ? relative : "failed");
+    }
+#endif
+}
+
+void Replay_CommandLineTick()
+{
+    CommandLineReplay& c = g_commandLine;
+    if (c.trace && !g_play.playing && !g_play.launchPending) CloseTrace(); // backed out of
+    if (c.closed || !g_play.playing || !g_play.ended || (!c.trace && !c.exit)) return;
+    c.closed = true;
+    CloseTrace();
+    HookLog("Replay: %s played to its end (%d rollbacks run)\n", g_play.name, g_play.tested);
+    if (!c.exit) return;
+    // Nothing of the session is worth a shutdown that may hang.
+    HookLogFlush();
+    TerminateProcess(GetCurrentProcess(), 0);
 }
 
 

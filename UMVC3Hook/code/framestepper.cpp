@@ -783,6 +783,7 @@ static bool SpectatorFrameStart(void* sMvc3Main)
         for (int32_t i = 0; i < fastForward && frame >= 0; ++i) {
             oMove(sMvc3Main);
             Controller_SpectatorFrameEnd(frame, 1);
+            Replay_TraceFrame(frame, false);
             frame = Controller_SpectatorFrameStart();
             if (GetTickCount64() - started >= SPECTATOR_CATCH_UP_BUDGET_MS)
                 break;
@@ -831,6 +832,7 @@ static void __fastcall HookedMove(void* sMvc3Main)
     ApplyAdvancedLaunchConfig();
     // In-game lobby: room upkeep during a match and the return-to-room request.
     LobbyFlow_GameTick();
+    Replay_CommandLineTick();
     // Discord presence: a snapshot every 30 ticks, and the worker that
     // publishes it. Normal Launch never gets here (gameplay hooks are
     // inactive), so it publishes nothing.
@@ -1337,8 +1339,10 @@ static void __fastcall HookedMove(void* sMvc3Main)
     LagDiagnosticScope tailDiagnostic(LagMetric::FrameTail);
     if (Netplay_IsActive() && g_battleSynchronized && Spectate_IsViewing())
     {
-        if (g_spectatorFrame >= 0)
+        if (g_spectatorFrame >= 0) {
             Controller_SpectatorFrameEnd(g_spectatorFrame, 0);
+            Replay_TraceFrame(g_spectatorFrame, false);
+        }
         g_spectatorFrame = -1;
     }
     else if (Netplay_IsActive() && g_battleSynchronized)

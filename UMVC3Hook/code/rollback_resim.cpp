@@ -232,6 +232,7 @@ void Rollback_ReSimulate(int32_t startFrame, int32_t endFrame)
             if (Controller_GetFrameChecksum(frame, &checksum))
                 AutoTest_OnResimFrame(frame, checksum);
         }
+        Replay_TraceFrame(frame, true); // no-op unless a command line's replay is traced
         Controller_LogReSimFrame(frame);
         Controller_TakeBackFrame(frame);
         timer.Add(&RollbackProfile::frameInputEnd);

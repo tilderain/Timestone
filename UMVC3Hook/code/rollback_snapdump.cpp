@@ -273,8 +273,16 @@ void SnapDump_UpdateInputs(int32_t frame, uint32_t localInput, uint32_t remoteIn
     }
 }
 
+static bool g_forceCapture = false;
+
+void SnapDump_ForceCapture()
+{
+    g_forceCapture = true;
+}
+
 bool SnapDump_CaptureEnabled()
 {
+    if (g_forceCapture) return true;
     static const bool enabled = []() {
         char iniPath[MAX_PATH] = {};
         if (Rollback_ResolveDllPath(

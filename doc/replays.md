@@ -191,6 +191,13 @@ nothing, or began before the fight, are skipped. This is not the exact order
 the player's machine ran things in (there the predicted frames were live
 ticks); it tests each rollback against a clean state instead.
 
+### As played
+
+`ReplayMode::AsPlayed`, from the command line only (`-replay=<file>`): the
+game as the recording player's machine ran it, guesses and rollbacks included,
+with every frame's state traced to a file. For reproducing a desync:
+[desync_repro.md](desync_repro.md).
+
 ## Not verified
 
 Everything in the game. In particular:

@@ -14,6 +14,7 @@
 //  - both players' inputs shown during playback.
 
 #include <cstddef>
+#include <climits>
 #include <cstdint>
 #include <deque>
 #include <vector>
@@ -209,9 +210,19 @@ enum class ReplayMode : uint8_t {
     // states compared. One that differs is a restore that did not undo its
     // frames; a crash inside one happens here too.
     RollbackTest,
+    // Debugging a desync: the game as the recording player's machine ran it.
+    // Each frame is first played live with the opponent's input the recorder
+    // had guessed, and each of its rollbacks is run for real on the frame it
+    // happened on. With no rollbacks left in (Replay_OpenPath), it is the
+    // game a peer that never guessed wrong would have had: the reference.
+    AsPlayed,
 };
 // Loads a replay of the library. The lobby then boots it (Replay_TakeLaunch).
 bool Replay_Open(int index, ReplayMode mode);
+// The same for a file anywhere, by its path. As played, only the rollbacks
+// numbered firstRollback..lastRollback (from 0, in the order recorded) happen.
+bool Replay_OpenPath(const char* path, ReplayMode mode, int32_t firstRollback = 0,
+                     int32_t lastRollback = INT32_MAX);
 // True once after Replay_Open: the game is in the log, ready to be watched.
 bool Replay_TakeLaunch(uint32_t* gameId);
 bool Replay_IsPlaying();
@@ -257,3 +268,21 @@ const char* Replay_BuildVersion();
 void Replay_PlayRecordInput(int team, int32_t frame, uint32_t input);
 // Overlay thread: the progress bar.
 void Replay_DrawOverlay();
+
+// --- Reproducing a desync (doc/desync_repro.md) --------------------------------------
+// -replay=<file> on the command line: the replay is opened from the lobby's
+// top menu as soon as that is up, and every frame's state is written next to
+// the file as text (<file>.<name>.trace) to be compared with another run's.
+//   -replay-mode=asplayed|clean|test|watch   (asplayed)
+//   -replay-rollbacks=<first>-<last>          as played: only these
+//   -replay-name=<name>                       of the trace; the mode's otherwise
+//   -replay-dump=<frame>                      a snapdump of the frames up to it
+//   -replay-end=<frame>                       played no further than this
+//   -replay-exit                              the game closes at the end
+void Replay_CommandLine(const char* commandLine);
+// The lobby is idle on its top menu: opens the command line's replay, once.
+void Replay_CommandLineOpen();
+// A frame of a replay was simulated: live, or again by a rollback.
+void Replay_TraceFrame(int32_t frame, bool resimulated);
+// Each game tick: closes the game once a -replay-exit replay has ended.
+void Replay_CommandLineTick();

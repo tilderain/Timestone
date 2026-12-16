@@ -256,6 +256,8 @@ void Rollback_ReSimulate(int32_t start, int32_t end) {
     if (resimBreaksState) ++stateChecksum;
 }
 void Controller_SetFrameCounter(int32_t frame) { simFrame = frame; }
+std::vector<std::pair<int32_t, int32_t>> traced;
+void Replay_TraceRollback(int32_t start, int32_t live) { traced.push_back({start, live}); }
 uint32_t Controller_ChecksumNow(uint32_t parts[4]) {
     for (int i = 0; i < 4; ++i) parts[i] = stateChecksum + i;
     return stateChecksum;
@@ -268,10 +270,15 @@ int32_t StepOf(int32_t frame) { return frame < kIntro ? 2 : 5; }
 bool checksMatch = true;
 int restarts = 0, checked = 0;
 
+int32_t firstEvent = 0, lastEvent = INT32_MAX;
+// The opponent's input each frame was first simulated with, live.
+std::vector<uint32_t> liveInputs;
 void Open(int32_t frames, ReplayMode mode, std::vector<ReplayRollbackEvent> rollbacks = {}) {
     ResetGame();
     restarts = checked = 0;
     resims.clear();
+    traced.clear();
+    liveInputs.assign(frames, 0);
     g_play = Playback{};
     for (int32_t f = 0; f < frames; ++f) {
         g_play.file.inputs.push_back(0x100000u + f);
@@ -284,7 +291,9 @@ void Open(int32_t frames, ReplayMode mode, std::vector<ReplayRollbackEvent> roll
     g_play.file.rollbacks = rollbacks;
     g_play.mode = mode;
     g_play.frames = frames;
-    if (mode == ReplayMode::RollbackTest) BuildTestEvents();
+    g_play.firstEvent = firstEvent;
+    g_play.lastEvent = lastEvent;
+    if (mode != ReplayMode::Watch) BuildTestEvents();
     g_play.launchPending = true;
     uint32_t id = 0;
     assert(Replay_TakeLaunch(&id) && id == 3 && Replay_IsPlaying());
@@ -309,6 +318,8 @@ bool Tick() {
     const int32_t live = frame + ahead; // the frame that is drawn
     // The taken-over team's pad is read on the frames that are played live.
     if (Replay_PlayTakeoverTeam() >= 0) Replay_PlayRecordInput(Replay_PlayTakeoverTeam(), live, 0x900000u + live);
+    if (const ReplayGame* game = PlayGame())
+        if (size_t(live) < liveInputs.size()) liveInputs[live] = game->inputs[size_t(live) * 2 + 1];
     simFrame = live + 1;
     if (const ReplayGame* game = PlayGame())
         for (const ReplayCheck& check : game->checks)
@@ -514,6 +525,76 @@ int main() {
 }
 """
 
+PLAY_AS_PLAYED = r"""
+int main() {
+    // Player 1's game: frame 501 guessed twice before it was known, a
+    // rollback that corrected nothing, one before the fight, and two at
+    // one frame.
+    const std::vector<ReplayRollbackEvent> rollbacks = {
+        {false, 60, 5, 0},  {true, 61, 0x11, 0x200000u + 61},
+        {false, 500, 3, 0}, {true, 500, 0xAA, 0x200000u + 500}, {true, 501, 0xAB, 0xAC},
+        {false, 501, 4, 0}, {true, 501, 0xAC, 0x200000u + 501},
+        {false, 900, 4, 0},
+        {false, 1000, 2, 0}, {true, 1001, 0xBB, 0xBC},
+        {false, 1001, 1, 0}, {true, 1001, 0xBC, 0x200000u + 1001},
+    };
+    Open(1500, ReplayMode::AsPlayed, rollbacks);
+    assert(g_play.events.size() == 6);
+    const std::vector<uint32_t> final = g_play.file.inputs;
+    // Speed and seeking forward never pass over a frame of the fight.
+    Press(&ReplayControls::faster);
+    while (!g_play.ended) Tick();
+    const std::vector<std::pair<int32_t, int32_t>> expected = {
+        {500, 503}, {501, 505}, {900, 904}, {1000, 1002}, {1001, 1002}};
+    assert(resims == expected && traced == expected);
+    assert(g_play.tested == 5 && g_play.skipped == 1 && simFrame == 1500);
+    // Each frame was first played with what the recorder had guessed...
+    assert(liveInputs[500] == 0xAA && liveInputs[501] == 0xAB && liveInputs[1001] == 0xBB);
+    assert(liveInputs[502] == 0x200000u + 502 && liveInputs[61] == 0x11);
+    // ...and the game ends on the inputs that were final.
+    assert(PlayGame()->inputs == final);
+    assert(mostPins == 0); // the ring only
+    // From the top, the same again: the guesses are put back.
+    Replay_PlayRestart();
+    Tick();
+    assert(restarts == 1 && PlayGame()->inputs[501 * 2 + 1] == 0xAB);
+    resims.clear();
+    g_play.paused = false;
+    while (!g_play.ended) Tick();
+    assert(resims == expected && PlayGame()->inputs == final);
+    Replay_Close();
+
+    // Player 2's game: the guesses are about player 1.
+    Open(1500, ReplayMode::AsPlayed, {{false, 500, 3, 0}, {true, 500, 0xAA, 0x100000u + 500}});
+    g_play.file.header.localSide = 1;
+    ResetAsPlayedInputs();
+    assert(PlayGame()->inputs[500 * 2] == 0xAA && PlayGame()->inputs[500 * 2 + 1] == 0x200000u + 500);
+    Replay_Close();
+
+    // Only some of the rollbacks: the others' frames are right the first time.
+    firstEvent = 2, lastEvent = 2;
+    Open(1500, ReplayMode::AsPlayed, rollbacks);
+    assert(g_play.events.size() == 1 && g_play.events[0].start == 501);
+    while (!g_play.ended) Tick();
+    assert(resims.size() == 1 && resims[0] == std::make_pair(501, 505));
+    assert(liveInputs[500] == 0x200000u + 500 && liveInputs[501] == 0xAC && liveInputs[1001] == 0x200000u + 1001);
+    assert(PlayGame()->inputs == final);
+    Replay_Close();
+
+    // None: the reference game.
+    firstEvent = 0, lastEvent = -1;
+    Open(1500, ReplayMode::AsPlayed, rollbacks);
+    assert(g_play.events.empty());
+    while (!g_play.ended) Tick();
+    assert(resims.empty() && PlayGame()->inputs == final);
+    for (int32_t f = 0; f < 1500; ++f) assert(liveInputs[f] == 0x200000u + f);
+    // Every frame of the fight has its snapshot in the ring, as in a match.
+    assert(Rollback_HasSnapshot(1499) && Rollback_HasSnapshot(1490));
+    Replay_Close();
+    return 0;
+}
+"""
+
 
 class ReplayFormatTest(unittest.TestCase):
     def run_native(self, main):
@@ -575,6 +656,9 @@ class ReplayPlaybackTest(unittest.TestCase):
 
     def test_recorded_rollbacks_are_run_again(self):
         self.run_native(PLAY_ROLLBACK_TEST)
+
+    def test_game_is_played_as_the_recorder_had_it(self):
+        self.run_native(PLAY_AS_PLAYED)
 
 
 if __name__ == "__main__":

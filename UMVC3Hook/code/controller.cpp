@@ -2911,6 +2911,59 @@ extern "C" uint32_t Controller_ChecksumNow(uint32_t parts[4])
     return checksum;
 }
 
+// The state as text for a replay's trace (replay.cpp, doc/desync_repro.md):
+// nothing in it is an address, so two runs of one game can be compared line by
+// line. Far more than the checksum sums up: every character of both team
+// lists on its own with its position and life as the floats they are, the
+// team meters, the global RNG and every shot in the game's lists.
+//   g=<global RNG>  m=<meter P1>,<meter P2>
+//   c<team>.<place in the list>=<member>,<has parent>,<mChrF>,<x>,<y>,<z>,
+//       <life>,<action>,<RNG hash>
+//   s<list>=<vtable RVA>,<x>,<y>,<z>
+// Returns the length written.
+extern "C" size_t Controller_TraceState(char* out, size_t size)
+{
+    size_t used = 0;
+    const auto put = [&](const char* format, auto... values) {
+        if (used >= size) return;
+        const int written = snprintf(out + used, size - used, format, values...);
+        if (written > 0) used = std::min(size, used + static_cast<size_t>(written));
+    };
+    const auto bits = [](uint64_t address) { return *(uint32_t*)address; };
+    const uint32_t* globalRng = (const uint32_t*)_addr(0x140D765D8);
+    put(" g=%08X%08X%08X%08X", globalRng[0], globalRng[1], globalRng[2], globalRng[3]);
+    const uint64_t sCharacter = *(uint64_t*)_addr(PTR_SCHARACTER);
+    if (!sCharacter) return used;
+    put(" m=%08X,%08X", bits(sCharacter + TEAM0_OFFSET + 0x78), bits(sCharacter + TEAM1_OFFSET + 0x78));
+    for (int ti = 0; ti < 2; ++ti) {
+        uint64_t node = sCharacter + (ti == 0 ? TEAM0_OFFSET : TEAM1_OFFSET) + TEAM_FIRST_NODE_OFFSET;
+        for (int place = 0; node && place < 32; ++place, node = *(uint64_t*)(node + NODE_NEXT_OFFSET)) {
+            const uint64_t character = *(uint64_t*)(node + NODE_CHR_OFFSET);
+            if (!character) continue;
+            const uint32_t* rng = (const uint32_t*)(character + 0x2D80);
+            uint32_t rngHash = 2166136261u;
+            for (int i = 0; i < 4; ++i) rngHash = (rngHash ^ rng[i]) * 16777619u;
+            put(" c%d.%d=%d,%d,%X,%08X,%08X,%08X,%08X,%X,%08X", ti, place,
+                *(int32_t*)(character + 0x2DAC), *(uint64_t*)(character + CHR_PARENT_OFFSET) ? 1 : 0,
+                bits(character + CHR_FLAGS_OFFSET), bits(character + 0x50), bits(character + 0x54),
+                bits(character + 0x58), bits(character + 0x1550), bits(character + 0x1310), rngHash);
+        }
+    }
+    // sShot's ten lists; a shot's node is at +0x1450 of it (doc/shot.md).
+    const uint64_t image = _addr(0x140000000);
+    for (int list = 0; list < 10; ++list) {
+        const uint64_t sentinel = _addr(0x140D47F90) + list * 0x28;
+        uint64_t node = *(uint64_t*)(sentinel + 0x10);
+        for (int safety = 128; node && node != sentinel + 0x08 && safety-- > 0;
+             node = *(uint64_t*)(node + 0x08)) {
+            const uint64_t shot = node - 0x1450;
+            put(" s%d=%llX,%08X,%08X,%08X", list, (unsigned long long)(*(uint64_t*)shot - image),
+                bits(shot + 0x50), bits(shot + 0x54), bits(shot + 0x58));
+        }
+    }
+    return used;
+}
+
 // Moves the native frame cursor past frames simulated without it.
 extern "C" void Controller_AdvanceFrameCounter(int32_t frames)
 {

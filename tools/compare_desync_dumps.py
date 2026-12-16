@@ -641,6 +641,22 @@ def collect_explicit_region_overrides(dump_a, dump_b):
 def ignored_pointer_bytes(index, label, data_a, data_b, pointer_overrides):
     ignored = set()
     overridden = []
+    if SAME_SEAT:
+        # Two runs on one machine, a window from anywhere in the game: there
+        # is no frame 0 to learn the pointer slots from. A qword holding two
+        # different addresses is allocation noise between the runs.
+        for offset in range(0, min(len(data_a), len(data_b)) - 7, 8):
+            if data_a[offset:offset + 8] == data_b[offset:offset + 8]:
+                continue
+            value_a = int.from_bytes(data_a[offset:offset + 8], "little")
+            value_b = int.from_bytes(data_b[offset:offset + 8], "little")
+            if looks_like_user_pointer(value_a) and looks_like_user_pointer(value_b):
+                ignored.update(range(offset, offset + 8))
+        # A lifetime identity record starts with the tracker's own allocation
+        # id and revision: counters of this run's bookkeeping, which a
+        # rolled-back spawn advances. Occupancy and birth vtable stay compared.
+        if label.startswith("lifetime.") and label.endswith(".identity"):
+            ignored.update(range(0, min(16, len(data_a), len(data_b))))
     if not pointer_overrides:
         return ignored, overridden
     for offset, size in pointer_overrides.get((index, label), ()):
@@ -854,6 +870,11 @@ def compare_region(index, region_a, region_b, dump_a, dump_b, frame_a, frame_b,
     }
 
 
+# Two dumps of one replay on one machine (tools/desync_repro.py), not of two
+# peers: there is no local and remote side to cross-check.
+SAME_SEAT = False
+
+
 def compare_frame(dump_a, dump_b, frame_a, frame_b, max_regions, max_diffs,
                     structs=None, pointer_overrides=None, details=True):
     resolver_a = PointerResolver(dump_a, frame_a)
@@ -871,7 +892,7 @@ def compare_frame(dump_a, dump_b, frame_a, frame_b, max_regions, max_diffs,
             "a_remote": f"0x{frame_a.remote_input:08x}",
             "b_local": f"0x{frame_b.local_input:08x}",
             "b_remote": f"0x{frame_b.remote_input:08x}",
-            "cross_peer_consistent": (
+            "cross_peer_consistent": SAME_SEAT or (
                 frame_a.local_input == frame_b.remote_input and
                 frame_a.remote_input == frame_b.local_input
             ),
@@ -1142,7 +1163,12 @@ def main():
         default=DEFAULT_SKIP_FRAME0_POINTERS,
         help="ignore exact qword slots exposed as peer-specific pointers at frame 0 (default: on)",
     )
+    parser.add_argument("--same-seat", action="store_true",
+                        help="the dumps are two runs of one replay, not two peers: "
+                             "skip the cross-peer input check")
     args = parser.parse_args()
+    global SAME_SEAT
+    SAME_SEAT = args.same_seat
     if args.dump_a is None or args.dump_b is None:
         args.dump_a, args.dump_b = latest_snapdump_paths()
         if args.dump_a is None:
