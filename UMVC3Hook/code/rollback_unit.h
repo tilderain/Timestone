@@ -52,6 +52,12 @@ void RollbackUnit_SaveSnapshot(int32_t frame, std::shared_ptr<RollbackUnitSnapsh
 void RollbackUnit_CheckSnapshot(int32_t frame);
 void RollbackUnit_ClearSnapshots();
 void RollbackUnit_RestoreEffects(int32_t frame);
+// An effect the last restore did not rewind because its snapshot does not hold
+// it (a graph the snapshot cannot own), though it was alive then. The replay
+// leaves it alone: ticked there, it aged once more for every replayed frame,
+// and a shot that ends with it ended that many frames early (seen 2026-12-16,
+// doc/desync_repro.md). One born in the replay itself is ticked as usual.
+bool RollbackUnit_IsLiveTimeEffect(void* effect);
 void RollbackUnit_WaitForRenderWorker();
 // Withdraw abandoned future shots without kill callbacks or physical destruction.
 void RollbackUnit_RetireFutureShots(int32_t frame);

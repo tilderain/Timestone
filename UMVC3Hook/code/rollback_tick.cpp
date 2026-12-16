@@ -7,6 +7,7 @@
 #include "rollback_diagnostics.h"
 #include "rollback_tick.h"
 #include "rollback_sound.h"
+#include "rollback_unit.h"
 #include "controller.h"
 #include "mk10utils.h"
 
@@ -155,7 +156,7 @@ static bool IsHeadlessGameplayUnitObject(uint64_t unit, uint64_t dti, uint32_t c
     // their owner, which does not run in resim; they are also outside the
     // effect snapshot, so they stay on live time.
     if (category >= 13 && category <= 16 && IsGameEffectDti(dti) &&
-        IsStageOwnedEffect(unit)) {
+        (IsStageOwnedEffect(unit) || RollbackUnit_IsLiveTimeEffect((void*)unit))) {
         return false;
     }
     return true;
@@ -579,7 +580,8 @@ static void HeadlessUnitPass(uint64_t sMain, uint64_t sUnit,
                 }
                 Profile_RecordUnitCategory(phase, category,
                                            Profile_NowEnabled() - start);
-            } else if (category == 13) {
+            } else if (category >= 13 && category <= 16) {
+                // The effect lanes go through the filter above, object by object.
                 if (phase == RollbackUnitProfilePhase::Move) {
                     HeadlessUnitCategoryMove<false>(sMain, sUnit, category);
                 } else {

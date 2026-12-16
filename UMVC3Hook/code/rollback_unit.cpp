@@ -2221,8 +2221,20 @@ void RollbackUnit_CheckSnapshot(int32_t frame)
     ReleaseSRWLockExclusive(&g_lock);
 }
 
+// Effects left on live time by the last restore: alive before its snapshot and
+// not in it. Game thread only.
+static std::vector<void*> g_liveTimeEffects;
+
+bool RollbackUnit_IsLiveTimeEffect(void* effect)
+{
+    for (void* entry : g_liveTimeEffects)
+        if (entry == effect) return true;
+    return false;
+}
+
 void RollbackUnit_RestoreEffects(int32_t frame)
 {
+    g_liveTimeEffects.clear();
     RollbackUnitFailureScope failureScope("effects.restore", nullptr, 0, frame);
     if constexpr (!ROLLBACK_UNIT_ENABLED || !EMPTY_EFFECT_QUARANTINE_ENABLED ||
                   !EFFECT_RESTORE_ENABLED) return;
@@ -2342,7 +2354,14 @@ void RollbackUnit_RestoreEffects(int32_t frame)
         const bool futureEffect = identity.kind == Kind::Effect && identity.id > manifest.birthWatermark &&
             (identity.abandonedModel || Read<uintptr_t>(identity.object, 0) == uintptr_t(_addr(0x140A8E180)));
         identity.abandonedModel = false;
-        if (!futureSpace && !futureEffect && (identity.kind != Kind::Effect || !identity.restoreOwned)) continue;
+        if (!futureSpace && !futureEffect && (identity.kind != Kind::Effect || !identity.restoreOwned)) {
+            // An effect the snapshot could not take (OwnedEffectGraph) that was
+            // there before it: it is not rewound, so the replay must not age
+            // it again (RollbackUnit_IsLiveTimeEffect).
+            if (identity.kind == Kind::Effect && identity.id <= manifest.birthWatermark)
+                g_liveTimeEffects.push_back(identity.object);
+            continue;
+        }
         // It is destroyed at collection, after its particles' children are gone:
         // they are retired below, as native deletion would do now.
         if (identity.kind == Kind::Effect) AppendParticlesWithChildren(identity.object, abandonedChildren);
