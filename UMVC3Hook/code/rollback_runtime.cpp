@@ -1006,7 +1006,8 @@ static void __fastcall hkViewportUpdateFrustum(void* viewport)
     // report shows what each player's picture really was.
     static float loggedRatio = 0.0f;
     const float ratio = saved != 0.0f ? std::fabs(scaleY / saved) : 0.0f;
-    if (ratio != loggedRatio) {
+    // (Changes: the ratio wanders in its last digits from frame to frame.)
+    if (std::fabs(ratio - loggedRatio) > 0.001f) {
         loggedRatio = ratio;
         HookLog("Rollback: the game's picture ratio is %.6f (16:9 is %.6f); gameplay uses 16:9\n",
                 ratio, 16.0f / 9.0f);

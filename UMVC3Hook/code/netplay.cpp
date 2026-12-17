@@ -69,6 +69,38 @@ static WSAEVENT             g_socketWake = WSA_INVALID_EVENT;
 static bool                g_eventDrivenService = false;
 static uint32_t             g_recvCount = 0;
 static uint32_t             g_lastRecv  = 0;
+// The start-of-game handshake in one line a game: each side's flags as they
+// changed, written once they have stood still for kReadyTraceQuietMs (ready,
+// or stuck: the line then shows where). Before 2026-12-16 every change was a
+// line, about nine a game. A send that fails is still said at once. Service
+// thread only.
+struct ReadyTrace {
+    uint32_t generation = 0, seed = 0, opening = 0;
+    char sent[96] = {}, received[96] = {};
+    ULONGLONG changed = 0; // 0: nothing waiting to be written
+    void Note(bool tx, uint32_t gen, uint32_t flags, uint32_t roundSeed, uint32_t openingMember)
+    {
+        if (changed && gen != generation) Write();
+        if (gen != generation) { sent[0] = received[0] = 0; }
+        generation = gen;
+        if (roundSeed) seed = roundSeed;
+        opening = openingMember;
+        char* list = tx ? sent : received;
+        const size_t used = strlen(list);
+        snprintf(list + used, (tx ? sizeof(sent) : sizeof(received)) - used, "%s%X", used ? ">" : "", flags);
+        changed = GetTickCount64();
+    }
+    void Write()
+    {
+        HookLog("Netplay: BattleReady gen=%u flags sent %s, received %s | seed=0x%08X opening=%u\n",
+                generation, sent[0] ? sent : "none", received[0] ? received : "none", seed, opening);
+        sent[0] = received[0] = 0;
+        seed = 0;
+        changed = 0;
+    }
+};
+static constexpr ULONGLONG  kReadyTraceQuietMs = 3000;
+static ReadyTrace           g_readyTrace;
 static bool                 g_readyTxDiagValid = false;
 static uint32_t             g_readyTxDiagGeneration = 0;
 static uint32_t             g_readyTxDiagFlags = 0;
@@ -473,10 +505,13 @@ static DWORD WINAPI Netplay_ServiceThread(LPVOID)
                 g_readyTxDiagOpeningMember != readyPkt.opening_member ||
                 g_readyTxDiagResult != sendResult ||
                 g_readyTxDiagPeerState != peerState) {
-                HookLog("Netplay: BattleReady TX gen=%u flags=0x%X seed=0x%08X "
-                        "opening=%u result=%d peerState=%d\n",
-                        readyPkt.generation, readyPkt.flags, readyPkt.round_seed,
-                        readyPkt.opening_member, sendResult, peerState);
+                g_readyTrace.Note(true, readyPkt.generation, readyPkt.flags, readyPkt.round_seed,
+                                  readyPkt.opening_member);
+                if (sendResult != 0)
+                    HookLog("Netplay: BattleReady TX gen=%u flags=0x%X seed=0x%08X "
+                            "opening=%u result=%d peerState=%d\n",
+                            readyPkt.generation, readyPkt.flags, readyPkt.round_seed,
+                            readyPkt.opening_member, sendResult, peerState);
             }
             g_readyTxDiagValid = true;
             g_readyTxDiagGeneration = readyPkt.generation;
@@ -506,6 +541,9 @@ static DWORD WINAPI Netplay_ServiceThread(LPVOID)
             g_readyTxDiagResult = -1;
             g_readyTxDiagPeerState = -1;
         }
+
+        if (g_readyTrace.changed && GetTickCount64() - g_readyTrace.changed >= kReadyTraceQuietMs)
+            g_readyTrace.Write();
 
         // --- Send desync screen control packet ---
         bool hasDesync = false;
@@ -749,11 +787,8 @@ static DWORD WINAPI Netplay_ServiceThread(LPVOID)
                                         g_readyRxDiagFlags != brp->flags ||
                                         g_readyRxDiagSeed != brp->round_seed ||
                                         g_readyRxDiagOpeningMember != brp->opening_member) {
-                                        HookLog("Netplay: BattleReady RX gen=%u flags=0x%X "
-                                                "seed=0x%08X opening=%u\n",
-                                                brp->generation, brp->flags,
-                                                brp->round_seed,
-                                                brp->opening_member);
+                                        g_readyTrace.Note(false, brp->generation, brp->flags,
+                                                          brp->round_seed, brp->opening_member);
                                     }
                                     g_readyRxDiagValid = true;
                                     g_readyRxDiagGeneration = brp->generation;

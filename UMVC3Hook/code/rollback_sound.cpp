@@ -224,7 +224,9 @@ Stats g_stats{};
 // be matched to what happened to its sound. Bounded per game. Starts sSound
 // itself refuses are only counted: most are the game's own (a grunt behind a
 // call-out), and they were most of the lines.
-constexpr uint32_t EVENT_LINES_PER_GAME = 100;
+// 0 since 2026-12-16: the game summary's counts are what gets read, and the
+// lines were a tenth of a session's log. Raise it to follow one sound.
+constexpr uint32_t EVENT_LINES_PER_GAME = 0;
 constexpr uint32_t RESOURCE_PATH = 0x0C; // cResource::mPath, char[64]
 uint32_t g_eventLines = 0;
 

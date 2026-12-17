@@ -1096,9 +1096,9 @@ void PlayRoomTrack(void* sound, int32_t track)
         sound, handle, static_cast<uint32_t>(lobby::MusicCue(track)), lobby::MusicVariant(track),
         1, 1);
     g_roomTrack = track;
-    HookLog("LobbyFlow: room music cue %d variant %d (started=%d)\n", lobby::MusicCue(track),
-            lobby::MusicVariant(track),
-            *reinterpret_cast<uint64_t*>(handle + 8) != UINT64_MAX ? 1 : 0);
+    if (*reinterpret_cast<uint64_t*>(handle + 8) == UINT64_MAX)
+        HookLog("LobbyFlow: room music cue %d variant %d did not start\n", lobby::MusicCue(track),
+                lobby::MusicVariant(track));
 }
 
 // Mutes the unused layer and releases both, as uMenuMain does. Returns false
@@ -1130,16 +1130,13 @@ void PlayMenuTheme(void* sound, bool restart)
 {
     using PlayCue = void*(__fastcall*)(void*, void*, uint32_t, int32_t, char, char);
     const PlayCue play = reinterpret_cast<PlayCue>(_addr(GSOUND_PLAY_SYSTEM_CUE));
-    if (!restart && ReleaseMenuThemeLayers(sound)) {
-        HookLog("LobbyFlow: menu theme already present; kept\n");
+    if (!restart && ReleaseMenuThemeLayers(sound))
         return;
-    }
     alignas(16) uint8_t handle[32] = {};
     play(sound, handle, kCueMenuThemeA, 0, 0, 1);
     play(sound, handle, kCueMenuThemeB, 0, 0, 1);
-    const bool present = ReleaseMenuThemeLayers(sound);
+    ReleaseMenuThemeLayers(sound);
     g_menuThemeKickFrames = 20;
-    HookLog("LobbyFlow: menu theme started (queued=%d)\n", present ? 1 : 0);
 }
 
 void SetBgm(Bgm wanted, int32_t track = lobby::kMusicDefault)
@@ -1156,7 +1153,6 @@ void SetBgm(Bgm wanted, int32_t track = lobby::kMusicDefault)
     } else if (wanted == Bgm::Room) {
         PlayRoomTrack(sound, track);
     }
-    HookLog("LobbyFlow: music %d -> %d\n", static_cast<int>(g_bgm), static_cast<int>(wanted));
     g_bgm = wanted;
 }
 
@@ -1202,7 +1198,6 @@ void __fastcall Hook_TitleInit(uint64_t area, uint64_t a, uint64_t b, uint64_t c
         PlayMenuTheme(sound, true);
     }
     g_bgm = inRoom ? Bgm::Room : Bgm::MainMenu;
-    HookLog("LobbyFlow: music started from aTitle::init (%s)\n", inRoom ? "room" : "menu theme");
 }
 
 using FadeOutBgm = void(__fastcall*)(void*, int32_t);

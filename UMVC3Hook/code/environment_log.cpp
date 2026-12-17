@@ -206,26 +206,47 @@ void EnvironmentLog_GameHeaps(char* out, size_t size)
     };
     const uintptr_t table = static_cast<uintptr_t>(_addr(0x140D762F0));
     if (!Readable(table, 64 * sizeof(uint64_t))) { append("table not readable"); return; }
-    for (unsigned slot = 0; slot < 64; ++slot) {
-        const uintptr_t heap = reinterpret_cast<const uint64_t*>(table)[slot];
-        if (!Readable(heap, 0x60)) continue;
-        const uint64_t inUse = *reinterpret_cast<const uint64_t*>(heap + 0x08);
-        const uint64_t peak = *reinterpret_cast<const uint64_t*>(heap + 0x10);
-        const uint64_t capacity = *reinterpret_cast<const uint64_t*>(heap + 0x18);
-        if (!inUse && !peak) continue;
-        char name[16] = {};
+    // Many slots share one heap (three of them the Resource heap, about fifty
+    // the default one): each heap is said once, at its first slot, with the
+    // others that are the same heap after it.
+    const auto heapAt = [&](unsigned slot) { return reinterpret_cast<const uint64_t*>(table)[slot]; };
+    const auto nameOf = [](uintptr_t heap, char* name) {
         for (size_t i = 0; i < 15; ++i) {
             const char c = reinterpret_cast<const char*>(heap + 0x21)[i];
             if (c < 0x20 || c > 0x7E) break;
             name[i] = c;
         }
+    };
+    for (unsigned slot = 0; slot < 64; ++slot) {
+        const uintptr_t heap = heapAt(slot);
+        if (!Readable(heap, 0x60)) continue;
+        bool seen = false;
+        for (unsigned before = 0; before < slot && !seen; ++before) seen = heapAt(before) == heap;
+        if (seen) continue;
+        const uint64_t inUse = *reinterpret_cast<const uint64_t*>(heap + 0x08);
+        const uint64_t peak = *reinterpret_cast<const uint64_t*>(heap + 0x10);
+        const uint64_t capacity = *reinterpret_cast<const uint64_t*>(heap + 0x18);
+        if (!inUse && !peak) continue;
+        char name[16] = {};
+        nameOf(heap, name);
         append("%s%u %s %.1f/%.1f/%.1f", used ? "; " : "", slot, name, inUse / 1048576.0, peak / 1048576.0,
                capacity / 1048576.0);
+        unsigned same = 0;
+        for (unsigned after = slot + 1; after < 64; ++after)
+            if (heapAt(after) == heap) {
+                if (same < 4) append("%s%u", same ? "," : " (also ", after);
+                ++same;
+            }
+        if (same > 4) append(" and %u more)", same - 4);
+        else if (same) append(")");
     }
     const uintptr_t motionDti = static_cast<uintptr_t>(_addr(0x140E17EC0));
-    if (Readable(motionDti, 0x38))
-        append(" | motion lists load from heap %u",
-               (*reinterpret_cast<const uint32_t*>(motionDti + 0x30) >> 23) & 0x3F);
+    if (Readable(motionDti, 0x38)) {
+        const unsigned slot = (*reinterpret_cast<const uint32_t*>(motionDti + 0x30) >> 23) & 0x3F;
+        char name[16] = {};
+        if (Readable(heapAt(slot), 0x60)) nameOf(heapAt(slot), name);
+        append(" | motion lists load from heap %u (%s)", slot, name);
+    }
 }
 
 void EnvironmentLog_Memory(const char* when)

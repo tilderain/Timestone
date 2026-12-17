@@ -320,11 +320,33 @@ void RememberActive(IDirect3DDevice9* device,
     if (D3D9Ex_IsDevice(device) && (!g_haveActive ||
         g_effective.SwapEffect != D3DSWAPEFFECT_FLIPEX || !g_effective.Windowed))
         D3D9Reset_AbortStartup("D3D9Ex device did not report a windowed FLIPEX swapchain");
-    HookLog("D3D9: effective device=%p bb=%ux%u interval=0x%08X swap=%u buffers=%u "
-        "queried=%d result=0x%08X\n", device,
-        g_effective.BackBufferWidth, g_effective.BackBufferHeight,
-        g_effective.PresentationInterval, (unsigned)g_effective.SwapEffect,
-        g_effective.BackBufferCount, g_haveActive, (uint32_t)result);
+    // Said when anything in it is new: a transition that changes nothing
+    // (most of them, one at every game's start) remembers the same device.
+    struct Logged {
+        IDirect3DDevice9* device;
+        UINT width, height, interval, swap, buffers;
+        bool queried;
+        HRESULT result;
+    };
+    static Logged logged = {};
+    Logged now;
+    memset(&now, 0, sizeof(now)); // the padding too: the two are compared whole
+    now.device = device;
+    now.width = g_effective.BackBufferWidth;
+    now.height = g_effective.BackBufferHeight;
+    now.interval = g_effective.PresentationInterval;
+    now.swap = (UINT)g_effective.SwapEffect;
+    now.buffers = g_effective.BackBufferCount;
+    now.queried = g_haveActive;
+    now.result = result;
+    if (memcmp(&logged, &now, sizeof(now)) != 0) {
+        logged = now;
+        HookLog("D3D9: effective device=%p bb=%ux%u interval=0x%08X swap=%u buffers=%u "
+            "queried=%d result=0x%08X\n", device,
+            g_effective.BackBufferWidth, g_effective.BackBufferHeight,
+            g_effective.PresentationInterval, (unsigned)g_effective.SwapEffect,
+            g_effective.BackBufferCount, g_haveActive, (uint32_t)result);
+    }
 }
 
 bool MatchesEffective(D3DPRESENT_PARAMETERS request)
@@ -596,8 +618,11 @@ uint64_t __fastcall HookAppReset(void* app, IDirect3DDevice9* device,
             ReleaseSRWLockExclusive(&g_deviceLock);
             if (!dimensionsMatch)
                 FailTransition(E_UNEXPECTED, "effective backbuffer does not match native render dimensions");
-            HookLog("D3D9: native Reset completed skipped=%d requested=%ux%u\n",
-                g_job.skipped, requested.BackBufferWidth, requested.BackBufferHeight);
+            // The usual transition skips the device's Reset (nothing in the
+            // request differs); that one is said by its first line alone.
+            if (!g_job.skipped)
+                HookLog("D3D9: native Reset completed skipped=%d requested=%ux%u\n",
+                    g_job.skipped, requested.BackBufferWidth, requested.BackBufferHeight);
             // This is NOT the COM interface: leave the native input intact.
             // Its optional second submission reuses this same stack object.
             // Passing back Reset's output zeros would corrupt the next request.
@@ -939,9 +964,20 @@ void __fastcall HookApplyGraphics(void* render, uintptr_t a2, uintptr_t a3, uint
     g_inTransition = false;
     g_transitionRender = nullptr;
     g_transitions.fetch_sub(1);
-    HookLog("D3D9: committed graphics generation=%llu bb=%ux%u interval=0x%08X elapsed=%llums\n",
-        (unsigned long long)g_generation, g_active.BackBufferWidth, g_active.BackBufferHeight,
-        g_active.PresentationInterval, (unsigned long long)(GetTickCount64() - start));
+    // A transition is one line, its first ("native graphics transition"),
+    // unless it ended differently from the one before or took long: nine
+    // lines for each were a sixteenth of every log, two or three times a game.
+    static UINT committedWidth = 0, committedHeight = 0, committedInterval = ~0u;
+    const ULONGLONG elapsed = GetTickCount64() - start;
+    if (committedWidth != g_active.BackBufferWidth || committedHeight != g_active.BackBufferHeight ||
+        committedInterval != g_active.PresentationInterval || elapsed >= 250) {
+        committedWidth = g_active.BackBufferWidth;
+        committedHeight = g_active.BackBufferHeight;
+        committedInterval = g_active.PresentationInterval;
+        HookLog("D3D9: committed graphics generation=%llu bb=%ux%u interval=0x%08X elapsed=%llums\n",
+            (unsigned long long)g_generation, g_active.BackBufferWidth, g_active.BackBufferHeight,
+            g_active.PresentationInterval, (unsigned long long)elapsed);
+    }
     LogDisplay(g_active);
 }
 
@@ -1531,8 +1567,9 @@ void D3D9ResetDiagnostics_BeginAppReset(bool forwarded)
 
 void D3D9ResetDiagnostics_EndAppReset(uint64_t result, uint64_t elapsedMs)
 {
-    HookLog("D3D9: app Reset submission returned result=%llu elapsed=%llums\n",
-        (unsigned long long)result, (unsigned long long)elapsedMs);
+    if (result != 1 || elapsedMs >= 100)
+        HookLog("D3D9: app Reset submission returned result=%llu elapsed=%llums\n",
+            (unsigned long long)result, (unsigned long long)elapsedMs);
 }
 
 void D3D9ResetDiagnostics_RecordDeviceReset()

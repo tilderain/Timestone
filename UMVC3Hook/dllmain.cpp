@@ -1210,10 +1210,19 @@ void PrepareD3D9PresentationParameters(
 
 	parameters->Windowed = TRUE;
 	parameters->FullScreen_RefreshRateInHz = 0;
-	HookLog("D3D9: converted fullscreen %s to windowed borderless "
-		"(interval=0x%08X)\n",
-		operation,
-		parameters->PresentationInterval);
+	// Once for each kind of request and interval: every graphics transition
+	// asks again, the same way.
+	static char loggedOperation[64] = {};
+	static UINT loggedInterval = ~0u;
+	if (strncmp(loggedOperation, operation, sizeof(loggedOperation) - 1) != 0 ||
+		loggedInterval != parameters->PresentationInterval) {
+		strncpy(loggedOperation, operation, sizeof(loggedOperation) - 1);
+		loggedInterval = parameters->PresentationInterval;
+		HookLog("D3D9: converted fullscreen %s to windowed borderless "
+			"(interval=0x%08X)\n",
+			operation,
+			parameters->PresentationInterval);
+	}
 }
 
 void PrepareD3D9NativeCreate(HWND focusWindow, D3DPRESENT_PARAMETERS* parameters)
@@ -1269,8 +1278,6 @@ void ApplyD3D9BorderlessWindow()
 		GetWindowRect(g_d3d9FocusWindow, &current) &&
 		current.left == x && current.top == y &&
 		current.right - current.left == width && current.bottom - current.top == height) {
-		HookLog("D3D9: borderless window already in place (%d,%d %dx%d)\n",
-			x, y, width, height);
 		return;
 	}
 

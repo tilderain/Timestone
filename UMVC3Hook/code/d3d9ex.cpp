@@ -432,11 +432,6 @@ void LogTextureStats()
     const double fill = ms(textureStats.fillUs), gpuCreate = ms(textureStats.gpuCreateUs);
     const double boundMs = ms(textureStats.boundUs), worst = ms(textureStats.boundWorstUs);
     const double warmMs = ms(textureStats.warmUs);
-    HookLog("D3D9Ex: textures created=%u (fill %.1f ms, GPU create %.1f ms) "
-            "uploaded at first draw=%u (%.1f ms, longest %.1f) ahead of use=%u (%.1f ms) "
-            "released unused=%u waiting=%u\n",
-            created, fill, gpuCreate, bound, boundMs, worst, warm, warmMs, dropped,
-            pendingCount.load(std::memory_order_relaxed));
     const unsigned staged = count(bufferStats.staged), direct = count(bufferStats.direct);
     const unsigned sent = count(bufferStats.sent), unused = count(bufferStats.dropped);
     const double stagedMs = ms(bufferStats.stagedUs), directMs = ms(bufferStats.directUs);
@@ -453,6 +448,18 @@ void LogTextureStats()
     const double timedLock = ms(bufferStats.timedLockUs), timedUnlock = ms(bufferStats.timedUnlockUs);
     const double timedWorst = ms(bufferStats.timedWorstUs);
     const unsigned retired = count(bufferStats.retired);
+    // The first report of a session, and after it only one in which something
+    // took long: a load's three lines were a tenth of every log, alike from
+    // one game to the next. The counts of a report not written are let go.
+    static bool reported = false;
+    const bool slow = worst >= 4.0 || sentWorst >= 4.0 || uploadWorst >= 2.0 || timedWorst >= 2.0;
+    if (reported && !slow && !retired) return;
+    reported = true;
+    HookLog("D3D9Ex: textures created=%u (fill %.1f ms, GPU create %.1f ms) "
+            "uploaded at first draw=%u (%.1f ms, longest %.1f) ahead of use=%u (%.1f ms) "
+            "released unused=%u waiting=%u\n",
+            created, fill, gpuCreate, bound, boundMs, worst, warm, warmMs, dropped,
+            pendingCount.load(std::memory_order_relaxed));
     if (retired)
         HookLog("D3D9Ex: %u buffers the game goes on rewriting gave up their memory copy and are "
                 "locked on the GPU from here on\n", retired);
@@ -1459,8 +1466,12 @@ void D3D9Ex_Prepare(D3DPRESENT_PARAMETERS& p)
     immediatePresent = p.PresentationInterval == D3DPRESENT_INTERVAL_IMMEDIATE;
     forceImmediateRefused = false;
     doNotWaitRefused = false;
-    HookLog("D3D9Ex: presentation interval=0x%08X force-immediate presents=%d\n",
-            (unsigned)p.PresentationInterval, immediatePresent ? 1 : 0);
+    static unsigned loggedInterval = ~0u; // said when it changes, not at every transition
+    if (loggedInterval != (unsigned)p.PresentationInterval) {
+        loggedInterval = (unsigned)p.PresentationInterval;
+        HookLog("D3D9Ex: presentation interval=0x%08X force-immediate presents=%d\n",
+                (unsigned)p.PresentationInterval, immediatePresent ? 1 : 0);
+    }
 }
 
 HRESULT D3D9Ex_Create(UINT adapter, D3DDEVTYPE type, HWND window, DWORD behavior,
