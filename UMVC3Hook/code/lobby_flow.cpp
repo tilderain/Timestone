@@ -2708,10 +2708,6 @@ void CharSelScreenFrame(const Input& input)
             // Over the stage page, under the screen's clock.
             canvas->Text(line, 640.0f, kStagePickerTextY, 0.74f, A_MC,
                          mine ? Color{1.0f, 0.9f, 0.2f, 1.0f} : Color{1.0f, 1.0f, 1.0f, 0.95f});
-        } else if (offered) {
-            canvas->Text("START: TEAM PRESETS", g_pairing.localSide == 0 ? 40.0f : 1240.0f, 700.0f,
-                         0.62f, g_pairing.localSide == 0 ? A_ML : A_MR,
-                         Color{1.0f, 1.0f, 1.0f, 0.9f});
         }
         Native_EndFrame();
     }
@@ -2794,11 +2790,7 @@ void OfflineCharSelFrame()
     if (g_ui->TakePrefsDirty()) SavePrefs(g_ui->Prefs());
     Native_PlaySfx(g_ui->TakeSfx());
     if (canvas) {
-        if (g_ui->PresetPickerOpen())
-            g_ui->DrawPresetPicker(*canvas);
-        else if (side >= 0)
-            canvas->Text("START: TEAM PRESETS", side == 0 ? 40.0f : 1240.0f, 700.0f, 0.62f,
-                         side == 0 ? A_ML : A_MR, Color{1.0f, 1.0f, 1.0f, 0.9f});
+        if (g_ui->PresetPickerOpen()) g_ui->DrawPresetPicker(*canvas);
         Native_EndFrame();
     }
 }

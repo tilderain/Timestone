@@ -1111,7 +1111,8 @@ int LobbyUi::SlotMenuItems(const char* items[4]) const
     if (slotMenuQueued_) {
         // Leaving the line is the cancel button's job, not this menu's.
         items[0] = service_.WatchIntent() == seatSlot_ ? "STOP SPECTATING" : "SPECTATE";
-        return 1;
+        items[1] = "TRAINING MODE"; // wait for the turn there
+        return 2;
     }
     for (int i = 0; i < kSlotMenuCount; ++i) items[i] = kSlotMenuItems[i];
     return kSlotMenuCount;
@@ -1130,7 +1131,10 @@ void LobbyUi::UpdateSlotMenu(const Input& input)
     slotMenuOpen_ = false;
     Play(SFX_CONFIRM);
     if (slotMenuQueued_) {
-        service_.SetWatchIntent(service_.WatchIntent() == seatSlot_ ? -1 : seatSlot_);
+        if (slotMenuCursor_ == 1)
+            trainingRequested_ = true;
+        else
+            service_.SetWatchIntent(service_.WatchIntent() == seatSlot_ ? -1 : seatSlot_);
         return;
     }
     // Chosen from a seat: one place at a time.

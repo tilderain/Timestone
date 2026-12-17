@@ -679,6 +679,8 @@ training.
 
 JOIN & TRAINING MODE, the last item of a taken setup's menu (JOIN QUEUE &
 SPECTATE, ...), joins that setup's queue and goes to training in one step.
+The menu of the setup the player is already in line for has TRAINING MODE
+under SPECTATE.
 
 The room is told: each member publishes `tt` (`1` while in training, its own
 member value like `ti`), and the player list shows TRAINING for them in place
