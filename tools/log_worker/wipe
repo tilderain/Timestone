@@ -1,0 +1,59 @@
+#!/bin/sh
+# Delete the lines the worker has posted in Discord: the ones in the channel
+# crash reports, logs or desync replays go to. Not undoable. The uploaded
+# files themselves stay in the bucket.
+#
+#   tools/log_worker/wipe log       the logs' channel
+#   tools/log_worker/wipe crash     the crashes' channel
+#   tools/log_worker/wipe desync    the desync replays' channel
+#   tools/log_worker/wipe all       all three
+#   tools/log_worker/wipe -y log    without asking first
+#
+# Only lines posted since the worker began keeping their message numbers can
+# be deleted (worker.js, "Wiping"); older ones stay. Where two kinds share a
+# channel, each kind's own lines are what its wipe deletes.
+#
+# Uses the pause switch's key, .wrangler/pause_key (tools/log_worker/pause
+# makes it on first use), and needs the worker deployed with /wipe.
+set -eu
+site=https://logs.hero.rehab
+here=$(cd "$(dirname "$0")" && pwd)
+keyfile="$here/.wrangler/pause_key"
+
+sure=
+[ "${1:-}" = "-y" ] && { sure=yes; shift; }
+case "${1:-}" in
+  crash|log|desync) kinds=$1 ;;
+  all) kinds="crash log desync" ;;
+  *) echo "usage: wipe [-y] <crash|log|desync|all>" >&2; exit 2 ;;
+esac
+[ -s "$keyfile" ] || { echo "No key in $keyfile: run tools/log_worker/pause once to make one." >&2; exit 1; }
+key=$(cat "$keyfile")
+
+if [ -z "$sure" ]; then
+  printf 'Delete every Discord line the worker has kept a number for (%s)? Type yes: ' "$kinds"
+  read -r answer
+  [ "$answer" = "yes" ] || { echo "Nothing deleted."; exit 1; }
+fi
+
+for kind in $kinds; do
+  total=0
+  stuck=0
+  while :; do
+    said=$(curl -fsS -X POST -H "authorization: Bearer $key" "$site/wipe/$kind") || {
+      echo "$kind: the worker refused (not deployed with /wipe, a changed key, or no webhook for $kind)" >&2
+      exit 1
+    }
+    deleted=$(printf '%s' "$said" | sed -n 's/^deleted \([0-9]*\),.*/\1/p')
+    left=$(printf '%s' "$said" | sed -n 's/.*left \([0-9]*\).*/\1/p')
+    wait=$(printf '%s' "$said" | sed -n 's/.*wait \([0-9]*\).*/\1/p')
+    total=$((total + ${deleted:-0}))
+    [ "${left:-0}" -gt 0 ] || break
+    # Discord refusing every one (a webhook that was replaced, say) would
+    # otherwise go round for ever.
+    if [ "${deleted:-0}" -eq 0 ]; then stuck=$((stuck + 1)); else stuck=0; fi
+    [ $stuck -lt 5 ] || { echo "$kind: Discord is not deleting them; $left or more are left" >&2; break; }
+    sleep "${wait:-1}"
+  done
+  echo "$kind: deleted $total"
+done

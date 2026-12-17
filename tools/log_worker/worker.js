@@ -15,6 +15,8 @@
 //                                      text, a replay as a download
 //   GET  /list?prefix=<prefix>         the stored keys, one a line (LIST_KEY)
 //   POST /pause/<crash|log|desync>/<on|off>   pause or resume that kind (tools/log_worker/pause)
+//   POST /wipe/<crash|log|desync>      delete the Discord lines of that kind's
+//                                      channel, some at a time (tools/log_worker/wipe)
 //
 // Pausing: each kind is paused separately. A paused kind is
 // answered 503 "paused" before its body is read, and the mod asks with the
@@ -24,6 +26,14 @@
 // It acts at once, and says so in Discord: in the channel that
 // kind's uploads go to. What is paused is kept in the bucket as
 // control/paused-<kind>, which nothing here serves.
+//
+// Wiping: Discord lets a webhook delete a message of its own only by the
+// message's number, and it cannot read the channel to find one. So each line
+// posted is posted with ?wait=true, which answers with the message, and its
+// number is kept in the bucket as control/discord/<kind>/<number>. A wipe
+// deletes those messages and then the numbers; lines posted before this was
+// deployed have no number here and stay. It takes the same PAUSE_KEY as the
+// pause switch. The files in the bucket are not touched.
 //
 // Secrets (wrangler secret put): DISCORD_WEBHOOK posts a line per crash.
 // Crash replays, logs and desync replays get a line there too, unless
@@ -213,22 +223,72 @@ const webhookFor = (kind, env) =>
   env.DISCORD_WEBHOOK;
 const KIND_NAMES = { crash: "Crash logs and crash replays", log: "Logs", desync: "Desync replays" };
 
+// A line to the channel of that kind, and its message number kept for a wipe.
+// True if Discord took it.
+const postedMarker = (kind, id) => `control/discord/${kind}/${id}`;
+async function post(env, kind, content) {
+  const webhook = webhookFor(kind, env);
+  if (!webhook) return false;
+  try {
+    const answer = await fetch(`${webhook}?wait=true`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ content, allowed_mentions: { parse: [] } }),
+    });
+    if (!answer.ok) return false;
+    const { id } = await answer.json();
+    if (/^\d{5,25}$/.test(id || "")) await env.LOGS.put(postedMarker(kind, id), "");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function hasPauseKey(request, env) {
+  const given = (request.headers.get("authorization") || "").replace(/^Bearer /, "");
+  return Boolean(env.PAUSE_KEY && given &&
+    await sign(env.PAUSE_KEY, "pause") === await sign(given, "pause"));
+}
+
+// POST /wipe/<kind>: deletes up to WIPE_BATCH of that channel's lines and
+// answers "deleted <n>, left <m>" (and "wait <seconds>" when Discord says to
+// slow down); the caller asks again until none are left. A batch keeps one
+// request within a worker's count of outgoing requests. A message Discord no
+// longer has (404) counts as deleted.
+const WIPE_BATCH = 40;
+async function wipe(request, env, kind) {
+  if (!(await hasPauseKey(request, env)))
+    return new Response("not found", { status: 404 });
+  const webhook = webhookFor(kind, env);
+  if (!webhook) return new Response("no webhook for that kind\n", { status: 409 });
+  const prefix = postedMarker(kind, "");
+  const page = await env.LOGS.list({ prefix, limit: WIPE_BATCH });
+  const done = [];
+  let wait = 0;
+  for (const { key } of page.objects) {
+    const answer = await fetch(`${webhook}/messages/${key.slice(prefix.length)}`, { method: "DELETE" })
+      .catch(() => null);
+    if (answer && (answer.status === 204 || answer.status === 404)) { done.push(key); continue; }
+    if (answer && answer.status === 429)
+      wait = Math.ceil(Number((await answer.json().catch(() => ({}))).retry_after) || 1);
+    else wait = 5; // Discord unreachable or refusing: they are left for the next try
+    break;
+  }
+  if (done.length) await env.LOGS.delete(done);
+  const left = page.objects.length - done.length;
+  return new Response(`deleted ${done.length}, left ${left}${page.truncated ? "+" : ""}` +
+    `${wait ? `, wait ${wait}` : ""}\n`);
+}
+
 // POST /pause/<kind>/<on|off>. A wrong or missing key is the same 404 as no
 // such address.
 async function pause(request, env, kind, on) {
-  const given = (request.headers.get("authorization") || "").replace(/^Bearer /, "");
-  if (!env.PAUSE_KEY || !given ||
-      await sign(env.PAUSE_KEY, "pause") !== await sign(given, "pause"))
+  if (!(await hasPauseKey(request, env)))
     return new Response("not found", { status: 404 });
   if (on) await env.LOGS.put(pauseMarker(kind), new Date().toISOString());
   else await env.LOGS.delete(pauseMarker(kind));
   const content = `${KIND_NAMES[kind]} are ${on ? "paused" : "unpaused"}`;
-  const webhook = webhookFor(kind, env);
-  const told = webhook && await fetch(webhook, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ content, allowed_mentions: { parse: [] } }),
-  }).then((answer) => answer.ok, () => false);
+  const told = await post(env, kind, content);
   return new Response(`${content}${told ? "" : " (Discord was not told)"}\n`);
 }
 
@@ -242,6 +302,9 @@ export default {
     const switched = url.pathname.match(/^\/pause\/(crash|log|desync)\/(on|off)$/);
     if (request.method === "POST" && switched)
       return pause(request, env, switched[1], switched[2] === "on");
+    const wiped = url.pathname.match(/^\/wipe\/(crash|log|desync)$/);
+    if (request.method === "POST" && wiped)
+      return wipe(request, env, wiped[1]);
     const match = url.pathname.match(/^\/upload\/(crash|log|desync|crashreplay)$/);
     if (!match || (request.method !== "POST" && request.method !== "GET"))
       return new Response("not found", { status: 404 });
@@ -309,11 +372,7 @@ export default {
         : `${{ desync: "Desync replay", crashreplay: "Crash replay" }[kind] || "Log"} from ${version} ` +
           `(${size}, install ${install.slice(0, 8)}${pairing && ", match " + pairing})\n` +
           `${extension === ".tsr" ? replayLine(headBytes, kind === "crashreplay") : ""}${where}`;
-      ctx.waitUntil(fetch(webhook, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ content, allowed_mentions: { parse: [] } }),
-      }).catch(() => {}));
+      ctx.waitUntil(post(env, folder, content));
     }
     return new Response("ok");
   },
