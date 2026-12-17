@@ -2165,6 +2165,14 @@ void SteamLobby_Shutdown(bool preserveConnection)
     if (leftLobby) SetStatus("Left Steam lobby");
 }
 
+// Everything this process opened on Steam's sockets, room or not: nothing is
+// left for Steam to close when the game shuts it down.
+void SteamLobby_ShutdownForExit()
+{
+    SteamRoom_SpecCloseAll();
+    SteamLobby_Shutdown(false);
+}
+
 void SteamLobby_LeaveForExit()
 {
     if (LocalLobby_Enabled()) { LocalLobby_Leave(); return; }

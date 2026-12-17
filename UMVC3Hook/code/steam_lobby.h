@@ -25,6 +25,9 @@ void SteamLobby_Shutdown(bool preserveConnection);
 // waited for, so it can be called from any thread while the process is going
 // down. Steam hands the lobby to another member if this one owned it.
 void SteamLobby_LeaveForExit();
+// Closes every socket and connection this process opened, spectator links
+// included, and leaves the lobby. For the exit only: it also ends the room.
+void SteamLobby_ShutdownForExit();
 
 const char* SteamLobby_GetStatus();
 const char* SteamLobby_GetConnectionType();

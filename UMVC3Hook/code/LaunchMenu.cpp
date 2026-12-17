@@ -728,6 +728,12 @@ void CleanupNetworkOnExit()
         Netplay_Shutdown();
         g_dialogConfig.enetHost = nullptr;
         g_dialogConfig.enetPeer = nullptr;
+        // Ending a room match keeps the room, and a spectator has no match to
+        // end: the room's listen sockets and spectator links were still open
+        // when the game shut Steam down. Steam then closes them itself
+        // ("SteamNetworkingSockets shutdown") and its networking thread has
+        // faulted doing so, at steamclient64.dll+0xABE1FC (2026-12-13, 2026-12-16).
+        SteamLobby_ShutdownForExit();
         return;
     }
 
@@ -743,7 +749,7 @@ void CleanupNetworkOnExit()
         g_dialogConfig.enetHost = nullptr;
         g_dialogConfig.enetPeer = nullptr;
     }
-    SteamLobby_Shutdown(false);
+    SteamLobby_ShutdownForExit();
 }
 
 void EnableReturnToLaunchMenuOnExit()
