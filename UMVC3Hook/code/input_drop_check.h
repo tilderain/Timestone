@@ -23,8 +23,10 @@
 // (InputDropCheck_Events): presses counted from the events, the ones the game
 // could not be shown, and reads the latch could not cover.
 //
-// Frames in which no character read the pad collect nothing whatever is held:
-// their runs are logged with the game's state (InputDropCheck_Unread).
+// Frames in which no character read the pad: their runs are logged with the
+// game's state (InputDropCheck_Unread). Until 2026-12-16 they collected
+// nothing whatever was held; the pad is now read after its poll, once a
+// frame, and the count of blanks is there to show that it holds.
 //
 // Not covered: anything below the driver (a
 // press never delivered was never seen here), and the step from the pad's
@@ -86,15 +88,21 @@ void InputDropCheck_Merged(uint32_t count);
 // Game thread, at any device's read: taps the latch did not keep because the
 // same input had just been let go (a switch bouncing on release).
 void InputDropCheck_Blips(uint32_t count);
+// Game thread, at any device's late read: its window was cut into `pieces`
+// frames, shown one a read (input_latch_logic.h).
+void InputDropCheck_Sliced(uint32_t pieces);
 // Game thread, at the end of a live netplay frame: what it collected from
 // the pad, what was scheduled, and the finalized record for the current tick.
 // Returns whether this was a playable frame in which no character of the
 // local team read the pad (nothing was collected, whatever was held).
+// `fight`: the countdown or the fight (sAction steps 3 to 5). Outside it the
+// pad is still collected, for the skips, and no character is expected to
+// read what it gave: an unread frame is only counted as holding input there.
 bool InputDropCheck_Frame(int32_t frame, int32_t delay, uint32_t collected, uint32_t scheduled,
-                          uint32_t recorded, bool playable);
-// Runs of such frames. A frame collected in one queues a blank for `delay`
-// frames later, so the first `delay` frames after a run are played as neutral
-// even with the pad held. Each run is logged with what the game was doing.
+                          uint32_t recorded, bool playable, bool fight);
+// Runs of such frames. A frame in one that queues a blank with the pad held
+// (`blank`) does so for `delay` frames later, so that frame after the run is
+// played as neutral. Each run is logged with what the game was doing.
 // Index 0 is the local team's active character, 1 the opponent's.
 struct InputDropGameState {
     int32_t step;          // sAction's step
@@ -107,9 +115,23 @@ bool InputDropCheck_UnreadOpen();
 // Once a playable frame, after InputDropCheck_Frame. `pad` is what the local
 // player held (0 unless `unread`); `state` may be null on a read frame with no
 // run open.
-void InputDropCheck_Unread(int32_t frame, int32_t delay, bool unread, uint32_t pad,
+void InputDropCheck_Unread(int32_t frame, int32_t delay, bool unread, uint32_t pad, bool blank,
                            const InputDropGameState* state);
 void InputDropCheck_Resolved(int32_t frame, uint32_t mask, bool resim, uint32_t recorded);
+// Game thread, after a local character's native input processing on a live
+// frame, where it is one the game takes input for: the last step, from the
+// timeline to the character. `asked`: the timeline's input was resolved for
+// it; `atNetRead`: and given at the game's own network input read; `given`
+// that input; `org` and `pause` the character's mOrg and mPause afterwards;
+// `recorded` what the frame's record holds for the local player.
+//   - not asked with a nonzero record: the character took its input without
+//     the timeline (a CPU controller, a native branch that returns early);
+//   - org differing from given in anything but the four directions (an
+//     ability may turn those round): something changed it on the way;
+//   - pause holding buttons the timeline has down: the game's rule that masks
+//     what is held when its pause state changes.
+void InputDropCheck_Applied(int32_t frame, bool asked, bool atNetRead, uint32_t given,
+                            uint32_t org, uint32_t pause, uint32_t recorded);
 void InputDropCheck_Reset();
 // Where a netplay game ends (controller.cpp).
 void InputDropCheck_LogGameSummary();

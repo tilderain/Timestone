@@ -325,6 +325,15 @@ static int32_t   g_introLastFrame = -1;
 static int32_t   g_netFrameCount   = -1;
 static uint32_t  g_localPending    = 0;   // accumulator, ORed across team chars
 static bool g_preRenderInputReady = false;
+// The local player's input as read once a frame, right after the pad poll
+// (CaptureLocalInputAtPadRead), for the frame it was read in.
+struct PadCapture {
+    int32_t frame = -1;
+    uint32_t input = 0;
+};
+static PadCapture g_padCapture;
+// The last frame a CPU-played local character brought its own input.
+static int32_t g_cpuInputFrame = -1000;
 // The input history last sent and the frame it was sent in. A frame whose
 // input left early (at the pad read, or before rendering) has nothing more to
 // send at its end; its checksum goes with the next frame's packet.
@@ -601,6 +610,8 @@ extern "C" void Controller_ResetBuffers()
     std::memset(g_recordedGameInput,  0, sizeof(g_recordedGameInput));
     // g_netFrameCount is read from sReplay each frame; no reset needed.
     g_localPending    = 0;
+    g_padCapture = {};
+    g_cpuInputFrame = -1000;
     g_pendingDelayFrames = -1;
     g_pendingDelayEffectiveFrame = -1;
     g_pendingRollbackFrames = -1;
@@ -1264,6 +1275,7 @@ struct FrameInputRemapContext {
     uint32_t timelineInput;
     bool timelineResolved;
     bool injectedAtButtonRemap;
+    bool givenAtNetRead; // the timeline's input was given where the game takes network input
 };
 
 static thread_local FrameInputRemapContext* g_frameInputRemapContext = nullptr;
@@ -1593,7 +1605,14 @@ static uint32_t __fastcall hkbuttonRemap(uint64_t playerIndex, uint32_t rawInput
         currentInput = obuttonRemap(1, rawTestInput, alternateMap);
     } else {
         const uint32_t localTeam = Netplay_IsHost() ? 0u : 1u;
-        if (context->ownerTeam == localTeam && playerIndex == localTeam) {
+        if (context->ownerTeam == localTeam && playerIndex == localTeam &&
+            g_padCapture.frame == context->frame) {
+            // Read and sent already, once for the frame, after the pad poll
+            // (CaptureLocalInputAtPadRead).
+            currentInput = g_padCapture.input;
+        } else if (context->ownerTeam == localTeam && playerIndex == localTeam) {
+            // A frame that was not read there (see its conditions): as it
+            // was before 2026-12-16, at the first character's read.
             // RemapLocalInput, its two parts kept for the input suggestion.
             localPadInput = RemapLocalPad(localTeam, rawInput, alternateMap);
             localKeyboardInput = LocalKeyboardInput(alternateMap);
@@ -1631,6 +1650,10 @@ static uint32_t __fastcall hkswapLRIfFaceLeft(uint64_t cChrInput,
     // Only the CPU-generation callsite may capture new local input here.
     uintptr_t caller = (uintptr_t)__builtin_return_address(0);
     bool captureCpuInput = caller == (uintptr_t)_addr(ADDR_CPU_INPUT_SWAP_RETURN);
+    if (captureCpuInput && !g_isResimulating) {
+        const bool isLocal = Netplay_IsHost() ? context->timelineTeam == 0 : context->timelineTeam == 1;
+        if (isLocal) g_cpuInputFrame = context->frame;
+    }
     uint32_t resolved = ResolveTimelineInput(
         context, context->timelineTeam, input, captureCpuInput);
     *(uint32_t*)(cChrInput + 0x14) = resolved;
@@ -1730,11 +1753,16 @@ static uint64_t __fastcall hkGetsCurrentInput_withSOCD(uint64_t pad, uint32_t pl
 }
 
 // The local player's buttons as the characters would be given them, read
-// outside any character's input processing.
-static uint32_t ReadLocalLogicalInput()
+// outside any character's input processing: the pad through the player's
+// bindings and the keyboard, kept apart for the input suggestion.
+struct LocalRead {
+    uint32_t team, padRaw, padLogical, keyboard;
+    uint8_t alternateMap;
+};
+static bool ReadLocalParts(LocalRead& read)
 {
     if (!Netplay_IsActive() || !obuttonRemap || !oGetsCurrentInput_withSOCD)
-        return 0;
+        return false;
 
     const uint32_t team = Netplay_IsHost() ? 0u : 1u;
     using GetInstanceFn = uint64_t(__fastcall*)();
@@ -1746,18 +1774,28 @@ static uint32_t ReadLocalLogicalInput()
     uint64_t manager = ((GetInstanceFn)_addr(ADDR_MVC3_MGR_GET_INSTANCE))();
     uint64_t pad = ((GetInstanceFn)_addr(ADDR_PAD_GET_INSTANCE))();
     if (!sCharacter || !manager || !pad)
-        return 0;
+        return false;
 
     uint64_t chrTeam = ((GetTeamFn)_addr(0x140001B60))(sCharacter, team);
     if (!chrTeam)
-        return 0;
+        return false;
 
     uint32_t teamFlags = ((GetTeamFlagsFn)_addr(0x1406D1C80))(chrTeam);
     uint8_t alternateMap = (uint8_t)((teamFlags >> 12) & 1);
     uint32_t playerIndex =
         ((GetPlayerPadFn)_addr(ADGR_MGR_GET_PLAYER_CHAR))(manager, team);
-    uint32_t rawInput = (uint32_t)hkGetsCurrentInput_withSOCD(pad, playerIndex);
-    return RemapLocalInput(team, rawInput, alternateMap);
+    read.team = team;
+    read.alternateMap = alternateMap;
+    read.padRaw = (uint32_t)hkGetsCurrentInput_withSOCD(pad, playerIndex);
+    read.padLogical = RemapLocalPad(team, read.padRaw, alternateMap);
+    read.keyboard = LocalKeyboardInput(alternateMap);
+    return true;
+}
+
+static uint32_t ReadLocalLogicalInput()
+{
+    LocalRead read;
+    return ReadLocalParts(read) ? read.padLogical | read.keyboard : 0;
 }
 
 // What the game was doing, for the input check's runs of unread frames.
@@ -3055,6 +3093,15 @@ extern "C" void Controller_AdvanceFrameCounter(int32_t frames)
         *(int32_t*)(sReplay + 0x54) += frames;
 }
 
+// sAction's step: 3 and 4 are the countdown, 5 the fight.
+static bool InFightSteps()
+{
+    using GetActionFn = uint64_t(__fastcall*)();
+    const uint64_t action = ((GetActionFn)_addr(0x140001A90))();
+    const int32_t step = action ? *(int32_t*)(action + 0xD8) : 0;
+    return step >= 3 && step <= 5;
+}
+
 static void PublishFrameInput(bool frameComplete)
 {
     if (!Netplay_IsActive() || g_isResimulating || g_netFrameCount < 0)
@@ -3093,14 +3140,19 @@ static void PublishFrameInput(bool frameComplete)
             g_localPending & ~TIMELINE_SKIP_FLAG,
             g_scheduledLocalInput[scheduledIdx] & ~TIMELINE_SKIP_FLAG,
             g_recordedLocalInput[(uint32_t)g_netFrameCount % RING_SIZE] & ~TIMELINE_SKIP_FLAG,
-            !IsIntroQuietFrame(g_netFrameCount) && g_netFrameCount > NeutralStartFrames());
+            !IsIntroQuietFrame(g_netFrameCount) && g_netFrameCount > NeutralStartFrames(),
+            InFightSteps());
         // The frames no character read the pad in, with what the game was
         // doing: the pad is read here only on those.
         if (unread || InputDropCheck_UnreadOpen()) {
             InputDropGameState state;
             ReadInputDropState(state);
-            InputDropCheck_Unread(g_netFrameCount, g_delayFrames, unread,
-                                  unread ? ReadLocalLogicalInput() & ~TIMELINE_SKIP_FLAG : 0, &state);
+            // What was held, and whether the frame queued a blank all the
+            // same (not since the pad is read after its poll, unless that
+            // read was not made: CaptureLocalInputAtPadRead).
+            const uint32_t held = unread ? ReadLocalLogicalInput() & ~TIMELINE_SKIP_FLAG : 0;
+            InputDropCheck_Unread(g_netFrameCount, g_delayFrames, unread, held,
+                                  held && !(g_localPending & ~TIMELINE_SKIP_FLAG), &state);
         }
     }
 
@@ -3416,7 +3468,7 @@ static void __fastcall hkprocessFrameInput(uint64_t cChrInput)
         (*(uint32_t*)(character + CCHR_FLAGS_OFFSET) & CHR_FLAG_PARENT_DRIVEN_INPUT);
 
     FrameInputRemapContext context = {
-        teamIdx, teamIdx, lookupFrame, 0, false, false
+        teamIdx, teamIdx, lookupFrame, 0, false, false, false
     };
     FrameInputRemapContext* previousContext = g_frameInputRemapContext;
     // Cleared, not inherited, for a parent-driven object: no outer context may
@@ -3445,6 +3497,15 @@ static void __fastcall hkprocessFrameInput(uint64_t cChrInput)
         // Record the final native result, after timeline injection and character processing.
         g_recordedGameInput[teamIdx & 1][idx] =
             *(uint32_t*)(cChrInput + 0x14);
+        // What the character was left with against what the timeline gave
+        // it (input_drop_check.h): mOrg +0x560, mPause +0x568.
+        const bool local = Netplay_IsHost() ? teamIdx == 0 : teamIdx == 1;
+        if (kInputDropCheck && local && !g_isResimulating && !Spectate_IsViewing() &&
+            !AutoTest_IsActive())
+            InputDropCheck_Applied(lookupFrame, context.timelineResolved, context.givenAtNetRead,
+                                   context.timelineInput, *(uint32_t*)(cChrInput + 0x560),
+                                   *(uint32_t*)(cChrInput + 0x568),
+                                   g_recordedLocalInput[idx] & ~TIMELINE_SKIP_FLAG);
     }
     else // Offline / Singleplayer / F7 test
     {
@@ -3497,6 +3558,140 @@ static void __fastcall hkprocessFrameInput(uint64_t cChrInput)
 // ---------------------------------------------------------------------------
 // Device hooks
 // ---------------------------------------------------------------------------
+// The timeline's input, given where the game itself takes network input:
+// cChrInput__processFrameInput, after the pad has been read and remapped and
+// after its training and replay branches, has
+//
+//   14002E242  if (sBattleSetting__isLiveOnlineBattle() && g_sMvc3SyncPad &&
+//                  g_sMvc3SyncPad->mReady /* +0xD10 */)
+//   14002E272      mRawInput = sNetPad__readBufferedInputForTeam(syncPad, playerId);
+//   14002E27A  ...ability inversion, mOrg, facing, pause mask
+//
+// The first 20 bytes of that test are replaced by a call to NetInputRead
+// with the cChrInput (RSI) and the player id (R15D), and a jump to the store
+// at 14002E277. NetInputRead answers with the timeline's input for a
+// character of a netplay game, makes the native test and read otherwise, and
+// where that test fails gives back what mRawInput already holds.
+//
+// The input is still returned from hkbuttonRemap as well, a few instructions
+// earlier: the same value (ResolveTimelineInput keeps it for the character),
+// there for a game whose bytes are not the ones expected here, and for
+// anything that reads mRawInput between the two.
+static constexpr uintptr_t ADDR_NET_INPUT_TEST = 0x14002E242;
+static bool g_netInputReadPatched = false;
+
+static uint32_t __fastcall NetInputRead(uint64_t cChrInput, uint32_t playerId)
+{
+    FrameInputRemapContext* context = g_frameInputRemapContext;
+    if (context && context->timelineResolved && Netplay_IsActive()) {
+        context->givenAtNetRead = true;
+        return context->timelineInput;
+    }
+    using GetInstanceFn = uint64_t(__fastcall*)();
+    using TestFn = bool(__fastcall*)(uint64_t);
+    using ReadFn = uint32_t(__fastcall*)(uint64_t, uint32_t);
+    const uint64_t setting = ((GetInstanceFn)_addr(0x140004700))(); // sBattleSetting
+    if (((TestFn)_addr(0x140006A60))(setting)) {                    // isLiveOnlineBattle
+        const uint64_t syncPad = ((GetInstanceFn)_addr(0x140004770))();
+        if (syncPad && ((TestFn)_addr(0x1400049E0))(syncPad))       // its ready byte
+            return ((ReadFn)_addr(0x140289520))(syncPad, playerId);
+    }
+    return *(const uint32_t*)(cChrInput + 0x14);
+}
+
+static void PatchNetInputRead()
+{
+    static constexpr uint8_t kExpected[20] = {
+        0xE8, 0xB9, 0x64, 0xFD, 0xFF,       // call sBattleSetting__getInstance
+        0x48, 0x8B, 0xC8,                   // mov rcx, rax
+        0xE8, 0x11, 0x88, 0xFD, 0xFF,       // call sBattleSetting__isLiveOnlineBattle
+        0x84, 0xC0,                         // test al, al
+        0x74, 0x27,                         // jz 14002E27A
+        0xE8, 0x18, 0x65,                   // call sMvc3SyncPad__getInstance (first 3 bytes)
+    };
+    uint8_t code[20] = {
+        0x48, 0x89, 0xF1,                   // mov rcx, rsi
+        0x44, 0x89, 0xFA,                   // mov edx, r15d
+        0x48, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, // mov rax, NetInputRead
+        0xFF, 0xD0,                         // call rax
+        0xEB, 0x21,                         // jmp 14002E277: mov [rsi+14h], eax
+    };
+    const uint64_t target = (uint64_t)(uintptr_t)&NetInputRead;
+    memcpy(code + 8, &target, sizeof(target));
+    uint8_t* site = (uint8_t*)_addr(ADDR_NET_INPUT_TEST);
+    if (memcmp(site, kExpected, sizeof(kExpected)) != 0) {
+        HookLog("Controller: the network input test at 0x%llX is not the code expected; the "
+                "timeline is given at the button remap only\n", (unsigned long long)ADDR_NET_INPUT_TEST);
+        return;
+    }
+    DWORD oldProtect = 0;
+    if (!VirtualProtect(site, sizeof(code), PAGE_EXECUTE_READWRITE, &oldProtect)) {
+        HookLog("Controller: could not patch the network input test\n");
+        return;
+    }
+    GameplayHooks_RecordPatch(site, sizeof(code));
+    memcpy(site, code, sizeof(code));
+    FlushInstructionCache(GetCurrentProcess(), site, sizeof(code));
+    DWORD ignored = 0;
+    VirtualProtect(site, sizeof(code), oldProtect, &ignored);
+    g_netInputReadPatched = true;
+}
+
+// The local player's input, taken where the game's own netplay takes it:
+// sNetPad__sendOnlineInputFrame (0x1402896E0), which sMvc3Main::move reaches
+// once a frame through sNetPad__processOnlineInput (0x140289C30), right after
+// the pad poll and before anything of the tick is simulated. Natively it
+// reads player 1's pad through the bindings and hands the result to the
+// session; outside a native online battle it does nothing, and the mod's own
+// read is made in its place.
+//
+// Until 2026-12-16 the read was made where the first of the local player's
+// characters processed its input (hkbuttonRemap). A frame in which none did
+// (a character waiting to come in after a KO, 30 frames) collected nothing
+// whatever was held, and queued that blank for `delay` frames later: the
+// first frames after such a run played as neutral with the pad held (about
+// 2,200 runs in the logs of 0.6.102 and 0.6.103, nine in ten with the pad
+// held). Read here, every frame of a game has its input.
+//
+// The game's ring for the opponent's input is not used (NetInputRead above
+// answers in its place): sNetPad__readBufferedInputForTeam takes 16 bits from
+// a ring whose cursor (+0xD34) only the native sender (0x14028BC10) moves,
+// and picks the ring by sAgentSession's slot.
+//
+// Left to the first character's read as before: a team played by the CPU
+// (its characters bring their own input, after this point) and the autotest.
+static constexpr uintptr_t ADDR_SEND_ONLINE_INPUT_FRAME = 0x1402896E0;
+static void(__fastcall* oSendOnlineInputFrame)(uint64_t syncPad) = nullptr;
+
+static void CaptureLocalInputAtPadRead()
+{
+    // g_preRenderInputReady: Controller_OnFrameStart decided this frame, and
+    // nothing of it has been sent yet.
+    if (!g_preRenderInputReady || g_isResimulating || !Netplay_IsActive() ||
+        g_netFrameCount < 0 || Spectate_IsViewing() || AutoTest_IsActive() ||
+        !FrameStepper_IsBattleSynchronized() || FrameStepper_IsMatchRestartPending())
+        return;
+    if (g_cpuInputFrame >= g_netFrameCount - 1 && g_cpuInputFrame <= g_netFrameCount)
+        return;
+    // The neutral frames a game starts on collect nothing, as before.
+    if (g_netFrameCount <= NeutralStartFrames())
+        return;
+    LocalRead read;
+    if (!ReadLocalParts(read))
+        return;
+    g_padCapture = {g_netFrameCount, read.padLogical | read.keyboard};
+    g_localPending |= g_padCapture.input;
+    PublishInputAtCapture(g_netFrameCount);
+    PublishSuggestionFrame(g_netFrameCount, read.team, read.padRaw, read.alternateMap,
+                           read.padLogical, read.keyboard);
+}
+
+static void __fastcall hkSendOnlineInputFrame(uint64_t syncPad)
+{
+    oSendOnlineInputFrame(syncPad);
+    CaptureLocalInputAtPadRead();
+}
+
 static void __fastcall hkpadPollAllSlots(uint64_t sPad)
 {
     LagDiagnosticScope diagnostic(LagMetric::PadPoll);
@@ -3655,6 +3850,20 @@ void Controller_InitHooks()
         s = GameplayHooks_QueueEnable((LPVOID)_addr(ADDR_SWAP_LR_IF_FACE_LEFT));
     if (s != MH_OK)
         HookLog("Controller: Failed to hook swapLRIfFaceLeft (%d)\n", s);
+
+    PatchNetInputRead();
+
+    // The local player's input, once a frame after the pad poll.
+    s = GameplayHooks_Create(
+        (LPVOID)_addr(ADDR_SEND_ONLINE_INPUT_FRAME),
+        (LPVOID)&hkSendOnlineInputFrame,
+        (LPVOID*)&oSendOnlineInputFrame
+    );
+    if (s == MH_OK)
+        s = GameplayHooks_QueueEnable((LPVOID)_addr(ADDR_SEND_ONLINE_INPUT_FRAME));
+    if (s != MH_OK)
+        HookLog("Controller: Failed to hook sendOnlineInputFrame (%d); local input is read "
+                "at the first character's read\n", s);
 
     // Capture/inject logical input after button remapping.
     s = GameplayHooks_Create(

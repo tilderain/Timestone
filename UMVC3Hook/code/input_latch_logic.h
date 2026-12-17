@@ -24,10 +24,18 @@ namespace InputLatchLogic {
 // of the freeze would land on one frame together (four attack buttons mashed
 // through it are X-Factor). A shorter hitch keeps its window. One clock (the
 // performance counter) decides this for every device and for the input check.
+//
+// Since 2026-12-16 a late read keeps nothing either (LateReadMs): a window of
+// two frames or more shown on one frame put buttons tapped in turn down
+// together, and a motion with two of them is a super nobody asked for. A
+// late read now shows what is held at it, as the game alone does. The 200 ms
+// applies again where a late read's window is shown a frame of it a read
+// ("A late read", below).
 constexpr double StaleWindowMs = 200.0;
-constexpr bool ContinueWindow(double previousMs, double nowMs)
+constexpr double LateReadMs = 25.0;
+constexpr bool ContinueWindow(double previousMs, double nowMs, double staleMs = StaleWindowMs)
 {
-    return nowMs >= previousMs && nowMs - previousMs < StaleWindowMs;
+    return nowMs >= previousMs && nowMs - previousMs < staleMs;
 }
 
 template<typename T>
@@ -237,5 +245,148 @@ inline Keys ResolveOpposites(Keys latched, const Keys& current, const DirectionK
     }
     return latched;
 }
+
+// ---------------------------------------------------------------------------
+// A late read. When the game freezes (it waits for the opponent's input, or a
+// rollback runs long) nothing reads the devices, and the read that follows
+// covers several frames' worth of time. Shown as one window, everything in
+// it lands on one frame: buttons pressed one after the other arrive together
+// (a motion and two buttons pressed in turn are a super), a direction passed
+// through is gone. The game then plays a few short frames to catch up, whose
+// windows are nearly empty.
+//
+// Instead the late window is cut at the frame boundaries it ran over, and the
+// pieces are shown one a read, oldest first: this read, then the reads that
+// follow, ahead of what is pressed meanwhile. What was pressed in turn stays
+// in turn. The cost is that input is shown late by as many reads as there are
+// pieces waiting, so the wait is kept short:
+//   - a piece in which nothing changed joins the one before it (a held state
+//     through a freeze is one piece, and nothing waits);
+//   - a catch-up read (one soon after the read before) adds its little window
+//     to the last piece waiting instead of a new one, so each of those reads
+//     shortens the wait by one;
+//   - no more than kSlicesWaiting wait, and none for longer than
+//     kSliceReadsWaiting reads: past either, the oldest are joined.
+// ---------------------------------------------------------------------------
+constexpr double FrameMs = 1000.0 / 60.0;
+constexpr double SliceGapMs = 25.0;     // a read this long after the last is a late one
+constexpr double CatchUpGapMs = 12.0;   // a read this soon after the last is a catch-up one
+constexpr int kSlicesBuilt = 8;         // pieces a late window is cut into at most
+constexpr int kSlicesWaiting = 4;
+constexpr int kSliceReadsWaiting = 12;
+
+// One piece: every state its inputs held in it, and where they stood at its end.
+template<typename Mask>
+struct Slice {
+    Mask anyDown, allDown, end;
+};
+
+template<typename Mask>
+inline bool SameMask(const Mask& a, const Mask& b)
+{
+    return __builtin_memcmp(&a, &b, sizeof(Mask)) == 0;
+}
+
+template<typename Mask>
+inline bool Unchanged(const Slice<Mask>& slice, const Mask& before)
+{
+    return SameMask(slice.anyDown, before) && SameMask(slice.allDown, before) && SameMask(slice.end, before);
+}
+
+template<typename Mask>
+inline void Join(Slice<Mask>& first, const Slice<Mask>& second)
+{
+    first.anyDown |= second.anyDown;
+    first.allDown &= second.allDown;
+    first.end = second.end;
+}
+
+// A device's state after one of its changes, by the clock of the reads.
+template<typename Mask>
+struct Change {
+    double ms;
+    Mask state;
+};
+
+// Cuts the window (t0, t1] into pieces of about a frame. `start` is the
+// device's state at t0, `changes` its changes inside the window in order,
+// `current` what the read at t1 found (the last piece ends on it). Returns
+// how many pieces were written to `out` (at least one, at most kSlicesBuilt);
+// consecutive pieces in which nothing changed are one.
+template<typename Mask>
+int BuildSlices(const Mask& start, const Change<Mask>* changes, int count, double t0, double t1,
+                const Mask& current, Slice<Mask>* out)
+{
+    int pieces = static_cast<int>((t1 - t0) / FrameMs + 0.5);
+    if (pieces < 1) pieces = 1;
+    if (pieces > kSlicesBuilt) pieces = kSlicesBuilt;
+    const double length = (t1 - t0) / pieces;
+    Mask state = start;
+    int next = 0, written = 0;
+    for (int i = 0; i < pieces; ++i) {
+        Slice<Mask> slice{state, state, state};
+        // The last piece takes whatever is left, whatever its time says: the
+        // devices' clocks are coarser than the reads'.
+        const bool last = i + 1 == pieces;
+        const double until = t0 + (i + 1) * length;
+        for (; next < count && (last || changes[next].ms <= until); ++next) {
+            state = changes[next].state;
+            slice.anyDown |= state;
+            slice.allDown &= state;
+        }
+        if (i + 1 == pieces) {
+            slice.anyDown |= current;
+            slice.allDown &= current;
+            state = current;
+        }
+        slice.end = state;
+        const Mask& before = written ? out[written - 1].end : start;
+        if (written && Unchanged(slice, before)) continue; // nothing in it: part of the one before
+        out[written++] = slice;
+    }
+    return written;
+}
+
+template<typename Mask>
+struct SliceQueue {
+    Slice<Mask> waiting[kSlicesWaiting + kSlicesBuilt];
+    int count = 0, reads = 0;
+
+    bool Empty() const { return count == 0; }
+    void Clear() { count = reads = 0; }
+
+    // The pieces of the window just read, oldest first, go behind the ones
+    // waiting; the oldest of all is taken out and returned: what to show at
+    // this read. `catchUp`: this read came soon after the one before.
+    Slice<Mask> Take(const Slice<Mask>* pieces, int pieceCount, bool catchUp)
+    {
+        for (int i = 0; i < pieceCount; ++i) {
+            const Slice<Mask>& piece = pieces[i];
+            if (count && ((pieceCount == 1 && catchUp) || Unchanged(piece, waiting[count - 1].end))) {
+                Join(waiting[count - 1], piece);
+                continue;
+            }
+            if (count == kSlicesWaiting + kSlicesBuilt) JoinOldest();
+            waiting[count++] = piece;
+        }
+        if (count > 1 && ++reads > kSliceReadsWaiting) {
+            while (count > 1) JoinOldest();
+        }
+        const Slice<Mask> shown = waiting[0];
+        for (int i = 1; i < count; ++i) waiting[i - 1] = waiting[i];
+        if (--count == 0) reads = 0;
+        // What is left waiting is kSlicesWaiting reads of delay at most.
+        while (count > kSlicesWaiting) JoinOldest();
+        return shown;
+    }
+
+private:
+    void JoinOldest()
+    {
+        Join(waiting[0], waiting[1]);
+        for (int i = 2; i < count; ++i) waiting[i - 1] = waiting[i];
+        --count;
+    }
+};
 
 } // namespace InputLatchLogic

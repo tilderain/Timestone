@@ -250,6 +250,44 @@ reported as current behavior.
 
 ## Rollback Boundary
 
+Since 2026-12-16 the local player's input is read once a frame at
+`sNetPad__sendOnlineInputFrame` (`0x1402896E0`), the game's own capture
+point: `sMvc3Main::move` calls `sMain::move`, the focus update, then
+`sNetPad__processOnlineInput` (`0x140289C30`), which polls the pads and calls
+it, before anything is simulated. `CaptureLocalInputAtPadRead`
+(controller.cpp) reads every slot and the keyboard there, queues the result
+for frame + delay and sends it. Before, the read was made where the first of
+the local player's characters processed its input, so a frame in which none
+did collected nothing whatever was held. A CPU-played team, the autotest and
+the neutral frames a game starts on are still left to the character's read.
+
+The timeline's input is given at the game's own network input read, also
+since 2026-12-16. `cChrInput__processFrameInput` tests, at `0x14002E242`,
+that the battle type is live online (3 or 9), that `g_sMvc3SyncPad` exists
+and that its byte `+0xD10` is set, and then stores
+`sNetPad__readBufferedInputForTeam` (`0x140289520`) into `mRawInput` at
+`0x14002E277`, after the pad has been remapped and after the training and
+replay branches, just before ability inversion, `mOrg`, facing and the pause
+mask. The first 20 bytes of the test are replaced by a call to `NetInputRead`
+(controller.cpp) and a jump to the store: it answers with the timeline's
+input for a character of a netplay game, and otherwise does what the code
+did. The same value is still returned from the `cChrInput__buttonRemap` hook
+a few instructions earlier, as described below.
+
+The game's ring behind that read is not used. It holds 16 bits a frame in two
+120-slot rings (`+0xD18`, `+0xD20`; bit 15 stands for `0x100000`), chosen by
+`sAgentSession`'s local slot, at a cursor (`+0xD34`, `+0xD38`) that only the
+native sender (`sNetPad__tickInputSender`, `0x14028BC10`) advances; the read
+itself counts calls at `+0xD3C`/`+0xD40`. The mod's battles are not live
+online, the native session does not run (native_network_disable.md), and the
+timeline's skip bit is bit 31. A CPU-played character returns before the
+read, and so does a team `sReplay` is recording.
+
+The game summary's `timeline to character` line checks the step after it:
+how many local character reads were given their input there, and how many
+were left with other buttons than given, took input without the timeline
+being asked, or had held buttons masked by the game's pause rule.
+
 `controller.cpp` hooks `cChrInput__processFrameInput` at `0x14002DD60` to scope
 timeline ownership to the character currently being processed. A nested hook
 on `cChrInput__buttonRemap` at `0x14002DA30` captures local input after physical

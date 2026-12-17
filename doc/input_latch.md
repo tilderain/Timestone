@@ -50,7 +50,16 @@ Input suggestions apply the same rule. The summary line `held direction kept
 over an opposite tap` counts it per device.
 
 Every device's window and the input check use one clock, the performance
-counter. The cutoff for a stale window is 200 ms (`StaleWindowMs`). On the
+counter. Since 2026-12-16 a read 25 ms or more after the last (`LateReadMs`)
+keeps nothing of its window: what the paragraph below says of a second-long
+freeze was true of a 50 ms one too, with buttons tapped in turn shown down
+together and players reporting supers they had not asked for. A late read
+shows what is held at it, as the game alone does; a tap made and let go
+inside the freeze is lost, and two buttons pressed in turn and both still
+held still arrive together. The summary's `resets>=25ms` counts them. What
+follows is the cutoff as it was, and still is with `SliceLateReads=1`.
+
+The cutoff for a stale window was 200 ms (`StaleWindowMs`). On the
 coarse tick count it used to fire early: four presses in the bucket were lost
 in stalls of 194.9 and 199.8 ms. A tap made and let go inside a longer freeze
 is not shown. It was briefly 1 s (132 of 6,885 games in the bucket had a read
@@ -131,10 +140,46 @@ VK table at `sKeyboard+0x38`, and `p` is the native previous held set at
 `sKeyboard+0x158`. The `updateState` hook also keeps the `keyboard_state`
 timing that used to be a separate hook.
 
+## A late read
+
+When the game freezes for a few frames (it waits for the opponent's input, or
+a rollback runs long) nothing reads the devices, and the next read's window
+is several frames long. Until 2026-12-16 that window was shown whole, on one
+frame: buttons pressed one after the other arrived together, and a direction
+passed through was gone. A quarter circle and two buttons pressed in turn
+across a freeze came out as one frame of down-forward with both buttons,
+which with a little luck is a super nobody asked for. The game then plays
+short frames to catch up, with nearly empty windows.
+
+With `[Input] SliceLateReads=1` in `Timestone.ini` (off by default until it
+has been played with: it shows input a few frames late; without it a
+late read keeps nothing, see above), a read 25 ms or more after the last (`SliceGapMs`) whose window has
+changes in it is cut at the frame boundaries it ran over (`BuildSlices`), and
+the pieces are shown one a read, oldest first (`SliceQueue`): this read, then
+the ones that follow, ahead of what is pressed meanwhile. What was pressed in
+turn stays in turn. Input is late by as many reads as pieces wait, so:
+
+- a piece in which nothing changed joins the one before it, so holding
+  through a freeze makes one piece and nothing waits;
+- a catch-up read (under 12 ms after the last) adds its window to the last
+  piece waiting, so each one shortens the wait by a read;
+- at most 4 pieces wait, and none for more than 12 reads: past either, the
+  oldest are joined, which is the old behaviour for that part.
+
+Where the times come from: the keyboard's and DirectInput buttons' events
+carry DirectInput's stamp; for XInput the poller keeps each change of the
+buttons and triggers with its time (64 a user). Not cut: the sticks, and a
+DirectInput pad's hat and axes, which a late read still shows as before, so
+on those devices a direction can run ahead of the buttons pressed with it.
+The 200 ms cutoff below is unchanged. The game summary counts the late reads
+with changes in them and the frames they ran over, whether the setting is on
+or not. Built, not run in the game.
+
 ## Not replayed
 
-A read 200 ms or more after the previous one (a stall, loading, focus loss) starts a
-fresh window. A buffer overflow, a lost device, or more than 256 queued
+A read 25 ms or more after the previous one (`LateReadMs`; 200 ms with
+`SliceLateReads=1`) starts a fresh window: it shows what is held at it and
+nothing of what came between. A buffer overflow, a lost device, or more than 256 queued
 events skips latching for that frame. None of these hooks run in resim:
 `sPad`/`sKeyboard` are polled once per real frame by
 `sMvc3Pad__stepFocusGated`. Rollback only sees the decoded result, like any

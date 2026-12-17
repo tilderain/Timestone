@@ -1,5 +1,6 @@
 #include "../pch.h"
 #include "input_latch.h"
+#include "launchmenu_utils.h"
 #include "input_latch_logic.h"
 #include "input_drop_check.h"
 #include "input_drop_logic.h"
@@ -22,6 +23,12 @@ extern void HookLog(const char* fmt, ...);
 #endif
 
 using namespace InputLatchLogic;
+
+static bool SliceLateReads();
+double InputLatch_StaleMs()
+{
+    return SliceLateReads() ? StaleWindowMs : LateReadMs;
+}
 
 double InputLatch_NowMs()
 {
@@ -47,6 +54,12 @@ constexpr uintptr_t KeyboardVkTable = 0x38, KeyboardPrevious = 0x158, KeyboardDe
 constexpr DWORD DiButtonOffset = 0x30;       // DIJOFS_BUTTON0 in c_dfDIJoystick2
 constexpr unsigned DiButtons = 32;           // cnvWinPad reads buttons 0..30 as digital
 
+// [Input] SliceLateReads=1 in Timestone.ini: a late read's window is shown a
+// frame of it a read (input_latch_logic.h, "A late read"). Off unless asked
+// for, until it has been played with: it shows input a few frames late. Off,
+// a late read keeps nothing of its window (LateReadMs).
+bool sliceLateReads = false;
+
 // The poller stops reading a user the game has not read for this long: well
 // past StaleWindowMs, so a window that continues was sampled throughout.
 constexpr ULONGLONG IdleMs = 2000;
@@ -67,6 +80,33 @@ std::atomic<uint32_t> recovered{0};
 // read, by the threshold that read gave (0: none yet).
 std::atomic<int> stickThreshold[XUSER_MAX_COUNT];
 std::atomic<uint32_t> stickAny[XUSER_MAX_COUNT];
+
+// Each change of a pad's buttons and triggers with its time, for a late read
+// (input_latch_logic.h, "A late read"): the window above says what happened
+// between two reads, not when. One writer (the poller) and one reader (the
+// game thread, at its read of that user).
+struct XChange {
+    double ms;
+    uint16_t buttons;
+    uint8_t left, right;
+};
+constexpr uint32_t XChangeRing = 64;
+XChange xchanges[XUSER_MAX_COUNT][XChangeRing];
+std::atomic<uint32_t> xchangesWritten[XUSER_MAX_COUNT];
+uint32_t xchangesRead[XUSER_MAX_COUNT]; // game thread
+
+// Buttons and triggers as one mask: the triggers at bits 16 and 17.
+constexpr uint32_t XLeft = 1u << 16, XRight = 1u << 17;
+uint32_t XMask(uint16_t buttons, uint8_t left, uint8_t right, uint8_t threshold)
+{
+    return buttons | (left > threshold ? XLeft : 0) | (right > threshold ? XRight : 0);
+}
+// A trigger's value for a piece that has it down or up, from what it reads now.
+uint8_t XTrigger(bool down, uint8_t now, uint8_t threshold)
+{
+    if (down) return now > threshold ? now : 255;
+    return now > threshold ? 0 : now;
+}
 
 uint32_t StickDirections(int x, int y, int threshold)
 {
@@ -117,6 +157,18 @@ DWORD WINAPI Poller(void*)
                 continue;
             const auto& pad = state.Gamepad;
             InputDropCheck_Raw(user, pad.wButtons, pad.bLeftTrigger, pad.bRightTrigger);
+            {
+                static uint32_t last[XUSER_MAX_COUNT] = {~0u, ~0u, ~0u, ~0u};
+                const uint32_t packed = pad.wButtons | static_cast<uint32_t>(pad.bLeftTrigger) << 16 |
+                                        static_cast<uint32_t>(pad.bRightTrigger) << 24;
+                if (packed != last[user]) {
+                    last[user] = packed;
+                    const uint32_t written = xchangesWritten[user].load(std::memory_order_relaxed);
+                    xchanges[user][written % XChangeRing] = {InputLatch_NowMs(), pad.wButtons,
+                                                             pad.bLeftTrigger, pad.bRightTrigger};
+                    xchangesWritten[user].store(written + 1, std::memory_order_release);
+                }
+            }
             uint64_t window = windows[user].load(std::memory_order_relaxed);
             uint64_t merged;
             do {
@@ -177,6 +229,10 @@ struct XSlot {
     uint8_t leftBefore, rightBefore;
 };
 XSlot xslots[4];
+// Beside each slot: the pad as it read at the last read, and a late read's
+// pieces still to be shown.
+uint32_t xslotRead[4];
+SliceQueue<uint32_t> xslotSlices[4];
 
 // ---------------------------------------------------------------------------
 // DirectInput: the device keeps every transition in its own buffer once
@@ -256,6 +312,8 @@ struct DSlot {
     uint32_t shown, end;
     uint32_t shownBefore; // by the read before the last (nothing, where the last began a window)
     double readMs;
+    DWORD readTick;             // the same read by the clock DirectInput stamps its events with
+    SliceQueue<uint32_t> slices; // a late read's buttons, shown a frame of them a read
     // For input suggestions: what each button and hat position gives alone.
     bool decodeValid;
     uint8_t decodeKey[SlotSetupSize + SlotMapSize];
@@ -381,10 +439,17 @@ void __fastcall CnvWinPad(uintptr_t pad, uintptr_t slot)
             if (buttons[i] > 0x20) current |= 1u << i;
         const double now = InputLatch_NowMs();
         DSlot& state = dslots[index];
-        const bool continuing = state.valid && state.device == device && ContinueWindow(state.readMs, now);
+        const bool continuing = state.valid && state.device == device && ContinueWindow(state.readMs, now, InputLatch_StaleMs());
         EventWindow<uint32_t> window;
-        window.Begin(continuing ? state.end : current);
+        const uint32_t start = continuing ? state.end : current;
+        window.Begin(start);
         state.presses.Begin();
+        // Each change of the buttons with its time since the last read, for
+        // a late read's cut. (The hat and the axes are not cut: a late read
+        // shows their window whole, as before.)
+        const DWORD tick = GetTickCount();
+        Change<uint32_t> changes[BufferEvents];
+        int changeCount = 0;
         // The hat and the axes have no button to set: their changes are
         // followed through the game's own decode, and a D-pad direction no
         // read would show is added to the mask after it.
@@ -410,6 +475,9 @@ void __fastcall CnvWinPad(uintptr_t pad, uintptr_t slot)
                         state.everReleased |= bit;
                     }
                     window.Event(bit, down);
+                    if (changeCount < static_cast<int>(BufferEvents))
+                        changes[changeCount++] = {static_cast<double>(static_cast<int32_t>(time - state.readTick)),
+                                                  window.state};
                 } else if (continuing && state.headValid && offset < DiStateHead && !(offset & 3)) {
                     if (!following) {
                         following = true;
@@ -433,31 +501,48 @@ void __fastcall CnvWinPad(uintptr_t pad, uintptr_t slot)
         uint32_t end = window.Finish(current);
         uint32_t shown = current, latched = current;
         latchDirections = continuing && complete;
+        // What this read shows: its own window, or the oldest piece of a late one.
+        Slice<uint32_t> take{window.anyDown, window.allDown, current};
+        bool sliced = false;
         if (continuing && complete)
         {
-            latched = Report(state.shown, window.anyDown, current);
+            const double gap = now - state.readMs;
+            Slice<uint32_t> pieces[kSlicesBuilt];
+            int pieceCount = 1;
+            pieces[0] = take;
+            if (gap >= SliceGapMs && changeCount)
+                pieceCount = BuildSlices(start, changes, changeCount, 0.0, gap, current, pieces);
+            if (pieceCount > 1) InputDropCheck_Sliced(pieceCount);
+            if (!sliceLateReads) { pieces[0] = take; pieceCount = 1; }
+            sliced = pieceCount > 1 || !state.slices.Empty();
+            take = state.slices.Take(pieces, pieceCount, gap < CatchUpGapMs);
+            const uint32_t at = take.end; // the buttons as this read's piece left them
+            latched = Report(state.shown, take.anyDown, at);
             // A kept tap against the opposite direction held now is dropped;
             // which buttons are directions is asked of the game's own decode.
-            shown = DropOpposedTaps(latched, current, [&](uint32_t down) {
+            shown = DropOpposedTaps(latched, at, [&](uint32_t down) {
                 return DecodeButtons(pad, slot, down);
             });
             if (shown != latched) InputDropCheck_Restored(InputDropDevice::DirectInput);
             // A button's bounce as it was let go is not a tap. Directions are
             // left out: the game's decode says which buttons those are.
-            if (uint32_t blips = ReleaseBlips(state.shownBefore, state.shown, shown, current)) {
-                const uint32_t held = DecodeButtons(pad, slot, current) & DirectionMask;
+            if (uint32_t blips = ReleaseBlips(state.shownBefore, state.shown, shown, at)) {
+                const uint32_t held = DecodeButtons(pad, slot, at) & DirectionMask;
                 for (uint32_t bits = blips; bits; bits &= bits - 1) {
                     const uint32_t bit = bits & (0u - bits);
-                    if ((DecodeButtons(pad, slot, current | bit) & DirectionMask) != held) blips &= ~bit;
+                    if ((DecodeButtons(pad, slot, at | bit) & DirectionMask) != held) blips &= ~bit;
                 }
                 shown &= ~blips;
                 if (blips) InputDropCheck_Blips(__builtin_popcount(blips));
             }
-            if (const uint32_t merged = Merged(state.shown, window.allDown, current))
+            if (const uint32_t merged = Merged(state.shown, take.allDown, at))
                 InputDropCheck_Merged(__builtin_popcount(merged));
         }
-        else
+        else {
             end = current;
+            state.slices.Clear();
+        }
+        state.readTick = tick;
         if (shown != current) {
             for (unsigned i = 0; i < DiButtons; ++i)
                 if ((shown ^ current) >> i & 1)
@@ -467,7 +552,9 @@ void __fastcall CnvWinPad(uintptr_t pad, uintptr_t slot)
         if (kInputDropCheck) {
             const uint32_t gap = state.valid ? static_cast<uint32_t>(now - state.readMs) : 0;
             checked = true;
-            check.latched = continuing && complete;
+            // A read that shows a late window's piece is not followed: what
+            // it shows was pressed a read or more ago.
+            check.latched = continuing && complete && !sliced;
             check.readGapMs = gap;
             if (check.latched) {
                 check.edges = shown & ~state.shown;
@@ -480,7 +567,9 @@ void __fastcall CnvWinPad(uintptr_t pad, uintptr_t slot)
                     if (state.sinceRelease[button] <= 30) ++check.keptAfterRelease;
                 }
             }
-            if (continuing && complete) {
+            if (continuing && complete && sliced) {
+                state.presses.Reset();
+            } else if (continuing && complete) {
                 // The dropped tap is said by the count above, not as a press lost.
                 const auto result = state.presses.Finish(state.shown, latched, end);
                 InputDropCheck_Events(InputDropDevice::DirectInput, InputDropWindow::Latched,
@@ -559,6 +648,8 @@ struct KState {
     Keys end;
     Keys before; // shown by the read before the last (nothing, where the last began a window)
     double readMs;
+    DWORD readTick; // the same read by the clock DirectInput stamps its events with
+    SliceQueue<Keys> slices; // a late read's window, shown a frame of it a read
     InputDropLogic::EventPresses<Keys> presses;
 };
 KState keyboard{};
@@ -577,21 +668,47 @@ void LatchKeyboard(uintptr_t self, uint32_t* held)
     std::memcpy(current.w, held, sizeof(current.w));
     std::memcpy(previous.w, reinterpret_cast<const void*>(self + KeyboardPrevious), sizeof(previous.w));
     const double now = InputLatch_NowMs();
-    const bool continuing = keyboard.valid && keyboard.device == device && ContinueWindow(keyboard.readMs, now);
+    const bool continuing = keyboard.valid && keyboard.device == device && ContinueWindow(keyboard.readMs, now, InputLatch_StaleMs());
     EventWindow<Keys> window;
-    window.Begin(continuing ? keyboard.end : current);
+    const Keys start = continuing ? keyboard.end : current;
+    window.Begin(start);
     keyboard.presses.Begin();
+    // Each change with its time since the last read, for a late read's cut.
+    const DWORD tick = GetTickCount();
+    static Change<Keys> changes[BufferEvents];
+    int changeCount = 0;
     const bool complete = Drain(device, keyboard.refused, "keyboard",
-        [&](DWORD offset, DWORD data, DWORD) {
+        [&](DWORD offset, DWORD data, DWORD time) {
             const bool down = (data & 0x80) != 0;
             const uint8_t vk = offset < 256 ? vkTable[offset] : 0;
             if (vk) {
                 if (kInputDropCheck && down && !(window.state.w[vk >> 5] >> (vk & 31) & 1))
                     keyboard.presses.Down(Keys::Bit(vk));
                 window.Event(Keys::Bit(vk), down);
+                if (changeCount < static_cast<int>(BufferEvents))
+                    changes[changeCount++] = {static_cast<double>(static_cast<int32_t>(time - keyboard.readTick)),
+                                              window.state};
             }
         });
     Keys end = window.Finish(current);
+    // What this read shows: its own window, or the oldest piece of a late one.
+    Slice<Keys> take{window.anyDown, window.allDown, current};
+    bool sliced = false;
+    if (continuing && complete) {
+        const double gap = now - keyboard.readMs;
+        Slice<Keys> pieces[kSlicesBuilt];
+        int pieceCount = 1;
+        pieces[0] = take;
+        if (gap >= SliceGapMs && changeCount)
+            pieceCount = BuildSlices(start, changes, changeCount, 0.0, gap, current, pieces);
+        if (pieceCount > 1) InputDropCheck_Sliced(pieceCount);
+        if (!sliceLateReads) { pieces[0] = take; pieceCount = 1; }
+        sliced = pieceCount > 1 || !keyboard.slices.Empty();
+        take = keyboard.slices.Take(pieces, pieceCount, gap < CatchUpGapMs);
+    } else {
+        keyboard.slices.Clear();
+    }
+    keyboard.readTick = tick;
     if (kInputDropCheck && !(continuing && complete)) {
         keyboard.presses.Reset();
         InputDropCheck_Events(InputDropDevice::Keyboard,
@@ -599,14 +716,14 @@ void LatchKeyboard(uintptr_t self, uint32_t* held)
                               keyboard.valid ? static_cast<uint32_t>(now - keyboard.readMs) : 0);
     }
     if (continuing && complete) {
-        const Keys latched = Report(previous, window.anyDown, current);
-        Keys shown = ResolveOpposites(latched, current, directionKeys);
+        const Keys latched = Report(previous, take.anyDown, take.end);
+        Keys shown = ResolveOpposites(latched, take.end, directionKeys);
         if (std::memcmp(shown.w, latched.w, sizeof(shown.w)))
             InputDropCheck_Restored(InputDropDevice::Keyboard);
         // A key's bounce as it was let go is not a tap (directions left out).
         // Only a read that kept a tap has one to look at: nearly none do.
-        if (std::memcmp(shown.w, current.w, sizeof(shown.w))) {
-            Keys blips = ReleaseBlips(keyboard.before, previous, shown, current);
+        if (std::memcmp(shown.w, take.end.w, sizeof(shown.w))) {
+            Keys blips = ReleaseBlips(keyboard.before, previous, shown, take.end);
             for (uint8_t key : directionKeys.key)
                 if (key) blips.w[key >> 5] &= ~(1u << (key & 31));
             uint32_t blipCount = 0;
@@ -616,11 +733,15 @@ void LatchKeyboard(uintptr_t self, uint32_t* held)
                 InputDropCheck_Blips(blipCount);
             }
         }
-        const Keys merged = Merged(previous, window.allDown, current);
+        const Keys merged = Merged(previous, take.allDown, take.end);
         uint32_t mergedCount = 0;
         for (uint32_t word : merged.w) mergedCount += __builtin_popcount(word);
         if (mergedCount) InputDropCheck_Merged(mergedCount);
-        if (kInputDropCheck) {
+        if (kInputDropCheck && sliced) {
+            // Shown a read or more after it was pressed: not what the press
+            // count follows.
+            keyboard.presses.Reset();
+        } else if (kInputDropCheck) {
             // The dropped tap is said by the count above, not as a press lost.
             const auto result = keyboard.presses.Finish(previous, latched, end);
             InputDropCheck_Events(InputDropDevice::Keyboard, InputDropWindow::Latched, result.presses,
@@ -683,7 +804,7 @@ void InputLatch_XInput(uint64_t slotBase, XInputState* state)
     const uint64_t sampled = windows[user].exchange(
         Sample(state->wButtons, state->bLeftTrigger, state->bRightTrigger), std::memory_order_relaxed);
     XSlot& slot = xslots[index];
-    const bool continuing = slot.valid && slot.user == user && ContinueWindow(slot.readMs, readMs);
+    const bool continuing = slot.valid && slot.user == user && ContinueWindow(slot.readMs, readMs, InputLatch_StaleMs());
     const int threshold = *reinterpret_cast<const int16_t*>(slotBase + SlotStickThreshold);
     stickThreshold[user].store(threshold, std::memory_order_relaxed);
     const uint32_t stickSampled = stickAny[user].exchange(0, std::memory_order_relaxed);
@@ -704,29 +825,79 @@ void InputLatch_XInput(uint64_t slotBase, XInputState* state)
     const uint32_t stickBefore = continuing ? slot.stick : 0;
     uint16_t latched = state->wButtons;
     uint32_t blips = 0; // taps not kept: a button's bounce as it was let go
+    const uint8_t triggerThreshold = *reinterpret_cast<const uint8_t*>(slotBase + SlotTriggerThreshold);
+    // The changes the poller saw since the last read, with their times.
+    Change<uint32_t> changes[XChangeRing];
+    int changeCount = 0;
+    {
+        const uint32_t written = xchangesWritten[user].load(std::memory_order_acquire);
+        uint32_t read = xchangesRead[user];
+        if (written - read <= XChangeRing && continuing)
+            for (; read != written; ++read) {
+                const XChange& change = xchanges[user][read % XChangeRing];
+                changes[changeCount++] = {change.ms - slot.readMs,
+                                          XMask(change.buttons, change.left, change.right, triggerThreshold)};
+            }
+        xchangesRead[user] = written;
+    }
+    const uint32_t readMask = XMask(asRead.wButtons, asRead.bLeftTrigger, asRead.bRightTrigger,
+                                    triggerThreshold);
+    bool sliced = false;
     if (continuing) {
-        const XWindow window = Unpack(Merge(sampled, state->wButtons, state->bLeftTrigger,
-                                            state->bRightTrigger));
-        const uint8_t threshold = *reinterpret_cast<const uint8_t*>(slotBase + SlotTriggerThreshold);
-        latched = Report<uint16_t>(slot.buttons, window.anyDown, state->wButtons);
+        XWindow window = Unpack(Merge(sampled, state->wButtons, state->bLeftTrigger,
+                                      state->bRightTrigger));
+        const uint8_t threshold = triggerThreshold;
+        // The pad as this read shows it: as it is, or as the oldest piece of
+        // a late read's window left it.
+        uint16_t nowButtons = state->wButtons;
+        uint8_t nowLeft = state->bLeftTrigger, nowRight = state->bRightTrigger;
+        {
+            const double gap = readMs - slot.readMs;
+            Slice<uint32_t> pieces[kSlicesBuilt];
+            int pieceCount = 1;
+            pieces[0] = {window.anyDown | (window.maxLeft > threshold ? XLeft : 0u) |
+                             (window.maxRight > threshold ? XRight : 0u),
+                         window.allDown | (window.minLeft > threshold ? XLeft : 0u) |
+                             (window.minRight > threshold ? XRight : 0u),
+                         readMask};
+            const Slice<uint32_t> whole = pieces[0];
+            if (gap >= SliceGapMs && changeCount)
+                pieceCount = BuildSlices(xslotRead[index], changes, changeCount, 0.0, gap, readMask, pieces);
+            if (pieceCount > 1) InputDropCheck_Sliced(pieceCount);
+            if (!sliceLateReads) { pieces[0] = whole; pieceCount = 1; }
+            sliced = pieceCount > 1 || !xslotSlices[index].Empty();
+            const Slice<uint32_t> take = xslotSlices[index].Take(pieces, pieceCount, gap < CatchUpGapMs);
+            if (sliced) {
+                nowButtons = static_cast<uint16_t>(take.end);
+                nowLeft = XTrigger(take.end & XLeft, state->bLeftTrigger, threshold);
+                nowRight = XTrigger(take.end & XRight, state->bRightTrigger, threshold);
+                window.anyDown = static_cast<uint16_t>(take.anyDown);
+                window.allDown = static_cast<uint16_t>(take.allDown);
+                window.maxLeft = (take.anyDown & XLeft) ? XTrigger(true, nowLeft, threshold) : nowLeft;
+                window.maxRight = (take.anyDown & XRight) ? XTrigger(true, nowRight, threshold) : nowRight;
+                window.minLeft = (take.allDown & XLeft) ? nowLeft : XTrigger(false, nowLeft, threshold);
+                window.minRight = (take.allDown & XRight) ? nowRight : XTrigger(false, nowRight, threshold);
+            }
+        }
+        latched = Report<uint16_t>(slot.buttons, window.anyDown, nowButtons);
         const uint16_t bounced = ReleaseBlips<uint16_t>(slot.buttonsBefore, slot.buttons, latched,
-                                                        state->wButtons) & ~XINPUT_DPAD;
-        const uint16_t buttons = ResolveOpposites(latched, state->wButtons) & ~bounced;
-        const bool leftBounced = TriggerReleaseBlip(slot.leftBefore, slot.left, state->bLeftTrigger,
+                                                        nowButtons) & ~XINPUT_DPAD;
+        const uint16_t buttons = ResolveOpposites(latched, nowButtons) & ~bounced;
+        const bool leftBounced = TriggerReleaseBlip(slot.leftBefore, slot.left, nowLeft,
                                                     window.maxLeft, threshold);
-        const bool rightBounced = TriggerReleaseBlip(slot.rightBefore, slot.right, state->bRightTrigger,
+        const bool rightBounced = TriggerReleaseBlip(slot.rightBefore, slot.right, nowRight,
                                                      window.maxRight, threshold);
-        const uint8_t left = leftBounced ? state->bLeftTrigger
-            : ReportTrigger(slot.left, state->bLeftTrigger, window.maxLeft, threshold);
-        const uint8_t right = rightBounced ? state->bRightTrigger
-            : ReportTrigger(slot.right, state->bRightTrigger, window.maxRight, threshold);
+        const uint8_t left = leftBounced ? nowLeft
+            : ReportTrigger(slot.left, nowLeft, window.maxLeft, threshold);
+        const uint8_t right = rightBounced ? nowRight
+            : ReportTrigger(slot.right, nowRight, window.maxRight, threshold);
         blips = bounced | (leftBounced ? 1u << 16 : 0) | (rightBounced ? 1u << 17 : 0);
         if (blips) InputDropCheck_Blips(__builtin_popcount(blips));
         // Let go and pressed again since the last read: kept down, and counted.
         const uint32_t merged =
-            __builtin_popcount(Merged<uint16_t>(slot.buttons, window.allDown, state->wButtons)) +
-            (slot.left > threshold && state->bLeftTrigger > threshold && window.minLeft <= threshold) +
-            (slot.right > threshold && state->bRightTrigger > threshold && window.minRight <= threshold);
+            __builtin_popcount(Merged<uint16_t>(slot.buttons, window.allDown, nowButtons)) +
+            (slot.left > threshold && nowLeft > threshold && window.minLeft <= threshold) +
+            (slot.right > threshold && nowRight > threshold && window.minRight <= threshold);
         if (merged) InputDropCheck_Merged(merged);
         if (buttons != state->wButtons || left != state->bLeftTrigger || right != state->bRightTrigger) {
             NoteRecovered("XInput", buttons | left << 16 | right << 24,
@@ -740,11 +911,17 @@ void InputLatch_XInput(uint64_t slotBase, XInputState* state)
     const uint8_t leftBefore = continuing ? slot.left : 0, rightBefore = continuing ? slot.right : 0;
     slot = {true, user, state->wButtons, state->bLeftTrigger, state->bRightTrigger, readMs,
             stick | stickKept, stickBefore, buttonsBefore, leftBefore, rightBefore};
-    InputDropCheck_Read(user, *reinterpret_cast<const uint8_t*>(slotBase + SlotTriggerThreshold),
+    xslotRead[index] = readMask;
+    if (!continuing) xslotSlices[index].Clear();
+    // A read that shows a late window's piece is not followed by the check:
+    // what it shows was pressed a read or more ago.
+    InputDropCheck_Read(user, triggerThreshold,
                         asRead.wButtons, asRead.bLeftTrigger, asRead.bRightTrigger,
                         state->wButtons, state->bLeftTrigger, state->bRightTrigger,
-                        readMs, continuing, latched & ~state->wButtons & XINPUT_DPAD, blips);
+                        readMs, continuing && !sliced, latched & ~state->wButtons & XINPUT_DPAD, blips);
 }
+
+static bool SliceLateReads() { return sliceLateReads; }
 
 void InputLatch_SetDirectionKeys(const uint8_t keys[4])
 {
@@ -755,6 +932,11 @@ void InputLatch_Init()
 {
     for (auto& window : windows)
         window.store(EmptyWindow, std::memory_order_relaxed);
+    char settings[MAX_PATH] = {};
+    LaunchMenuUtils::GetSettingsPath(settings, sizeof(settings));
+    sliceLateReads = settings[0] && GetPrivateProfileIntA("Input", "SliceLateReads", 0, settings) != 0;
+    if (sliceLateReads)
+        HookLog("Input latch: late reads are shown a frame at a time ([Input] SliceLateReads=1)\n");
     const struct { uintptr_t address; void* hook; void** original; const char* name; } hooks[] = {
         {CnvWinPadAddress, (void*)&CnvWinPad, (void**)&originalCnvWinPad, "DirectInput pad"},
         {KeyboardUpdateStateAddress, (void*)&KeyboardUpdateState, (void**)&originalUpdateState, "keyboard"},

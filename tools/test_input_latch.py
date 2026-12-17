@@ -131,6 +131,59 @@ int main() {
         assert(same(ResolveOpposites(a | d, d, DirectionKeys{}), a | d)); // bindings not known yet
     }
 
+    {   // A late read is cut at the frames it ran over and shown a piece a read.
+        using S = Slice<uint32_t>;
+        const uint32_t L = 0x10, M = 0x20, DN = 0x8, DF = 0x9, F = 0x1;
+        // 100 ms without a read: down, down-forward, forward, then L, then M.
+        const Change<uint32_t> motion[] = {{10, DN}, {30, DF}, {45, F}, {62, F | L}, {80, F | L | M}};
+        S out[kSlicesBuilt];
+        const int n = BuildSlices<uint32_t>(0, motion, 5, 0, 100, F | L | M, out);
+        assert(n == 5); // the sixth frame of it changed nothing: part of the fifth
+        assert(out[0].end == DN && out[1].end == DF && out[2].end == F && out[3].end == (F | L));
+        assert(out[4].end == (F | L | M));
+        SliceQueue<uint32_t> q;
+        uint32_t shown = 0;
+        auto show = [&](const S& s) { return shown = Report(shown, s.anyDown, s.end); };
+        assert(show(q.Take(out, n, false)) == DN);              // this read: the first frame of it
+        // Catch-up reads follow, 5 ms apart, nothing new pressed: one piece each.
+        const S held{F | L | M, F | L | M, F | L | M};
+        assert(show(q.Take(&held, 1, true)) == DF);
+        assert(show(q.Take(&held, 1, true)) == F);
+        assert(show(q.Take(&held, 1, true)) == (F | L));        // L a frame before M, as pressed
+        assert(show(q.Take(&held, 1, true)) == (F | L | M));
+        assert(q.Empty());
+        // Shown whole, it was one frame of down-forward with both buttons: no motion, L and M together.
+        assert(Report<uint32_t>(0, DN | DF | F | L | M, F | L | M) == (DN | F | L | M));
+
+        // Held through a freeze with nothing changing: one piece, nothing waits.
+        assert(BuildSlices<uint32_t>(L, nullptr, 0, 0, 100, L, out) == 1 && out[0].end == L);
+        SliceQueue<uint32_t> idle;
+        idle.Take(out, 1, false);
+        assert(idle.Empty());
+
+        // A tap inside the freeze keeps its own frame, and its release the next.
+        const Change<uint32_t> tap[] = {{20, L}, {28, 0}};
+        const int t = BuildSlices<uint32_t>(0, tap, 2, 0, 66, 0, out);
+        assert(t == 2 && out[0].anyDown == 0 && out[1].anyDown == L && out[1].end == 0);
+
+        // Not caught up: ordinary reads with new input each time. The wait stays within its bounds.
+        SliceQueue<uint32_t> busy;
+        const int b = BuildSlices<uint32_t>(0, motion, 5, 0, 100, F | L | M, out);
+        busy.Take(out, b, false);
+        for (int i = 0; i < 40; ++i) {
+            const uint32_t state = (i & 1) ? L : M;
+            const S fresh{L | M, 0, state};
+            busy.Take(&fresh, 1, false);
+            assert(busy.count <= kSlicesWaiting);
+        }
+        assert(busy.count <= 1); // joined once it had waited kSliceReadsWaiting reads
+        // An unchanged read lets what waits run out.
+        SliceQueue<uint32_t> quiet;
+        quiet.Take(out, BuildSlices<uint32_t>(0, motion, 5, 0, 100, F | L | M, out), false);
+        for (int i = 0; i < 6 && !quiet.Empty(); ++i) quiet.Take(&held, 1, false);
+        assert(quiet.Empty());
+    }
+
     XPad pad;
     assert(pad.Read({}, 0) == 0);
     // A tap that starts and ends between two reads is shown for one frame.

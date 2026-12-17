@@ -53,6 +53,9 @@ int g_lines = 0;
 struct EventCounts { uint32_t presses, lost, afterGap, incomplete; };
 EventCounts g_events[2] = {};
 uint32_t g_merged = 0, g_blips = 0;
+struct Sliced { uint32_t reads, pieces, most; } g_sliced{};
+// The last step: the timeline's input against what a local character was left with.
+struct Applied { uint32_t characters, atNetRead, notAsked, changed, masked, lines; } g_applied{};
 // Read intervals between the two the summary always had: [8,15) and (18,25] ms.
 uint32_t g_short = 0, g_long = 0;
 // Action buttons shown down at this frame's pad read and at the one before.
@@ -75,7 +78,7 @@ int g_diLines = 0;
 struct UnreadRun {
     int32_t first = -1, last = -1;
     uint32_t held = 0, firstPad = 0;
-    uint64_t heldBits = 0; // one bit a frame, the newest lowest
+    uint64_t heldBits = 0; // one bit a frame that queued a blank with the pad held, the newest lowest
     InputDropGameState start{};
 } g_run;
 struct UnreadTotals { uint32_t runs, frames, held, neutralAfter, lines; } g_unread{};
@@ -214,7 +217,7 @@ void InputDropCheck_Read(uint32_t user, uint8_t triggerThreshold,
         if (gap > g_maxGap) g_maxGap = gap;
     }
     if (!continuing) {
-        if (gap >= InputLatchLogic::StaleWindowMs) ++g_gapResets;
+        if (gap >= InputLatch_StaleMs()) ++g_gapResets;
         pad.Forget(down);
     }
     // A tap left out on purpose is not a press the game is owed.
@@ -394,6 +397,14 @@ void InputDropCheck_Merged(uint32_t count)
     g_merged += count;
 }
 
+void InputDropCheck_Sliced(uint32_t pieces)
+{
+    if (!kInputDropCheck || !Netplay_IsActive()) return;
+    ++g_sliced.reads;
+    g_sliced.pieces += pieces;
+    if (pieces > g_sliced.most) g_sliced.most = pieces;
+}
+
 void InputDropCheck_Blips(uint32_t count)
 {
     if (!kInputDropCheck || !Netplay_IsActive()) return;
@@ -414,13 +425,38 @@ void InputDropCheck_Resolved(int32_t frame, uint32_t mask, bool resim, uint32_t 
         HookLog("Input check: rollback frame=%d recorded=%08X resolved=%08X\n", frame, recorded, mask);
 }
 
+void InputDropCheck_Applied(int32_t frame, bool asked, bool atNetRead, uint32_t given,
+                            uint32_t org, uint32_t pause, uint32_t recorded)
+{
+    if (!kInputDropCheck) return;
+    ++g_applied.characters;
+    if (atNetRead) ++g_applied.atNetRead;
+    const char* what = nullptr;
+    if (!asked) {
+        if (!recorded) return;
+        ++g_applied.notAsked;
+        what = "took its input without the timeline being asked";
+    } else if ((org ^ given) & ~0xFu) {
+        ++g_applied.changed;
+        what = "was left with other buttons than the timeline gave";
+    } else if (pause & given & ~0xFu) {
+        ++g_applied.masked;
+        what = "had buttons the timeline holds down masked by the pause rule";
+    }
+    if (what && g_applied.lines < 8) {
+        ++g_applied.lines;
+        HookLog("Input check: frame=%d a local character %s: given=%08X mOrg=%08X mPause=%08X "
+                "recorded=%08X\n", frame, what, given, org, pause, recorded);
+    }
+}
+
 bool InputDropCheck_UnreadOpen()
 {
     if (!kInputDropCheck) return false;
     return g_run.first >= 0;
 }
 
-void InputDropCheck_Unread(int32_t frame, int32_t delay, bool unread, uint32_t pad,
+void InputDropCheck_Unread(int32_t frame, int32_t delay, bool unread, uint32_t pad, bool blank,
                            const InputDropGameState* state)
 {
     if (!kInputDropCheck) return;
@@ -434,7 +470,7 @@ void InputDropCheck_Unread(int32_t frame, int32_t delay, bool unread, uint32_t p
         if (state) g_run.start = *state;
     }
     g_run.last = frame;
-    g_run.heldBits = g_run.heldBits << 1 | (pad != 0);
+    g_run.heldBits = g_run.heldBits << 1 | (blank ? 1 : 0);
     if (pad) {
         ++g_run.held;
         if (!g_run.firstPad) g_run.firstPad = pad;
@@ -442,7 +478,7 @@ void InputDropCheck_Unread(int32_t frame, int32_t delay, bool unread, uint32_t p
 }
 
 bool InputDropCheck_Frame(int32_t frame, int32_t delay, uint32_t collected, uint32_t scheduled,
-                          uint32_t recorded, bool playable)
+                          uint32_t recorded, bool playable, bool fight)
 {
     if (!kInputDropCheck) return false;
     const bool unread = playable && g_live.frame != frame;
@@ -472,7 +508,7 @@ bool InputDropCheck_Frame(int32_t frame, int32_t delay, uint32_t collected, uint
     }
     if (unread) {
         ++g_delivery.unobserved;
-        if (recorded) {
+        if (recorded && fight) {
             ++g_delivery.unobservedNonzero;
             if (g_delivery.lines++ < 8)
                 HookLog("Input check: frame=%d recorded=%08X no local timeline read\n", frame, recorded);
@@ -525,7 +561,7 @@ void InputDropCheck_LogGameSummary()
             "XInput D-pad intermediate diagonals=%u unsampled diagonals shown=%u\n",
             g_delivery.queueDiff, g_delivery.queued, g_delivery.noQueue, g_missingDirs, g_newDirs);
     HookLog("Input check: local timeline vs record: live mismatches=%u/%u frames, rollback mismatches=%u/%u reads, "
-            "no live read=%u frames (%u nonzero)\n", g_delivery.liveDiff, g_delivery.live,
+            "no live read=%u frames (%u nonzero in the fight)\n", g_delivery.liveDiff, g_delivery.live,
             g_delivery.resimDiff, g_delivery.resim, g_delivery.unobserved, g_delivery.unobservedNonzero);
     uint32_t pending = 0;
     for (const Tracker& pad : g_pads) pending += pad.Pending();
@@ -536,7 +572,7 @@ void InputDropCheck_LogGameSummary()
             total.releaseGaps[2], pending, total.abandoned, g_overflows);
     HookLog("Input check: XInput intervals=%u <8ms=%u >25ms=%u max=%.1fms resets>=%.0fms=%u | "
             "8-15ms=%u 18-25ms=%u\n",
-            g_intervals, g_fast, g_slow, g_maxGap, InputLatchLogic::StaleWindowMs, g_gapResets,
+            g_intervals, g_fast, g_slow, g_maxGap, InputLatch_StaleMs(), g_gapResets,
             g_short, g_long);
     HookLog("Input check: XInput taps only the latch showed, held <4/4-8/>=8ms=%u/%u/%u, %u of them "
             "within %.0f ms of the same button being let go | %u frames collected nothing with a "
@@ -551,6 +587,15 @@ void InputDropCheck_LogGameSummary()
             total.releases, total.releases ? total.releaseWaitMs / total.releases : 0.0,
             total.releaseWaitMost, total.releaseWait[0], total.releaseWait[1], total.releaseWait[2],
             total.releasesLate, total.heldPastRelease);
+    HookLog("Input check: timeline to character: %u local character reads, %u given at the game's "
+            "network input read | %u took input without the timeline, %u left with other buttons "
+            "than given, %u with held buttons masked by the pause rule\n",
+            g_applied.characters, g_applied.atNetRead, g_applied.notAsked, g_applied.changed,
+            g_applied.masked);
+    // Shown a frame at a time only with [Input] SliceLateReads=1; counted either way.
+    HookLog("Input check: %u late reads had input that changed inside them, over %u frames in all "
+            "(most in one: %u)\n",
+            g_sliced.reads, g_sliced.pieces, g_sliced.most);
     HookLog("Input check: %u taps not shown on any device: the same button had been let go the "
             "read before (a switch bouncing as it is released)\n", g_blips);
     for (unsigned slot = 0; slot < 4; ++slot) {
@@ -601,6 +646,8 @@ void InputDropCheck_Reset()
     g_stick[0] = g_stick[1] = {};
     g_events[0] = g_events[1] = {};
     g_merged = g_blips = 0;
+    g_applied = {};
+    g_sliced = {};
     g_frames = 0;
     g_frameMisses = 0;
     g_lines = 0;
