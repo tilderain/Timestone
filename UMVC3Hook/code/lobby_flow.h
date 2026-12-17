@@ -96,6 +96,7 @@ bool LobbyFlow_SetScoreDisplay(bool shown);
 
 // True from match launch until the player is back in the lobby.
 bool LobbyFlow_InRoomMatch();
+bool LobbyFlow_GetDelayPicks(char* local, size_t localSize, char* opponent, size_t opponentSize);
 // Called from the result-phase hooks every frame the winner outro or result
 // screen runs, with sAction's winning team (negative for a draw).
 void LobbyFlow_OnResultPhase(int32_t winTeam);

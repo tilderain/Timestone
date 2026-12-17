@@ -1764,12 +1764,21 @@ uint32_t SelectRerollMask(int localTeam)
 // pick, where "Auto" is worked out from the ping measured on this connection
 // (up since both players accepted the match: the figure the prompt showed).
 // The other player's pick plays no part. Each side runs its own delay.
+// The picks of the match last started from a room, for the per-game summary
+// (LobbyFlow_GetDelayPicks). Kept apart from g_pairing, which is gone by the
+// time the last game of a match is summed up.
+bool g_matchPicksKnown = false;
+int g_matchLocalPick = kDelayPickAuto, g_matchOpponentPick = kDelayPickAuto;
+
 int32_t LocalMatchDelay()
 {
     int32_t delay = 2, rollback = 0;
     const uint32_t rtt = SteamTransport_GetRTT();
     LaunchMenu_GetAutomaticNetplaySettings(rtt, &delay, &rollback);
     if (g_pairing.localDelayPick > kDelayPickAuto) delay = g_pairing.localDelayPick - 1;
+    g_matchLocalPick = g_pairing.localDelayPick;
+    g_matchOpponentPick = g_pairing.opponentDelayPick;
+    g_matchPicksKnown = true;
     HookLog("LobbyFlow: delay picks local=%d opponent=%d measured ping=%u ms -> local delay %d\n",
             g_pairing.localDelayPick, g_pairing.opponentDelayPick, rtt, delay);
     return delay;
@@ -3650,6 +3659,20 @@ void LobbyFlow_DrawOverlay()
         ImGui::TextUnformatted("Starting lobby...");
     }
     ImGui::End();
+}
+
+// Each player's delay pick for the match last started from a room, as text:
+// "auto" (worked out from the ping on that player's side) or the delay.
+bool LobbyFlow_GetDelayPicks(char* local, size_t localSize, char* opponent, size_t opponentSize)
+{
+    if (!g_enabled || !g_matchPicksKnown) return false;
+    const auto write = [](char* out, size_t size, int pick) {
+        if (pick > kDelayPickAuto) snprintf(out, size, "%d", pick - 1);
+        else snprintf(out, size, pick == kDelayPickAuto ? "auto" : "none");
+    };
+    write(local, localSize, g_matchLocalPick);
+    write(opponent, opponentSize, g_matchOpponentPick);
+    return true;
 }
 
 bool LobbyFlow_InRoomMatch()

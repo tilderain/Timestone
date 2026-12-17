@@ -1,6 +1,7 @@
 // Native input hooks and frame-indexed netplay input scheduling.
 // Exchange button-remapped input before character-specific processing;
 // predict missing remote input and replay frames when confirmation differs.
+#include <cmath>
 #include "../pch.h"
 #include "controller.h"
 #include "input_latch.h"
@@ -494,6 +495,8 @@ static void SampleTimeSync(const InputPacket& packet, int64_t arrivalQpc)
     g_lastLeadTick = GetTickCount64();
 }
 
+static void NoteTimeSync(float advantage, float stretch);
+
 // Once a frame: the advantage, and the stretch that answers it.
 static void UpdateTimeSync()
 {
@@ -511,6 +514,7 @@ static void UpdateTimeSync()
     g_frameAdvantage.store(advantage, std::memory_order_relaxed);
     g_frameAdvantageKnown.store(true, std::memory_order_relaxed);
     g_frameStretch.store(stretch, std::memory_order_relaxed);
+    NoteTimeSync(advantage, stretch);
 }
 
 extern "C" bool Controller_GetFrameAdvantage(float* frames)
@@ -692,7 +696,27 @@ static struct GameNetStats {
     // The opponent's input suggestions: received, compared with the input
     // that followed, and found the same.
     uint32_t suggestions, suggestionsChecked, suggestionsRight;
+    // The frame advantage on every frame it was known, and the stretch that
+    // answered it (UpdateTimeSync).
+    uint32_t advantageFrames, stretchedFrames;
+    double advantageSum, stretchSum;
+    float lowestAdvantage, highestAdvantage, longestStretch;
 } g_gameNetStats;
+
+// One frame's advantage and stretch, for the game's summary.
+static void NoteTimeSync(float advantage, float stretch)
+{
+    GameNetStats& s = g_gameNetStats;
+    if (!s.advantageFrames || advantage < s.lowestAdvantage) s.lowestAdvantage = advantage;
+    if (!s.advantageFrames || advantage > s.highestAdvantage) s.highestAdvantage = advantage;
+    ++s.advantageFrames;
+    s.advantageSum += advantage;
+    if (stretch > 0.0f) {
+        ++s.stretchedFrames;
+        s.stretchSum += stretch;
+        if (stretch > s.longestStretch) s.longestStretch = stretch;
+    }
+}
 
 // A delay the running game was played at: both sides of a change made
 // during it, and the one it ended on.
@@ -766,6 +790,28 @@ static void LogGameNetSummary()
             suggestionsSent,
             suggestionModelMisses,
             s.suggestions, s.suggestionsRight, s.suggestionsChecked);
+    // Which game ran ahead, and what was done about it. The side ahead gets
+    // the other's input late and does the rolling back; the opponent's log
+    // shows the same figure with the sign turned. With the picks, one side's
+    // log says whether a one-sided game came of the clocks or of the delays.
+    char picks[64] = "";
+    char localPick[8], opponentPick[8];
+    if (LobbyFlow_GetDelayPicks(localPick, sizeof(localPick), opponentPick, sizeof(opponentPick)))
+        snprintf(picks, sizeof(picks), " | delay picks: this player %s, the opponent %s",
+                 localPick, opponentPick);
+    if (s.advantageFrames)
+        HookLog("Netplay: game clocks: this game ran %.2f frames %s the opponent's on average "
+                "(between %+.2f and %+.2f, ahead is positive; measured on %u of %u frames) | "
+                "frames lengthened to let the opponent catch up: %u, by %.1f%% on average, "
+                "%.1f%% at most%s\n",
+                std::fabs(s.advantageSum / s.advantageFrames),
+                s.advantageSum >= 0.0 ? "ahead of" : "behind",
+                s.lowestAdvantage, s.highestAdvantage, s.advantageFrames, s.frames,
+                s.stretchedFrames,
+                s.stretchedFrames ? 100.0 * s.stretchSum / s.stretchedFrames : 0.0,
+                100.0 * s.longestStretch, picks);
+    else
+        HookLog("Netplay: game clocks: never measured against the opponent's%s\n", picks);
 }
 
 // The game reads the controller once a frame, as its frame begins, and takes
