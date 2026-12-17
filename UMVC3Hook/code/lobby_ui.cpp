@@ -741,8 +741,14 @@ void LobbyUi::UpdateBrowse(const Input& input)
             browseSeekId_ = 0;
         }
     }
+    // The list sorted again under the cursor: stay on the lobby it was on.
+    if (!browseSeekId_ && browseCursorId_ && browseCursor_ < count &&
+        service_.Result(browseCursor_).id != browseCursorId_)
+        for (int i = 0; i < count; ++i)
+            if (service_.Result(i).id == browseCursorId_) browseCursor_ = i;
     if (browseCursor_ >= count) browseCursor_ = count > 0 ? count - 1 : 0;
     MoveCursor(browseCursor_, count, input, false);
+    browseCursorId_ = count > 0 ? service_.Result(browseCursor_).id : 0;
     if (browseCursor_ < browseScroll_) browseScroll_ = browseCursor_;
     if (browseCursor_ >= browseScroll_ + kBrowseRows) browseScroll_ = browseCursor_ - kBrowseRows + 1;
     if (browseScroll_ < 0) browseScroll_ = 0;

@@ -322,6 +322,9 @@ private:
     // goes to once the search for the list has come back (0: none).
     uint64_t roomId_ = 0;
     uint64_t browseSeekId_ = 0;
+    // The lobby the cursor is on: when the list is sorted again under it, the
+    // cursor goes with the lobby, not the row.
+    uint64_t browseCursorId_ = 0;
     int createCursor_ = 0;
     int seatSlot_ = 0;
     int seatSide_ = 0;

@@ -166,6 +166,12 @@ private:
 
     SearchResult results_[kMaxSearchResults] = {};
     int resultCount_ = 0;
+    // The list's order as it was last sorted (lowest ping first), kept until
+    // the lobbies in it change or one more of them has a ping: the estimates
+    // move a little all the time, and rows must not swap under the cursor.
+    uint64_t resultOrder_[kMaxSearchResults] = {};
+    int resultOrderCount_ = 0;
+    uint64_t resultOrderKey_ = 0;
 
     RoomState room_ = {};
     LocalState local_;

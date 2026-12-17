@@ -6,6 +6,7 @@
 #include "steam_lobby.h"
 #include "text_filter.h"
 
+#include <algorithm>
 #include <Windows.h>
 #include <cstdio>
 #include <cstdlib>
@@ -947,6 +948,28 @@ void SteamRoomService::RefreshResults()
         const char* hostIcon = SteamRoom_GetLobbyData(result.id, kHostIconKey);
         const int icon = hostIcon ? atoi(hostIcon) : kIconSteam;
         result.hostIcon = static_cast<int16_t>(icon < kIconSteam || icon > kIconMax ? kIconSteam : icon);
+    }
+    // Lowest ping first, a lobby whose ping is not known yet last, and Steam's
+    // order between equals. Sorted again only when the set of lobbies changes
+    // or another one's ping becomes known; otherwise the last order is kept.
+    uint64_t key = static_cast<uint64_t>(resultCount_) + 1;
+    for (int i = 0; i < resultCount_; ++i)
+        key += (results_[i].id * 0x9E3779B97F4A7C15ull) ^ (results_[i].pingMs >= 0 ? 0x5bd1e995u : 0u);
+    if (key != resultOrderKey_) {
+        std::stable_sort(results_, results_ + resultCount_, [](const SearchResult& a, const SearchResult& b) {
+            if ((a.pingMs < 0) != (b.pingMs < 0)) return b.pingMs < 0;
+            return a.pingMs >= 0 && a.pingMs < b.pingMs;
+        });
+        resultOrderKey_ = key;
+        resultOrderCount_ = resultCount_;
+        for (int i = 0; i < resultCount_; ++i) resultOrder_[i] = results_[i].id;
+    } else {
+        for (int at = 0; at < resultOrderCount_ && at < resultCount_; ++at)
+            for (int i = at; i < resultCount_; ++i)
+                if (results_[i].id == resultOrder_[at]) {
+                    if (i != at) std::swap(results_[i], results_[at]);
+                    break;
+                }
     }
     // What the lobby list is showing, whenever that set changes.
     static uint64_t listed = ~0ull;
