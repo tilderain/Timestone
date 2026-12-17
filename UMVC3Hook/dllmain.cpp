@@ -2277,6 +2277,27 @@ void OnInitializeHook()
 	// Patch single-instance mutex check: JNZ -> JMP to allow multiple instances
 	Memory::VP::Patch<uint8_t>(_addr(0x14051E1CB), 0xEB);
 
+	// The Resource heap is made 256 MB, not 128. A character's motion list
+	// (1.5 to 3.8 MB) has been refused by it with 19 to 40 MB free, and the
+	// game reads through the null it is given (umvc3.exe+0x5A34E6, about 50
+	// crash reports to 0.6.103, most after many offline battles). The size is
+	// the constant in MOV dword [RBP-2C],8000000 at 0x14025611D, in the
+	// function that makes the named heaps (0x140256050); it has to be changed
+	// before that runs, which is said in the log if it has not been.
+	{
+		const uint8_t* const instruction = reinterpret_cast<const uint8_t*>(_addr(0x14025611D));
+		static const uint8_t expected[7] = { 0xC7, 0x45, 0xD4, 0x00, 0x00, 0x00, 0x08 };
+		const bool heapMade = reinterpret_cast<const uint64_t*>(_addr(0x140D762F0))[10] != 0;
+		if (memcmp(instruction, expected, sizeof(expected)) != 0)
+			HookLog("UMVC3Hook: Resource heap size not changed (the instruction is not the one expected)\n");
+		else if (heapMade)
+			HookLog("UMVC3Hook: Resource heap size not changed (the heap was already made)\n");
+		else {
+			Memory::VP::Patch<uint32_t>(_addr(0x140256120), 0x10000000);
+			HookLog("UMVC3Hook: Resource heap will be made 256 MB\n");
+		}
+	}
+
 	// Check for command-line args using GetCommandLineA (avoids wchar_t size mismatch
 	// between Linux/GCC (32-bit) and Windows/MSVC (16-bit) under Wine/Proton)
 	const char* cmdLineA = GetCommandLineA();
