@@ -187,6 +187,138 @@ bool Readable(uintptr_t address, size_t size)
     return size <= end - address;
 }
 
+// The free blocks of one of the game's named heaps (MtScalableAllocator; all
+// eight that 0x140256050 makes are one, the Resource heap among them). Free
+// space is in two kinds of list, of blocks whose header says its size at +38
+// (bits 1 up, in 16-byte units) and the next block at +20:
+//   the heap's own list at +C0, of space no manager has taken;
+//   each of the eight managers' (+D8, A8 bytes each) blank list at +58, of
+//   space inside the pools it has taken.
+// An allocation is given the first blank block that holds it, then a piece of
+// the heap's list (0x1404CA650), so the largest block of either kind is the
+// largest request the heap can meet. The game changes the lists under a lock
+// for each manager (+80 in it) and one for the heap's list (+620); each is
+// taken here if it is free at once and its list left out if it is not, since
+// a crash report may be written with another thread stopped inside one.
+struct FreeBlocks {
+    uint64_t largest = 0, total = 0;
+    uintptr_t beforeLargest = 0; // the block just below the largest free one
+    unsigned count = 0, listsBusy = 0;
+    bool walked = false;
+};
+
+void WalkFreeList(uintptr_t first, uintptr_t low, uintptr_t high, FreeBlocks& out)
+{
+    unsigned steps = 0;
+    for (uintptr_t node = first; node && steps < 200000; ++steps) {
+        if (node < low || node + 0x50 > high || (node & 0xF)) return; // not a block of this heap
+        const uint64_t bytes = static_cast<uint64_t>(*reinterpret_cast<const uint32_t*>(node + 0x38) >> 1) << 4;
+        out.total += bytes;
+        ++out.count;
+        if (bytes > out.largest) {
+            out.largest = bytes;
+            out.beforeLargest = *reinterpret_cast<const uintptr_t*>(node + 0x30);
+        }
+        node = *reinterpret_cast<const uintptr_t*>(node + 0x20);
+    }
+}
+
+FreeBlocks ScalableHeapFreeBlocks(uintptr_t heap)
+{
+    FreeBlocks out;
+    if (!Readable(heap, 0x660)) return out;
+    const uintptr_t low = *reinterpret_cast<const uintptr_t*>(heap + 0x90);
+    const uintptr_t high = *reinterpret_cast<const uintptr_t*>(heap + 0x98);
+    const uint64_t capacity = *reinterpret_cast<const uint64_t*>(heap + 0x18);
+    if (!low || high <= low || high - low != capacity || !Readable(low, high - low)) return out;
+    out.walked = true;
+    for (unsigned manager = 0; manager < 8; ++manager) {
+        const uintptr_t record = heap + 0xD8 + manager * 0xA8;
+        CRITICAL_SECTION* const lock = reinterpret_cast<CRITICAL_SECTION*>(record + 0x80);
+        if (!TryEnterCriticalSection(lock)) { ++out.listsBusy; continue; }
+        WalkFreeList(*reinterpret_cast<const uintptr_t*>(record + 0x58), low, high, out);
+        LeaveCriticalSection(lock);
+    }
+    CRITICAL_SECTION* const lock = reinterpret_cast<CRITICAL_SECTION*>(heap + 0x620);
+    if (TryEnterCriticalSection(lock)) {
+        WalkFreeList(*reinterpret_cast<const uintptr_t*>(heap + 0xC0), low, high, out);
+        LeaveCriticalSection(lock);
+    } else {
+        ++out.listsBusy;
+    }
+    return out;
+}
+
+// What is in the pool that stands just below the largest free block of such
+// a heap: when free space is in pieces, that pool is what keeps the pieces
+// apart, and it stays for as long as one allocation in it does. The heap's
+// list is of whole pools; a manager takes one (0x50 header: +10 how many
+// allocations are in it, +38 its size) and cuts it into blocks, each with a
+// 0x50 header of its own (+38 size with bit 0 set while in use, +40 the size
+// asked for; the 8 bytes before the allocation say how far it is from the
+// block's start, 0x1404CB260). An allocation that is an MtObject is named by
+// its class and, as a cResource is, by the path that follows at +0C; any
+// other by its first bytes.
+void DescribeAllocation(uintptr_t block, uintptr_t high, char* out, size_t size)
+{
+    const uint64_t asked = *reinterpret_cast<const uint64_t*>(block + 0x40);
+    uintptr_t user = 0;
+    for (uintptr_t align = 0x10; align <= 0x1000 && !user; align <<= 1) {
+        const uintptr_t at = (block + 0x4F + align) & ~(align - 1);
+        if (at + 0x30 <= high && *reinterpret_cast<const uint64_t*>(at - 8) == at - block) user = at;
+    }
+    if (!user) { snprintf(out, size, "%.2f MB (not read)", asked / 1048576.0); return; }
+    char what[96] = {};
+    const uintptr_t image = static_cast<uintptr_t>(_addr(0x140000000));
+    const auto inImage = [&](uintptr_t address) { return address >= image && address < image + 0xF06000; };
+    const uintptr_t vtable = *reinterpret_cast<const uintptr_t*>(user);
+    if (inImage(vtable) && Readable(vtable, 0x28)) {
+        const uintptr_t getDti = *reinterpret_cast<const uintptr_t*>(vtable + 0x20);
+        if (inImage(getDti)) {
+            const uintptr_t dti = reinterpret_cast<uintptr_t(__fastcall*)(uintptr_t)>(getDti)(user);
+            const uintptr_t name = Readable(dti, 0x10) ? *reinterpret_cast<const uintptr_t*>(dti + 8) : 0;
+            char path[48] = {};
+            for (size_t i = 0; i + 1 < sizeof(path); ++i) {
+                const char c = reinterpret_cast<const char*>(user + 0x0C)[i];
+                if (c < 0x20 || c > 0x7E) break;
+                path[i] = c;
+            }
+            if (Readable(name, 32))
+                snprintf(what, sizeof(what), "%.31s%s%s", reinterpret_cast<const char*>(name), path[0] ? " " : "", path);
+        }
+    }
+    if (!what[0]) {
+        const uint8_t* const bytes = reinterpret_cast<const uint8_t*>(user);
+        snprintf(what, sizeof(what), "data starting %02X %02X %02X %02X %02X %02X %02X %02X", bytes[0], bytes[1],
+                 bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7]);
+    }
+    snprintf(out, size, "%.2f MB %s", asked / 1048576.0, what);
+}
+
+void DescribeBlock(uintptr_t pool, uintptr_t low, uintptr_t high, char* out, size_t size)
+{
+    out[0] = '\0';
+    if (pool < low || pool + 0xA0 > high || (pool & 0xF)) return;
+    const uint64_t poolBytes = static_cast<uint64_t>(*reinterpret_cast<const uint32_t*>(pool + 0x38) >> 1) << 4;
+    const unsigned live = *reinterpret_cast<const uint32_t*>(pool + 0x10);
+    if (poolBytes < 0xA0 || pool + poolBytes > high) return;
+    int used = snprintf(out, size, "a pool of %.2f MB at +%.1f MB holding %u allocation%s", poolBytes / 1048576.0,
+                        (pool - low) / 1048576.0, live, live == 1 ? "" : "s");
+    unsigned named = 0, steps = 0;
+    for (uintptr_t block = pool + 0x50; block + 0x50 <= pool + poolBytes && steps < 4096 && named < 3; ++steps) {
+        const uint32_t word = *reinterpret_cast<const uint32_t*>(block + 0x38);
+        const uint64_t bytes = static_cast<uint64_t>(word >> 1) << 4;
+        if (bytes < 0x50) break;
+        if ((word & 1) && used > 0 && static_cast<size_t>(used) < size) {
+            char what[128];
+            DescribeAllocation(block, pool + poolBytes, what, sizeof(what));
+            used += snprintf(out + used, size - used, "%s%s", named ? "; " : ": ", what);
+            ++named;
+        }
+        block += bytes;
+    }
+}
+
 } // namespace
 
 // The game's own heaps (MtMemoryAllocator's table of 64, 0x140D762F0): bytes
@@ -246,6 +378,20 @@ void EnvironmentLog_GameHeaps(char* out, size_t size)
         char name[16] = {};
         if (Readable(heapAt(slot), 0x60)) nameOf(heapAt(slot), name);
         append(" | motion lists load from heap %u (%s)", slot, name);
+        // Whether that heap is full or in pieces: the crash has come with 19
+        // to 40 MB of it free and a request of 1.5 to 3.6 MB refused.
+        const FreeBlocks free = ScalableHeapFreeBlocks(heapAt(slot));
+        if (!free.walked)
+            append(", its free blocks not readable");
+        else {
+            append(", its largest free block %.2f MB of %.1f MB free in %u blocks%s", free.largest / 1048576.0,
+                   free.total / 1048576.0, free.count, free.listsBusy ? " (a list in use was left out)" : "");
+            const uintptr_t heap = heapAt(slot);
+            char before[420];
+            DescribeBlock(free.beforeLargest, *reinterpret_cast<const uintptr_t*>(heap + 0x90),
+                          *reinterpret_cast<const uintptr_t*>(heap + 0x98), before, sizeof(before));
+            if (before[0]) append(", below it %s", before);
+        }
     }
 }
 
