@@ -54,6 +54,13 @@ static constexpr uintptr_t FN_UFADE_MOVE = 0x14044D510;
 static constexpr uintptr_t FN_UBTSCORE_UPDATE = 0x14030BC50;
 static constexpr uintptr_t FN_UI_FONT_SET_TEXT = 0x1402CEF30;
 static constexpr uintptr_t FN_UI_SET_VISIBLE = 0x140002A70;
+static constexpr uintptr_t FN_GAMEUI_GET_EFFECTIVE_PAUSE = 0x140006BA0;
+// A text unit's message by index (0x1402CE750, "cChrInput__getInputDirection"
+// in the database), and what uBtScore puts on Font_Listen while a fight
+// request is on (msg_sys_menu): 0x60D "SEARCHING RANKED MATCH", 0x60F
+// "SEARCHING PLAYER MATCH". A room's match is a player match.
+static constexpr uintptr_t FN_UI_FONT_SET_MESSAGE = 0x1402CE750;
+static constexpr int32_t kMessageSearchingPlayerMatch = 0x60F;
 static constexpr uintptr_t FN_GAME_CONFIG_GET_INSTANCE = 0x140001AB0;
 static constexpr uintptr_t FN_FORMAT_PLAYER_NAME = 0x14024F720;
 static constexpr uintptr_t PTR_SCAMERA = 0x140E17930;
@@ -209,6 +216,25 @@ static void __fastcall hkBtScoreUpdate(uint64_t score, uint64_t a2,
                                         uint64_t a3, uint64_t a4)
 {
     oBtScoreUpdate(score, a2, a3, a4);
+    // Training from a room: the room's state on Font_Listen (+0x100), the
+    // unit the game shows its fight request on in arcade and training
+    // (messages 0x60D / 0x60F), as it lays it out and hidden while paused
+    // as the game hides it.
+    char training[48];
+    if (LobbyFlow_GetTrainingStatus(training, sizeof(training))) {
+        if (const uint64_t unit = *(uint64_t*)(score + 0x100)) {
+            const uint64_t gameUi = ((uint64_t(__fastcall*)())_addr(0x140001AC0))();
+            const bool paused = gameUi &&
+                ((bool(__fastcall*)(uint64_t))_addr(FN_GAMEUI_GET_EFFECTIVE_PAUSE))(gameUi);
+            if (!paused && training[0])
+                ((void(__fastcall*)(uint64_t, const char*))_addr(FN_UI_FONT_SET_TEXT))(unit,
+                                                                                      training);
+            else if (!paused) // seated: the game's own message, as it sets it
+                ((void(__fastcall*)(uint64_t, int32_t, uint64_t, uint64_t))
+                     _addr(FN_UI_FONT_SET_MESSAGE))(unit, kMessageSearchingPlayerMatch, 0, 0);
+            ((void(__fastcall*)(uint64_t, bool))_addr(FN_UI_SET_VISIBLE))(unit, !paused);
+        }
+    }
     if (!Netplay_IsActive()) return;
 
     const bool hasSteamNames = SteamLobby_HasPeerProfile();

@@ -150,6 +150,10 @@ struct Member {
     uint32_t watchSeq;
     uint64_t upstream;
     int16_t pingMs; // estimated ping to the local player, -1 when unknown
+    // In the game's training mode with the room kept up behind it (GO TO
+    // TRAINING MODE): still in their seat or queue, and back when a match is
+    // waiting for them.
+    bool training;
 };
 
 enum class SlotState : uint8_t {
@@ -312,6 +316,9 @@ public:
     // The local player's preferred stage (see Member::stage). A match is
     // fought on one of its two players' preferred stages, picked at random.
     virtual void SetStage(int stage) = 0;
+    // The local player is (or is no longer) in training mode: see
+    // Member::training. Shown to the room.
+    virtual void SetTraining(bool training) { (void)training; }
     // Texture holding a member's Steam profile picture (0 = the local
     // player); the default player icon until one is available.
     virtual Tex AvatarTex(uint64_t memberId) const = 0;

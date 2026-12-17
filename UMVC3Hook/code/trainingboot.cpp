@@ -1082,7 +1082,8 @@ static void __fastcall Hook_setTeamAutoJump(uint64_t battleSetting,
         caller == (uintptr_t)_addr(ACTION_AUTO_JUMP_P2_RETURN);
     // A battle started from the game's own main menu was not booted from
     // g_bootConfig: the game's value (the player's option) stands.
-    if (constructingBattle && !LobbyFlow_IsReleasedToMainMenu()) {
+    // Nor was the training room reached from a lobby: the game's own select.
+    if (constructingBattle && !LobbyFlow_IsReleasedToMainMenu() && !LobbyFlow_InTraining()) {
         const int configTeam = team == 0 ? 0 : 1;
         enabled = g_bootConfig.autoJump[configTeam];
     }

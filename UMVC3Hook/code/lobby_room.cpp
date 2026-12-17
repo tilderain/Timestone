@@ -34,6 +34,10 @@ int KnownStage(int id)
         if (kStages[i].id == id) return id;
     return kStageAny;
 }
+// Per-member, likewise: "1" while the member is in training mode from the
+// room (Member::training). Anything else, and a build that never wrote it,
+// reads as not.
+constexpr char kTrainingKey[] = "tt";
 constexpr char kMusicKey[] = "bgm";      // lobby data: the host's music choice
 // Lobby data read by the lobby list: the host's Steam id (decimal) and icon.
 constexpr char kHostIdKey[] = "hid";
@@ -736,6 +740,15 @@ void SteamRoomService::SetStage(int stage)
     RefreshRoom();
 }
 
+void SteamRoomService::SetTraining(bool training)
+{
+    if (local_.training == training) return;
+    local_.training = training;
+    if (!SteamRoom_IsActive()) return;
+    SteamRoom_SetLocalData(kTrainingKey, training ? "1" : "0");
+    RefreshRoom();
+}
+
 void SteamRoomService::SetIcon(int icon)
 {
     local_.icon = icon < kIconSteam || icon > kIconMax ? kIconSteam : icon;
@@ -1080,6 +1093,7 @@ void SteamRoomService::RefreshRoom()
             member.team = local_.team;
             member.icon = static_cast<int16_t>(local_.icon);
             member.stage = static_cast<int16_t>(local_.stage);
+            member.training = local_.training;
             member.wins = static_cast<int16_t>(local_.wins);
             member.losses = static_cast<int16_t>(local_.losses);
             member.setWins = static_cast<int8_t>(local_.setWins);
@@ -1113,6 +1127,8 @@ void SteamRoomService::RefreshRoom()
             member.icon = static_cast<int16_t>(icon < kIconSteam || icon > kIconMax ? kIconSteam : icon);
             const char* stageText = SteamRoom_GetMemberData(id, kStageKey);
             member.stage = static_cast<int16_t>(KnownStage(stageText ? atoi(stageText) - 1 : kStageAny));
+            const char* trainingText = SteamRoom_GetMemberData(id, kTrainingKey);
+            member.training = trainingText && trainingText[0] == '1' && !trainingText[1];
             if (member.slot >= next.settings.slotCount) member.slot = -1;
             if (member.watchSlot >= next.settings.slotCount) member.watchSlot = -1;
             if (member.queueSlot >= next.settings.slotCount) member.queueSlot = -1;
@@ -1341,6 +1357,7 @@ void SteamRoomService::Pump()
         watchIntent_ = -1;
         resumeWatch_ = -1;
         local_.status = MemberStatus::Idle;
+        local_.training = false;
         local_.wins = 0;
         local_.losses = 0;
         local_.setWins = 0;
@@ -1422,6 +1439,7 @@ void SteamRoomService::Pump()
             SteamRoom_SetLocalData(kIconKey, value);
             snprintf(value, sizeof(value), "%d", local_.stage + 1);
             SteamRoom_SetLocalData(kStageKey, value);
+            SteamRoom_SetLocalData(kTrainingKey, local_.training ? "1" : "0");
             AddChat("", "Rejoined the lobby.", true);
             RefreshRoom();
             HookLog("LobbyRoom: back in room %llu (%d members)\n",

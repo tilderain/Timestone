@@ -452,6 +452,12 @@ void EscMenuImGui_Draw()
         LobbyFlow_RequestLeaveMatch();
         g_open = false;
     }
+    // The training room reached from a lobby: back to the room and the seat
+    // or place in line that was kept there.
+    if (LobbyFlow_InTraining() && ImGui::Button("Return to Lobby", buttonSize)) {
+        LobbyFlow_RequestLeaveTraining();
+        g_open = false;
+    }
     // In a lobby match the way out is Return to Lobby; quitting the game
     // from here would drop the opponent and the room in one click.
     if (!LobbyFlow_InRoomMatch() && ImGui::Button("Exit Game", buttonSize))

@@ -1,5 +1,6 @@
 #include "../pch.h"
 #include "lobby_flow.h"
+#include "lobby_challenger.h"
 #include "lobby_local.h"
 #include "lobby_music.h"
 #include "discord_presence.h"
@@ -196,6 +197,7 @@ enum class Phase {
     Handshake,  // exchanging settings and rosters over the fresh connection
     Launching,  // lobby torn down, BootIntoTraining in progress
     InMatch,    // battle running
+    Training,   // the game's training mode, the room kept up behind it
     Returning,  // aTitle requested after a match
 };
 
@@ -254,6 +256,36 @@ char g_watchLine[160] = {};
 // Spectating: who else watches, the setup's queue and where the feed comes
 // from, as text for the Esc menu. Written on the game thread each tick.
 SpectatorInfo g_watchInfo = {};
+
+// GO TO TRAINING MODE in the lobby menu: the game's own training mode, entered
+// from the room and left for it again. The player keeps their seat or their
+// place in line meanwhile, and is taken back when someone sits down opposite
+// them, behind the game's "HERE COMES A NEW CHALLENGER".
+bool g_trainingWanted = false;     // picked in the menu, not yet booted
+bool g_training = false;           // in it, or on the way back from it
+ULONGLONG g_trainingTitleTick = 0; // when the title area it was entered from last ran
+ULONGLONG g_trainingBeginTick = 0; // when its select screen was asked for
+bool g_challengerUp = false;       // the banner is playing
+// The match connection to the challenger was opened from the training room
+// (g_pairing is theirs): back at the title the lobby carries on from
+// Phase::Connecting instead of finding the pairing again.
+bool g_trainingDialed = false;
+ULONGLONG g_challengerSeenTick = 0; // when the opponent was first seen in the seat
+// "Return to Lobby" in the plugin's menu, which runs on the render thread.
+std::atomic<bool> g_trainingExitRequested{false};
+// How long a challenger waits for the fight to be on before the player is
+// taken back without the banner: the training room may still be loading, or
+// being reset. (A second on the select screen, when it is on its way in or
+// out and the banner cannot be put up on it.)
+constexpr ULONGLONG kChallengerWaitMs = 20000;
+// The game's own entry to its training mode from the title area, as its
+// Offline menu makes it (uMenuLocal: battle type 5, then the select screen;
+// native_charsel.cpp does the same for versus).
+constexpr uintptr_t SBATTLESETTING_GET_INSTANCE = 0x140004700;
+constexpr uintptr_t SBATTLESETTING_SET_BATTLE_TYPE = 0x14024E050; // (this, type)
+constexpr int32_t kBattleTypeTraining = 5;
+constexpr uintptr_t SGAMEUI_SET_CSS_STATE = 0x140214AC0;          // (this, state)
+constexpr uintptr_t ACHRSELECT_DTI = 0x140D50128;
 
 MatchPairing g_pairing = {};
 ULONGLONG g_launchWaitTick = 0; // player 2: when player 1 was first seen fighting
@@ -1166,8 +1198,29 @@ using TitleInit = void(__fastcall*)(uint64_t, uint64_t, uint64_t, uint64_t);
 TitleInit g_originalTitleInit = nullptr;
 bool g_titleInitHookInstalled = false;
 
+void SetPhase(Phase phase);
+
 void __fastcall Hook_TitleInit(uint64_t area, uint64_t a, uint64_t b, uint64_t c)
 {
+    if (g_enabled && !g_releasedToMainMenu && g_training &&
+        (g_phase == Phase::Training || g_phase == Phase::Returning)) {
+        if (g_phase == Phase::Training) {
+            // The game's own way out of the training room: its pause menu,
+            // or backing out of its character select.
+            HookLog("LobbyFlow: training mode left from the game's own menus\n");
+            Challenger_Forget();
+            g_challengerUp = false;
+            TrainingBoot_PrepareNextBoot(false);
+            g_titleNeedsSetup = true;
+            SetPhase(Phase::Returning);
+        }
+        // Those ask for the main menu (boot state 1 and others), and can do
+        // so in the same moment the lobby asks for the title. The lobby
+        // takes over the press-start screen, as it does back from a match.
+        using GetGameUi = uint64_t(__fastcall*)();
+        if (const uint64_t gameUi = reinterpret_cast<GetGameUi>(_addr(SGAMEUI_GET_INSTANCE))())
+            *reinterpret_cast<int32_t*>(gameUi + SGAMEUI_BOOT_STATE) = kBootStateTitle;
+    }
     g_originalTitleInit(area, a, b, c);
     // A reload into the real main menu starts its own theme in init.
     if (!g_enabled || g_releasedToMainMenu) return;
@@ -1627,7 +1680,7 @@ void SetPhase(Phase phase)
     // An accepted invite does not pull the room out from under a match.
     if (g_service)
         g_service->HoldRoomChange(phase == Phase::Launching || phase == Phase::InMatch ||
-                                  phase == Phase::Returning);
+                                  phase == Phase::Training || phase == Phase::Returning);
 }
 
 void DropMatchConnection()
@@ -2437,17 +2490,29 @@ bool PumpHandshake(bool bothReady)
     return false;
 }
 
+// Opens the match connection to the player in the opposite seat: the start
+// of Phase::Connecting. The training room does this too, on the spot, so the
+// other player's call is answered while this one is still on the way back.
+bool OpenMatchConnection(const MatchPairing& pairing)
+{
+    g_pairing = pairing;
+    g_matchIsHost = pairing.localSide == 0;
+    g_launchSent = false;
+    g_launchFirstTo = -1;
+    g_rerollMask = 0;
+    if (!SteamRoom_ConnectPeer(pairing.opponentId, g_matchIsHost)) return false;
+    g_bothReadyTick = 0;
+    HookLog("LobbyFlow: pairing found slot=%d side=%d opponent=%llu\n", pairing.slot,
+            pairing.localSide, static_cast<unsigned long long>(pairing.opponentId));
+    return true;
+}
+
 void UpdateMatchStart(bool cancelPressed)
 {
     if (g_phase == Phase::Lobby) {
         MatchPairing pairing;
         if (!g_service->FindPairing(pairing)) return;
-        g_pairing = pairing;
-        g_matchIsHost = pairing.localSide == 0;
-        g_launchSent = false;
-        g_launchFirstTo = -1;
-        g_rerollMask = 0;
-        if (!SteamRoom_ConnectPeer(pairing.opponentId, g_matchIsHost)) {
+        if (!OpenMatchConnection(pairing)) {
             g_service->FinishMatch(false, false);
             g_service->Stand(); // do not retry every frame
             g_ui->ShowNotice("Failed to create game session.");
@@ -2455,10 +2520,7 @@ void UpdateMatchStart(bool cancelPressed)
         }
         // No overlay: the connection is made behind the pre-match prompts so
         // they can show the ping actually measured between the two players.
-        g_bothReadyTick = 0;
         SetPhase(Phase::Connecting);
-        HookLog("LobbyFlow: pairing found slot=%d side=%d opponent=%llu\n", pairing.slot,
-                pairing.localSide, static_cast<unsigned long long>(pairing.opponentId));
         return;
     }
 
@@ -2693,7 +2755,10 @@ void OnOfflineSelectLeaving()
 
 void OfflineCharSelFrame()
 {
-    const bool enabled = g_releasedToMainMenu && g_ui && g_phase == Phase::Lobby && !g_charSelArea;
+    // ...and from a room's GO TO TRAINING MODE.
+    const bool enabled = g_ui && !g_charSelArea &&
+                         (g_training ? g_phase == Phase::Training && !g_challengerUp
+                                     : g_releasedToMainMenu && g_phase == Phase::Lobby);
     if (!enabled || !charsel::OfflineScreenUp()) {
         charsel::SetOfflinePresets(enabled, false, &OnOfflineSelectLeaving);
         CloseOfflineSelect();
@@ -3038,6 +3103,155 @@ void CharSelFrame()
 }
 
 // ---------------------------------------------------------------------------
+// Training from the room
+// ---------------------------------------------------------------------------
+// To the game's own training mode by way of its character select, as from
+// its Offline menu: the player picks both teams there (the lobby's preset
+// list is offered on it, OfflineCharSelFrame) and everything after is the
+// game's. The lobby's part is the room behind it.
+void BeginTraining()
+{
+    MatchPairing pairing;
+    if (g_phase != Phase::Lobby || g_spectating || g_mainMenuReleaseAt || g_charSelWanted ||
+        g_updateFlow != UpdateFlow::Idle || !g_service->Room().inRoom ||
+        g_service->FindPairing(pairing))
+        return; // a match is already on its way, or the room is gone
+    using GetInstance = void*(__fastcall*)();
+    void* battleSetting = reinterpret_cast<GetInstance>(_addr(SBATTLESETTING_GET_INSTANCE))();
+    void* gameUi = reinterpret_cast<GetInstance>(_addr(SGAMEUI_GET_INSTANCE))();
+    const uint64_t area = *reinterpret_cast<uint64_t*>(_addr(SAREA_INSTANCE_PTR));
+    if (!battleSetting || !gameUi || !area) return;
+    // The game reads one pad for player 1 offline: the one this was picked with.
+    FollowActivePad();
+    TrainingBoot_SetFiveBarStart(false); // a watched match may have left it on
+    // The lobby's units die with the title area.
+    Native_Shutdown();
+    using SetInt = void(__fastcall*)(void*, int32_t);
+    reinterpret_cast<SetInt>(_addr(SBATTLESETTING_SET_BATTLE_TYPE))(battleSetting,
+                                                                   kBattleTypeTraining);
+    reinterpret_cast<SetInt>(_addr(SGAMEUI_SET_CSS_STATE))(gameUi, 0);
+    using RequestTransition = void(__fastcall*)(uint64_t, void*);
+    (*reinterpret_cast<RequestTransition*>(*reinterpret_cast<uint64_t*>(area) +
+                                           SAREA_VT_REQUEST_TRANSITION))(
+        area, reinterpret_cast<void*>(_addr(ACHRSELECT_DTI)));
+    g_titleNeedsSetup = true;
+    SetBgm(Bgm::None); // the select screen plays its own
+    g_ui->ClosePresetPicker();
+    g_training = true;
+    g_trainingTitleTick = g_trainingBeginTick = GetTickCount64();
+    g_trainingDialed = false;
+    g_challengerSeenTick = 0;
+    g_trainingExitRequested.store(false, std::memory_order_relaxed);
+    g_service->SetTraining(true);
+    SetPhase(Phase::Training);
+    HookLog("LobbyFlow: going to training mode from the room\n");
+}
+
+// Back to the room, from wherever the training room has got to. The title
+// hook finds g_training set and shows the room as it now is.
+void LeaveTraining(const char* reason)
+{
+    HookLog("LobbyFlow: leaving training mode (%s)\n", reason);
+    Challenger_End();
+    g_challengerUp = false;
+    CloseOfflineSelect(); // the preset list, if this is its character select
+    charsel::SetOfflinePresets(false, false, nullptr);
+    TrainingBoot_PrepareNextBoot(false);
+    g_titleNeedsSetup = true;
+    using GetInstance = uint64_t(__fastcall*)();
+    if (const uint64_t gameUi = reinterpret_cast<GetInstance>(_addr(SGAMEUI_GET_INSTANCE))())
+        *reinterpret_cast<int32_t*>(gameUi + SGAMEUI_BOOT_STATE) = kBootStateTitle;
+    if (!RequestTitleArea()) HookLog("LobbyFlow: sArea is unavailable; cannot return to title\n");
+    SetPhase(Phase::Returning);
+}
+
+// Once per game tick in the training room. The room goes on behind it: the
+// queue moves and seats the player (SteamRoomService::RunQueue), and a
+// pairing is what the lobby's pre-match prompts start from.
+void TrainingFrame()
+{
+    g_service->Pump();
+    PumpSpectate();
+    // The title area it was entered from is still the one running: nothing
+    // is asked of the area manager until the select screen has taken over.
+    if (GetTickCount64() - g_trainingTitleTick < 200) return;
+    if (g_challengerUp) {
+        if (Challenger_Tick()) return;
+        g_challengerUp = false;
+        LeaveTraining("a challenger");
+        return;
+    }
+    // The preset list on the game's select screen, as from its main menu.
+    OfflineCharSelFrame();
+    if (g_trainingExitRequested.exchange(false, std::memory_order_acq_rel)) {
+        LeaveTraining("Return to Lobby");
+        return;
+    }
+    if (!g_service->Room().inRoom) {
+        LeaveTraining("the room is gone");
+        return;
+    }
+    if (g_service->RoomChangeWaiting()) {
+        LeaveTraining("an invite was accepted");
+        return;
+    }
+    using GetInstance = uint64_t(__fastcall*)();
+    const uint64_t action = reinterpret_cast<GetInstance>(_addr(0x140001A90))();
+    // The fight is on: sAction is in its fighting step and the characters
+    // are there (the step is still the last battle's while the next loads).
+    using CountCharacters = int32_t(__fastcall*)(uint64_t);
+    const uint64_t characters = reinterpret_cast<GetInstance>(_addr(0x140001AA0))();
+    const bool fighting = action && *reinterpret_cast<int32_t*>(action + 0xD8) == 5 &&
+                          characters &&
+                          reinterpret_cast<CountCharacters>(_addr(0x140058EE0))(characters) > 0 &&
+                          !charsel::OfflineAreaAlive();
+    // The select screen is up and nothing has been asked for in its place.
+    // The banner is tried there too, as the game's own fight request shows
+    // it on that screen; its layout is the battle's, and if that is not
+    // loaded the player goes back without it.
+    const bool selecting = charsel::OfflineScreenUp();
+
+    MatchPairing pairing;
+    const bool paired = g_service->FindPairing(pairing);
+    if (g_trainingDialed && (!paired || pairing.opponentId != g_pairing.opponentId)) {
+        // They gave the seat up again, or someone else has it now.
+        HookLog("LobbyFlow: the challenger left the seat; staying in training mode\n");
+        DropMatchConnection();
+        g_trainingDialed = false;
+        g_challengerSeenTick = 0;
+    }
+    if (!paired) {
+        g_challengerSeenTick = 0;
+        return;
+    }
+    const ULONGLONG now = GetTickCount64();
+    if (!g_challengerSeenTick) {
+        g_challengerSeenTick = now;
+        HookLog("LobbyFlow: challenger %llu at setup %d while in training mode\n",
+                static_cast<unsigned long long>(pairing.opponentId), pairing.slot + 1);
+    }
+    // Their game calls the moment they sit down, and gives up on a call that
+    // is not answered in time: it is answered from here, not from the room.
+    if (!g_trainingDialed) g_trainingDialed = OpenMatchConnection(pairing);
+    if (fighting || selecting) {
+        // The preset list comes off the select screen first.
+        if (selecting) {
+            CloseOfflineSelect();
+            charsel::SetOfflinePresets(false, false, nullptr);
+        }
+        if (Challenger_Begin()) {
+            g_challengerUp = true;
+            Native_FocusGameWindow();
+        } else {
+            LeaveTraining("a challenger, no banner");
+        }
+        return;
+    }
+    if (now - g_challengerSeenTick > (charsel::OfflineAreaAlive() ? 1000 : kChallengerWaitMs))
+        LeaveTraining("a challenger, the fight is not running");
+}
+
+// ---------------------------------------------------------------------------
 // Title hold
 // ---------------------------------------------------------------------------
 void EnsureObjects()
@@ -3248,6 +3462,16 @@ void RunLobbyFrame(uint64_t titleArea)
         return;
     }
 
+    // GO TO TRAINING MODE: like a match, not booted over a save being written.
+    g_trainingWanted |= g_ui->TakeTrainingRequested();
+    if (g_trainingWanted && !saving) {
+        g_trainingWanted = false;
+        BeginTraining();
+        // The select screen's area was just asked for: nothing more of the
+        // lobby is drawn in this one.
+        if (g_phase == Phase::Training) return;
+    }
+
     if (g_ui->TakeCharSelectRequested()) {
         // Opened once the match connection is up (UpdateMatchStart); the
         // prompt holds still under this until then.
@@ -3441,6 +3665,37 @@ bool LobbyFlow_InRoomMatch()
     return g_enabled && (g_phase == Phase::Launching || g_phase == Phase::InMatch);
 }
 
+bool LobbyFlow_InTraining()
+{
+    return g_enabled && g_phase == Phase::Training;
+}
+
+bool LobbyFlow_GetTrainingStatus(char* text, size_t size)
+{
+    if (!text || !size) return false;
+    text[0] = '\0';
+    if (!g_enabled || g_phase != Phase::Training || g_challengerUp || !g_service) return false;
+    const Member* local = LocalRoomMember();
+    if (!local) return false;
+    if (local->queueSlot >= 0 && local->queuePos >= 1) {
+        int waiting = 0;
+        const RoomState& room = g_service->Room();
+        for (int i = 0; i < room.memberCount; ++i)
+            waiting += room.members[i].queueSlot == local->queueSlot;
+        snprintf(text, size, "QUEUE POSITION %d / %d", local->queuePos, waiting);
+    } else if (local->slot >= 0) {
+        // Seated: left empty, for the game's own fight request message.
+    } else {
+        snprintf(text, size, "NOT IN A QUEUE");
+    }
+    return true;
+}
+
+void LobbyFlow_RequestLeaveTraining()
+{
+    g_trainingExitRequested.store(true, std::memory_order_release);
+}
+
 bool LobbyFlow_RoomAllowsHotkeys()
 {
     // Not once the set is decided: the players are on their way back to the
@@ -3464,6 +3719,15 @@ bool LobbyFlow_TitleTick(uint64_t titleArea)
     EnsureFramePacing();
     // On its way out to the character select: the game tick has the lobby.
     if (g_charSelArea) return false;
+    if (g_phase == Phase::Training) {
+        // Likewise on its way to the training mode's select screen.
+        g_trainingTitleTick = GetTickCount64();
+        if (g_trainingTitleTick - g_trainingBeginTick < 5000) return false;
+        // The select screen never came: the room is put back up in this
+        // title area (below, as when coming back from training).
+        HookLog("LobbyFlow: the training select screen did not open; back to the room\n");
+        SetPhase(Phase::Returning);
+    }
     if (g_phase == Phase::Launching) {
         if (TrainingBoot_HasNetworkFailed()) {
             // The opponent vanished between the handshake and the battle boot.
@@ -3503,7 +3767,21 @@ bool LobbyFlow_TitleTick(uint64_t titleArea)
         RetireNativeTitleUnits(titleArea);
         ApplyPressStartState();
         EnsureObjects();
-        if ((g_phase == Phase::Returning || g_phase == Phase::InMatch) && g_spectating) {
+        if (g_training) {
+            // Back from the training room: the seat or the place in line was
+            // kept all along, and a challenger's prompts start by themselves.
+            g_training = false;
+            g_service->SetTraining(false);
+            if (g_service->Room().inRoom) {
+                g_ui->ReturnToRoom();
+                g_entrancePending = false;
+            }
+            // With a challenger the match connection is already being made
+            // (TrainingFrame); the connecting phase sees to it from here,
+            // and to a challenger who has left in the meantime.
+            SetPhase(g_trainingDialed ? Phase::Connecting : Phase::Lobby);
+            g_trainingDialed = false;
+        } else if ((g_phase == Phase::Returning || g_phase == Phase::InMatch) && g_spectating) {
             // Back from watching: nothing of the match was ours.
             const bool replay = g_replaying;
             StopSpectating();
@@ -4117,6 +4395,10 @@ void LobbyFlow_GameTick()
                      MatchLocalTeam(), g_spectating, FrameStepper_GetBattleGeneration(),
                      !g_spectating && resultTimer && LobbyFlow_AllowResultRestart()
                          ? kResultMenuSeconds : 0);
+    if (g_phase == Phase::Training) {
+        TrainingFrame();
+        return;
+    }
     if (g_charSelArea && !matchSelect) {
         CharSelFrame();
         return;
@@ -4281,6 +4563,9 @@ void LobbyFlow_FillPresence(PresenceSnapshot* out)
         break;
     case Phase::WatchJoining:
         out->activity = PresenceActivity::Spectating;
+        break;
+    case Phase::Training:
+        out->activity = PresenceActivity::Training;
         break;
     case Phase::Launching:
     case Phase::InMatch:

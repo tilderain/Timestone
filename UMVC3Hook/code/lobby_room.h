@@ -72,6 +72,7 @@ public:
     void SetTeam(const Team& team) override;
     void SetIcon(int icon) override;
     void SetStage(int stage) override;
+    void SetTraining(bool training) override;
     Tex AvatarTex(uint64_t memberId) const override;
     void InviteFriends() override;
     void CopyLobbyLink() override;
@@ -134,6 +135,7 @@ private:
         Team team = {};
         int icon = kIconSteam;
         int stage = kStageAny;
+        bool training = false;
         int wins = 0;
         int losses = 0;
         int setWins = 0;

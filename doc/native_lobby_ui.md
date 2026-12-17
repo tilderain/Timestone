@@ -278,6 +278,7 @@ be committed.
 | `lobby_native.*` | Native backend: resources, prototype scheduler, unit pools, input, sound |
 | `lobby_room.*` | `RoomService` on Steam lobbies |
 | `lobby_flow.*` | Title-area hold, match start handshake, return to room |
+| `lobby_challenger.*` | The game's "HERE COMES A NEW CHALLENGER" banner, for training from the room |
 | `steam_lobby.cpp` | Room mode added beside the existing 1v1 mode |
 
 ### Settings screen (2026-11-25, built, not run in game)
@@ -639,6 +640,124 @@ main-menu boot state (`LobbyFlow_ShouldSkipSystemCue`, checked in the
 plugin's existing `sGSound__playSystemCue` hook). The lobby starts its own
 music from a hook at the end of `aTitle__init`. The
 launcher's own music (`launch_music.cpp`) is no longer used by the lobby.
+
+## Training from the room
+
+**Status: built 2026-12-16, compiled only. Nothing here has run in game.**
+
+GO TO TRAINING MODE in the lobby menu (Start in a room) boots the game's own
+training mode and keeps the room running behind it. The player's seat, or
+their place in a queue, is not touched: this is the native "fight request",
+with the room in the place of matchmaking.
+
+### Going in
+
+`BeginTraining` (`lobby_flow.cpp`) enters the game's training mode the way its
+Offline menu does: `BattleType` 5 (`OfflineMenuButtonCheckThing`, call at
+`0x1403E674A`), select state 0 and the `aChrSelect` area, as
+`native_charsel.cpp` does for versus. No session is opened on the screen and
+nothing is booted by the plugin: the player picks both teams and the stage,
+and the game goes on to the battle by itself. The lobby's preset list is
+offered on the screen as it is from the main menu (`OfflineCharSelFrame`).
+
+The pad table is as the lobby has it, player 1 on one pad and nobody else on
+any (see "Leaving for the main menu"); player 1's pad is the one the menu item
+was picked with (`FollowActivePad`). Auto jump is the game's own value there,
+not the last match's (`Hook_setTeamAutoJump`).
+
+The title area the item was picked in runs for a few more frames; the lobby
+draws nothing in it and `TrainingFrame` asks nothing of the area manager until
+it has gone.
+
+### While in it
+
+`Phase::Training`. `TrainingFrame` runs from the game tick: it pumps the room
+every tick, so `RunQueue` seats the player when their turn comes, and looks
+for a pairing (`FindPairing`: both seats of the player's setup taken). The
+room change an accepted invite asks for is held as in a match, and ends the
+training.
+
+JOIN & TRAINING MODE, the last item of a taken setup's menu (JOIN QUEUE &
+SPECTATE, ...), joins that setup's queue and goes to training in one step.
+
+The room is told: each member publishes `tt` (`1` while in training, its own
+member value like `ti`), and the player list shows TRAINING for them in place
+of SEATED or the queue note.
+
+In the battle the HUD says where the player stands, on the text unit the game
+shows its fight request with in arcade and training: `Font_Listen`
+(`uBtScore+0x100`; `uBtScore__updatePlayerNamesAndScore` puts message `0x60D`
+or `0x60F` on it and hides it while paused). `hkBtScoreUpdate` puts
+`LobbyFlow_GetTrainingStatus` there, in the unit's own place and style:
+`QUEUE POSITION 2 / 5`, `NOT IN A QUEUE` with neither seat nor queue, and
+from a seat the game's own message `0x60F`, set by index as the game sets it
+(`0x1402CE750`). The two messages, read from `msg_sys_menu_en`
+(`ui\cmn_msg.arc`; `MSD`: u32 count at +4, then per message a u32 length and
+that many u16 glyph indices): `0x60D` "SEARCHING RANKED MATCH", `0x60F`
+"SEARCHING PLAYER MATCH". The table has no "FIGHT REQUEST ON". Nothing is shown on the character select.
+
+Ways out, all to the room screen:
+
+- **A challenger** (below).
+- **The game's own menus.** Its pause menu and backing out of its character
+  select ask for `aTitle` with a main-menu boot state
+  (`uBattleUiPause__changeMenuState`, request at `0x1402E1949`; the training
+  menu's handler `0x1402EAB80`, boot state 1). `Hook_TitleInit` sees `Phase::Training`, puts the boot state
+  back to 0 before `aTitle__init` reads it, and the lobby takes the
+  press-start screen over as it does after a match.
+- **Return to Lobby** in the plugin's menu (F3 offline).
+- The room is gone (closed, kicked), or an invite to another was accepted.
+
+### The challenger
+
+When a pairing appears:
+
+1. The match connection is opened at once (`OpenMatchConnection`, the start of
+   `Phase::Connecting`). The other player's game dials the moment they sit
+   down, an unanswered call is closed after 20 s (`DrainIncomingConnections`)
+   and their attempt gives up after 25 s (`kPeerConnectionTimeoutMs`), which
+   then costs them the seat. Answered from the training room, the connection
+   is up within a second or two however long the way back takes; the bridge's
+   game side can go unserviced meanwhile (`kLoopbackHandoffTimeoutMs`).
+2. Once the fight is running (`sAction` step 5 with characters present) the
+   game's banner plays
+   (`lobby_challenger.cpp`), as `cNetAcBase__updateChallengerMatchmaking`
+   `0x140260210` does it in its phase 10 (entered through `0x14025E820`):
+   - the layout `ui\game\ga_nar_here\ga_nar_here` (`rScheduler`) on a plain
+     `uScheduler` (`0x78` bytes, `0x14050D720` / `0x14050D5F0`), unpaused,
+     byte `+0x51` cleared, added to move line `0x18`;
+   - `sGameUI__requestPause(1, 0)` `0x1402BF730`;
+   - `cNetAcBase__playNewChallengerSounds` `0x14025FB20`: the battle's voices
+     and music stopped, then voice 8 of sound ref 0, voice 8 of ref 8 and
+     voice `0x53` of ref 4 (`sGSound__resolveSoundRef` indices). It writes only `+0x118` (a voice handle) and `+0x128`
+     of its object, so it is called with a scratch buffer;
+   - voice 9 of ref 8 once the layout reaches frame 190;
+   - when `uScheduler__getFrame` `0x1401F8A70` reaches
+     `uScheduler__getFrameMax` `0x14050ED20`: pause lifted, unit killed, area
+     changed (natively to `aNewChallenger`, here to `aTitle`).
+3. Back at the title the lobby carries on in `Phase::Connecting` with the
+   pairing it already has, and the room shows the usual pre-match prompts.
+
+The banner is put up on the character select as well (the game's own fight
+request shows it there), with the preset list taken off first. Its layout is
+in the battle HUD's archive: whether that is resident on the select screen is
+**not known**, and if `Challenger_Begin` cannot get it the player is taken
+back without the banner. While the battle loads or is being reset the banner
+waits for the fight, 20 s at most, and then the player is taken back without
+it. A challenger who gives the seat up
+before the banner drops the connection and the training goes on.
+
+### To check in game
+
+- The select screen opened this way: that it is the training one (both teams
+  picked by player 1), and that the preset list comes up on it.
+- The HUD text: where it sits and how it looks, and `TRAINING` in the list.
+- The banner: how long it runs, and that the three voices are the jingle and
+  the announcer. Its layout is in `ui\game[_lang].arc`, the battle HUD's
+  archive (`ga_pos05` is there too), so it is resident in any battle.
+- Backing out of the select screen, and the training pause menu's exits.
+- A pad other than slot 0: that player 1 follows the pad the item was picked
+  with.
 
 ## Player list actions
 

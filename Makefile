@@ -134,6 +134,7 @@ CPP_SRC   := \
 	$(SRCDIR)/code/replay.cpp \
 	$(SRCDIR)/code/spectate.cpp \
 	$(SRCDIR)/code/lobby_flow.cpp \
+	$(SRCDIR)/code/lobby_challenger.cpp \
 	$(SRCDIR)/code/native_charsel.cpp \
 	$(SRCDIR)/code/roster_cells.cpp \
 	$(SRCDIR)/code/native_result.cpp \

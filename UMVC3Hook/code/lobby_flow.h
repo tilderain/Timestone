@@ -120,6 +120,18 @@ void LobbyFlow_RequestReturnToLobby(const char* reason);
 // seat at the match slot (and with it any place in line).
 void LobbyFlow_RequestLeaveMatch();
 
+// GO TO TRAINING MODE in the lobby menu: the player is in the game's training
+// mode with the room kept up behind it, and is taken back to the room when a
+// match is waiting for them.
+bool LobbyFlow_InTraining();
+// What the battle HUD says of the room meanwhile, where the game has its
+// "FIGHT REQUEST ON": the place in the queue, or left empty from a seat, for
+// which the game's own message is shown. False when not in training from a
+// room. Game thread.
+bool LobbyFlow_GetTrainingStatus(char* text, size_t size);
+// Ask to go back to the room from there. Safe from the render thread.
+void LobbyFlow_RequestLeaveTraining();
+
 // True while the local game is watching someone's room match.
 bool LobbyFlow_IsSpectating();
 // The shared character select is up and the local player is one of the two

@@ -70,15 +70,18 @@ int TopItems(bool replays, TopItem items[kTopCount])
     return count;
 }
 
-const char* const kSlotMenuItems[] = {"JOIN QUEUE & SPECTATE", "JOIN QUEUE", "SPECTATE ONLY"};
-constexpr int kSlotMenuCount = 3;
+const char* const kSlotMenuItems[] = {"JOIN QUEUE & SPECTATE", "JOIN QUEUE", "SPECTATE ONLY",
+                                      "JOIN & TRAINING MODE"};
+constexpr int kSlotMenuCount = 4;
 // The lobby menu, in order. LOBBY SETTINGS is the host's alone.
 enum RoomMenuAction {
-    ROOM_MENU_LINK, ROOM_MENU_TEAM, ROOM_MENU_MUSIC, ROOM_MENU_SETTINGS, ROOM_MENU_INVITE,
+    ROOM_MENU_LINK, ROOM_MENU_TEAM, ROOM_MENU_TRAINING, ROOM_MENU_MUSIC, ROOM_MENU_SETTINGS,
+    ROOM_MENU_INVITE,
     ROOM_MENU_ACTIONS
 };
 const char* const kRoomMenuItems[ROOM_MENU_ACTIONS] = {
-    "COPY LOBBY LINK", "TEAM SETUP", "LOBBY MUSIC", "LOBBY SETTINGS", "INVITE FRIENDS"};
+    "COPY LOBBY LINK", "TEAM SETUP", "GO TO TRAINING MODE", "LOBBY MUSIC", "LOBBY SETTINGS",
+    "INVITE FRIENDS"};
 constexpr int kMusicRows = 9; // tracks visible at once in the music picker
 constexpr int kCharGridColumns = 10; // faces across in the team screen's character grid
 constexpr int kColorGridColumns = 8; // faces across in the team screen's color grid
@@ -364,6 +367,13 @@ bool LobbyUi::TakeMainMenuRequested()
 {
     const bool requested = mainMenuRequested_;
     mainMenuRequested_ = false;
+    return requested;
+}
+
+bool LobbyUi::TakeTrainingRequested()
+{
+    const bool requested = trainingRequested_;
+    trainingRequested_ = false;
     return requested;
 }
 
@@ -1096,7 +1106,7 @@ void LobbyUi::UpdateRoom(const Input& input)
     Play(SFX_CONFIRM);
 }
 
-int LobbyUi::SlotMenuItems(const char* items[3]) const
+int LobbyUi::SlotMenuItems(const char* items[4]) const
 {
     if (slotMenuQueued_) {
         // Leaving the line is the cancel button's job, not this menu's.
@@ -1109,7 +1119,7 @@ int LobbyUi::SlotMenuItems(const char* items[3]) const
 
 void LobbyUi::UpdateSlotMenu(const Input& input)
 {
-    const char* items[3];
+    const char* items[4];
     MoveCursor(slotMenuCursor_, SlotMenuItems(items), input);
     if (input.cancel || input.menu) {
         slotMenuOpen_ = false;
@@ -1135,8 +1145,13 @@ void LobbyUi::UpdateSlotMenu(const Input& input)
         service_.JoinQueue(seatSlot_);
         service_.SetWatchIntent(-1);
         break;
-    default: // watch only
+    case 2: // watch only
         service_.SetWatchIntent(seatSlot_);
+        break;
+    default: // queue, and wait for the turn in training mode
+        service_.JoinQueue(seatSlot_);
+        service_.SetWatchIntent(-1);
+        trainingRequested_ = true;
         break;
     }
 }
@@ -1500,6 +1515,10 @@ void LobbyUi::UpdateRoomMenu(const Input& input)
         teamReturn_ = Screen::Room;
         teamCursor_ = 0;
         GoTo(Screen::Team);
+        break;
+    case ROOM_MENU_TRAINING:
+        // The flow boots it; the seat or the place in line is kept meanwhile.
+        trainingRequested_ = true;
         break;
     case ROOM_MENU_MUSIC: {
         // The host picks the music; everyone else can only silence it.
@@ -2889,6 +2908,9 @@ void LobbyUi::DrawRoomMembers(Canvas& canvas) const
                      A_ML);
         } else if (member.status == MemberStatus::Ready) {
             p.Text("READY", x + 288.0f, cy, noteScale, A_ML, kYellow);
+        } else if (member.training) {
+            // In training mode from the room, seat or place in line kept.
+            p.TextFit("TRAINING", x + 288.0f, cy, noteScale, 62.0f, A_ML, kCyan);
         } else if (member.status == MemberStatus::Seated) {
             p.Text("SEATED", x + 288.0f, cy, noteScale, A_ML, kDim);
         } else if (member.queueSlot >= 0) {
@@ -3315,7 +3337,7 @@ const char* LobbyUi::DrawRoom(Canvas& canvas) const
     } else if (slotMenuOpen_) {
         char title[16];
         snprintf(title, sizeof(title), "SETUP %d", seatSlot_ + 1);
-        const char* slotItems[3];
+        const char* slotItems[4];
         const int slotItemCount = SlotMenuItems(slotItems);
         DrawListMenu(canvas, title, slotItems, slotItemCount, slotMenuCursor_);
     } else if (quickChatOpen_)

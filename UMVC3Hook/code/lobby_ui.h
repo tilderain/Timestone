@@ -117,6 +117,8 @@ public:
     uint32_t TakeSfx();
     // True once after the player chose to leave the lobby for the main menu.
     bool TakeMainMenuRequested();
+    // True once after the player chose GO TO TRAINING MODE in the lobby menu.
+    bool TakeTrainingRequested();
     bool TakePrefsDirty();
     const UiPrefs& Prefs() const { return prefs_; }
 
@@ -308,6 +310,7 @@ private:
     uint32_t sfx_ = 0;
     bool prefsDirty_ = false;
     bool mainMenuRequested_ = false;
+    bool trainingRequested_ = false;
     bool nativeCharSel_ = false;
     bool charSelRequested_ = false;
     bool presetPicker_ = false; // the preset list is up on its own
@@ -353,7 +356,7 @@ private:
     int slotMenuCursor_ = 0;
     bool slotMenuQueued_ = false; // opened on the setup the player is in line for
     // The setup menu's entries for how it was opened; returns how many.
-    int SlotMenuItems(const char* items[3]) const;
+    int SlotMenuItems(const char* items[4]) const;
     bool quickChatOpen_ = false;
     int quickChatCursor_ = 0; // kept between openings, like the last phrase used
     bool memberFocus_ = false;    // cursor is in the player list, not on a seat
