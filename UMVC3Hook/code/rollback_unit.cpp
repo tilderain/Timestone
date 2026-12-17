@@ -1717,18 +1717,26 @@ void __fastcall MainDtor(void* main)
     RollbackUnit_ClearSnapshots();
     oMainDtor(main);
 }
-void (__fastcall* oManagerDtor)(void*) = nullptr;
-void __fastcall ManagerDtor(void* manager)
-{
-    const CallerScope caller(LIFE_CALLER());
-    RollbackUnit_ClearSnapshots();
-    oManagerDtor(manager);
-}
 void (__fastcall* oUnitReset)(void*) = nullptr;
 void __fastcall UnitReset(void* manager)
 {
     RollbackUnit_ClearSnapshots();
     oUnitReset(manager);
+}
+void (__fastcall* oManagerDtor)(void*) = nullptr;
+void __fastcall ManagerDtor(void* manager)
+{
+    const CallerScope caller(LIFE_CALLER());
+    RollbackUnit_ClearSnapshots();
+    // sMvc3Main's destructor (0x140257D80) deletes this manager, and with it
+    // sGameUI and the other game systems, before it deletes sUnit and the units.
+    // A unit destructor that reads one of those systems then reads through null:
+    // uMenuGallery's (0x14037C400) reads sGameUI+0x5B68, the fault at
+    // umvc3.exe+0x37CCB0 when the game is closed with the Gallery open. Delete
+    // the units first, while what they refer to still exists, as a scene change
+    // does. sUnit's own destructor then finds its lists empty.
+    if (void* units = Read<void*>((void*)_addr(0x140E17698), 0)) UnitReset(units);
+    oManagerDtor(manager);
 }
 void (__fastcall* oPublishShot)(void*, uint32_t, void*) = nullptr;
 void __fastcall PublishShot(void* manager, uint32_t team, void* shot)

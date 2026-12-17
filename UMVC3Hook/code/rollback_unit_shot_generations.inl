@@ -853,6 +853,22 @@ void CaptureShotGenerations(const Identity& owner, uint32_t bit, ShotState& save
     }
 }
 
+// The material table is presentation and stays live, but it belongs to the model
+// it was built for. A shot that dropped or changed its model after the snapshot
+// has none for the saved one: uShotVulcan2CMissile clears its model as it
+// vanishes (0x14018A010), which frees the table, and uModel::drawModel indexes
+// it unchecked (read of address 0 at umvc3.exe+0x565E6C on the first drawn frame
+// after a rollback across the hit). The native base setter releases the live
+// table and builds the saved model's.
+void RestoreShotModelResource(void* owner, void* resource)
+{
+    // The live reference went with the generation the caller detached.
+    Write(owner, 0x100, uintptr_t(0));
+    oGenerationBaseModel(owner, resource);
+    // The setter took a reference; the saved generation already holds the owner's.
+    releaseResourceRef(resource);
+}
+
 // Storage stage for a future coherent shot/world transaction. It does not
 // publish shot IDs, scheduler membership or collider queues. Presentation owners
 // and material/vjob payloads stay live; the saved body is not a memcpy contract.
@@ -885,7 +901,10 @@ void CaptureShotGenerations(const Identity& owner, uint32_t bit, ShotState& save
             VisitDomainFields(domain, [&](size_t field, size_t size) {
                 std::memcpy(static_cast<uint8_t*>(owner.object) + field, generation.image + field, size);
             });
-        } else if (ShotResourceDomain(domain))
+        } else if (domain == ShotDomain::ModelResource && generation.resource &&
+                   Read<uintptr_t>(owner.object, 0x100) != generation.resource)
+            RestoreShotModelResource(owner.object, (void*)generation.resource);
+        else if (ShotResourceDomain(domain))
             Write(owner.object, ShotResourceField(domain), generation.resource);
         else {
             const auto slot = unsigned(domain) - unsigned(ShotDomain::Attack0);

@@ -1032,8 +1032,13 @@ int main() {
     p = makeEffect();
     RollbackUnit_SaveSnapshot(0);
     DeleteEffect(p, 1);
-    oManagerDtor = [](void*) { assert(!locked && g_quarantined == 0); };
+    // The units go before the manager whose systems their destructors read.
+    static int unitResets; static void* resetUnits; unitResets = 0;
+    alignas(16) static uint8_t exitUnits[0x1860]{}; unitManager = exitUnits;
+    oUnitReset = [](void* units) { assert(!locked && g_quarantined == 0); ++unitResets; resetUnits = units; };
+    oManagerDtor = [](void*) { assert(!locked && g_quarantined == 0 && unitResets == 1); };
     ManagerDtor(nullptr);
+    assert(unitResets == 1 && resetUnits == exitUnits);
 
     // A multi-shot hyper holds far more effects than any fixed per-frame bound:
     // capture and restore are sized by the frame, not by a retention limit.
@@ -2182,6 +2187,8 @@ void nativeBase(void* owner, void* incoming) {
     if (Read<void*>(owner, 0x100) == incoming) return;
     if (auto* old = Read<void*>(owner, 0x100)) GenerationResourceRelease(old);
     Write(owner, 0x100, incoming);
+    // The material table belongs to the bound model: released with it, rebuilt for the next.
+    Write(owner, 0x110, incoming ? uintptr_t(owner) + 0x198 : uintptr_t(0));
     if (incoming) ResourceAdd(incoming);
 }
 void nativeModel(void* owner, void* incoming) {
@@ -2214,7 +2221,7 @@ void disposeModel(void* object) {
     auto id = Find(object, false)->id;
     auto* model = Read<void*>(object, 0x100);
     ForgetCurrentShotGenerations(id, object);
-    Write(object, 0x100, uintptr_t(0)); Write(object, 0x1250, uintptr_t(0));
+    Write(object, 0x100, uintptr_t(0)); Write(object, 0x110, uintptr_t(0)); Write(object, 0x1250, uintptr_t(0));
     { UnitGuard guard; MockCollectModel(object); }
     if (model) ResourceRelease(model);
     Destroyed("gone", object, id); std::free(object);
@@ -2303,9 +2310,33 @@ int main() {
     assert(Read<uint32_t>(model, 0x4C) == 0 && Read<uint32_t>(nextModel, 0x4C) == 2);
     assert(!Read<void*>(originalPose, 0xA8)); // Logical retirement happened, vector storage is retained.
     RollbackUnit_ClearSnapshots();
-    assert(Read<uint32_t>(nextModel, 0x4C) == 1 && Read<uint32_t>(thirdModel, 0x4C) == 1 && resourceAdds == 2);
+    // Two native bindings, and one balanced pair for each restore to another model.
+    assert(Read<uint32_t>(nextModel, 0x4C) == 1 && Read<uint32_t>(thirdModel, 0x4C) == 1 && resourceAdds == 4);
     disposeModel(shot); ResourceRelease(nextModel); std::free(nextModel); std::free(model);
     ResourceRelease(thirdModel); std::free(thirdModel);
+
+    // A shot that dropped its model after the snapshot has no material table for
+    // the saved one. The restore rebuilds it through the native setter and keeps
+    // the reference count where the saved generation left it.
+    reset(); unitManager = manager;
+    oGenerationBlend = nativeBlend; oGenerationModel = nativeModel;
+    oGenerationBaseModel = nativeBase; oGenerationResourceRelease = ResourceRelease;
+    model = resource(2); shot = owner(model);
+    pose(shot, 2); work(shot, 1); keys(shot, 1);
+    Write(shot, 0x110, uintptr_t(shot) + 0x198);
+    RollbackUnit_SaveSnapshot(0);
+    GenerationModel(shot, nullptr);
+    assert(!Read<void*>(shot, 0x100) && !Read<void*>(shot, 0x110) && Read<uint32_t>(model, 0x4C) == 1);
+    RollbackUnit_SaveSnapshot(1);
+    StageShotGenerationStorage(*Find(shot, false), TestManifest(0).shots[0], 1);
+    assert(Read<void*>(shot, 0x100) == model && Read<uintptr_t>(shot, 0x110) == uintptr_t(shot) + 0x198);
+    assert(Read<uint32_t>(model, 0x4C) == 1 && resourceAdds == 1 && resourceReleases == 1);
+    StageShotGenerationStorage(*Find(shot, false), TestManifest(0).shots[0], 1);
+    assert(resourceAdds == 1 && resourceReleases == 1); // Same model: the live table is kept.
+    StageShotGenerationStorage(*Find(shot, false), TestManifest(1).shots[0], 2);
+    assert(!Read<void*>(shot, 0x100) && resourceAdds == 1); // No model saved: nothing to build.
+    RollbackUnit_ClearSnapshots(); disposeModel(shot);
+    assert(Read<uint32_t>(model, 0x4C) == 0); std::free(model);
 
     reset(); unitManager = manager;
     oGenerationBlend = nativeBlend; oGenerationModel = nativeModel;
