@@ -1224,6 +1224,8 @@ static uint64_t __fastcall hkMaterialResourceState(uint64_t material)
     return oMaterialResourceState(material);
 }
 
+void Rollback_BuildGameplayFrustum(uint64_t viewport, void(__fastcall* original)(uint64_t)); // rollback_runtime.cpp
+
 static void __fastcall hkRebuildFrustumPlanes(uint64_t viewport)
 {
     uint64_t sCamera = *(uint64_t*)_addr(PTR_SCAMERA);
@@ -1238,7 +1240,7 @@ static void __fastcall hkRebuildFrustumPlanes(uint64_t viewport)
     uint64_t getViewMatrix = vtable
         ? *(uint64_t*)(vtable + CAMERA_GET_VIEW_MATRIX_VTABLE_OFFSET) : 0;
     if (!camera || !vtable || !getViewMatrix) {
-        oRebuildFrustumPlanes(viewport);
+        Rollback_BuildGameplayFrustum(viewport, oRebuildFrustumPlanes);
         return;
     }
 
@@ -1249,7 +1251,9 @@ static void __fastcall hkRebuildFrustumPlanes(uint64_t viewport)
     std::memcpy(renderView, viewMatrix, sizeof(renderView));
     ((CameraGetViewMatrixFn)getViewMatrix)(camera, gameplayView);
     std::memcpy(viewMatrix, gameplayView, sizeof(gameplayView));
-    oRebuildFrustumPlanes(viewport);
+    // The planes are also built for a 16:9 picture whatever the window is
+    // (rollback_runtime.cpp).
+    Rollback_BuildGameplayFrustum(viewport, oRebuildFrustumPlanes);
     std::memcpy(viewMatrix, renderView, sizeof(renderView));
 }
 

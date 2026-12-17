@@ -980,27 +980,25 @@ void Rollback_PatchBattleUiAllocationFailure()
 // In a netplay game the planes are built as for a 16:9 picture, whatever the
 // window is. The projection itself is put back, so what is drawn is unchanged;
 // only what is culled at the far left and right follows the fixed shape.
-static constexpr uintptr_t FN_VIEWPORT_UPDATE_FRUSTUM = 0x1405351D0;
-static constexpr uintptr_t PTR_SCAMERA_FRUSTUM = 0x140E17930;
-static constexpr size_t SCAMERA_MAIN_VIEWPORT = 0x50;
+// The function is hooked once, in rollback_hooks.cpp (hkRebuildFrustumPlanes,
+// which also keeps screen shake out of the planes); that hook calls this in
+// place of the original. A second hook on the same address here took the
+// function first and left that one uninstalled (2026-12-16).
 static constexpr size_t VIEWPORT_PROJECTION_X = 0xE0; // projection [0][0]
 static constexpr size_t VIEWPORT_PROJECTION_Y = 0xF4; // projection [1][1]
-using ViewportUpdateFrustumFn = void(__fastcall*)(void*);
-static ViewportUpdateFrustumFn g_originalViewportUpdateFrustum = nullptr;
 
 // -replay-native-frustum (replay.cpp): the planes follow the window again, to
 // play a replay as a player with an oddly shaped window had it.
 bool g_replayNativeFrustum = false;
 
-static void __fastcall hkViewportUpdateFrustum(void* viewport)
+void Rollback_BuildGameplayFrustum(uint64_t viewport, void(__fastcall* original)(uint64_t))
 {
-    const uint64_t sCamera = *(uint64_t*)_addr(PTR_SCAMERA_FRUSTUM);
-    if (g_replayNativeFrustum || !Netplay_IsActive() || !sCamera || viewport != (void*)(sCamera + SCAMERA_MAIN_VIEWPORT)) {
-        g_originalViewportUpdateFrustum(viewport);
+    if (g_replayNativeFrustum) {
+        original(viewport);
         return;
     }
-    float& scaleX = *(float*)((uint8_t*)viewport + VIEWPORT_PROJECTION_X);
-    const float scaleY = *(float*)((uint8_t*)viewport + VIEWPORT_PROJECTION_Y);
+    float& scaleX = *(float*)(viewport + VIEWPORT_PROJECTION_X);
+    const float scaleY = *(float*)(viewport + VIEWPORT_PROJECTION_Y);
     const float saved = scaleX;
     // The game's own shape goes to the log whenever it changes, so a desync
     // report shows what each player's picture really was.
@@ -1014,7 +1012,7 @@ static void __fastcall hkViewportUpdateFrustum(void* viewport)
     }
     const float fixed = std::fabs(scaleY) * (9.0f / 16.0f);
     scaleX = saved < 0.0f ? -fixed : fixed;
-    g_originalViewportUpdateFrustum(viewport);
+    original(viewport);
     scaleX = saved;
 }
 
@@ -1054,15 +1052,6 @@ void Rollback_InitNativeNullGuards()
     if (!(characterModelStatus == MH_OK &&
         GameplayHooks_QueueEnable((LPVOID)_addr(0x1402021E0)) == MH_OK)) {
         HookLog("Rollback: FAILED to install headless character model post-move filter\n");
-    }
-
-    const MH_STATUS frustumStatus = GameplayHooks_Create(
-        (LPVOID)_addr(FN_VIEWPORT_UPDATE_FRUSTUM), (LPVOID)&hkViewportUpdateFrustum,
-        (LPVOID*)&g_originalViewportUpdateFrustum);
-    if (!(frustumStatus == MH_OK &&
-          GameplayHooks_QueueEnable((LPVOID)_addr(FN_VIEWPORT_UPDATE_FRUSTUM)) == MH_OK)) {
-        HookLog("Rollback: FAILED to give the camera's gameplay frustum a fixed shape (%d)\n",
-                frustumStatus);
     }
 
     const MH_STATUS frameIndexStatus = GameplayHooks_Create(
