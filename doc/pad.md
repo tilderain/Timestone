@@ -250,16 +250,28 @@ reported as current behavior.
 
 ## Rollback Boundary
 
-Since 2026-12-16 the local player's input is read once a frame at
-`sNetPad__sendOnlineInputFrame` (`0x1402896E0`), the game's own capture
-point: `sMvc3Main::move` calls `sMain::move`, the focus update, then
-`sNetPad__processOnlineInput` (`0x140289C30`), which polls the pads and calls
-it, before anything is simulated. `CaptureLocalInputAtPadRead`
+Since 2026-12-16 the local player's input is read once a frame at the end of
+`sKeyboard::move` (`0x1406A9D40`). `sMvc3Main::move` runs `sMain::move`, the
+focus update, `sNetPad__processOnlineInput` (`0x140289C30`, which polls the
+pads), the renderer's frame start, `sAction`'s step, then the moves of the
+pad, mouse and keyboard systems, and only after those `sUnit`'s move, where
+the characters process their input. `CaptureLocalInputAtPadRead`
 (controller.cpp) reads every slot and the keyboard there, queues the result
 for frame + delay and sends it. Before, the read was made where the first of
 the local player's characters processed its input, so a frame in which none
 did collected nothing whatever was held. A CPU-played team, the autotest and
 the neutral frames a game starts on are still left to the character's read.
+
+For a few hours the read was made right after the pad poll, at
+`sNetPad__sendOnlineInputFrame` (`0x1402896E0`), which is where the game's own
+netplay captures. The keyboard has not been read yet at that point: what was
+captured was the frame before's keys, a frame of lag for every keyboard
+player, and it was felt before it was found.
+
+The old way of both (the pad read and the timeline given inside the
+`cChrInput__buttonRemap` hook) is still in `hkbuttonRemap` as a fallback,
+marked `FALLBACK READ` and `FALLBACK GIVE` there with the conditions for
+taking it out.
 
 The timeline's input is given at the game's own network input read, also
 since 2026-12-16. `cChrInput__processFrameInput` tests, at `0x14002E242`,

@@ -1,4 +1,5 @@
 #include "keyboard_input.h"
+#include "controller.h"
 #include "lag_diagnostics.h"
 #include "mk10utils.h"
 #include "../kiero/minhook/include/MinHook.h"
@@ -45,6 +46,8 @@ void __fastcall CaptureKeyboardMove(void* keyboard)
 {
     LagDiagnosticScope diagnostic(LagMetric::KeyboardMove);
     g_originalMove(keyboard);
+    // Every device has been read for this frame, and nothing has moved yet.
+    Controller_CaptureLocalInput();
     uint32_t held[8];
     // Native move owns these fields. Capture here, not from the render thread.
     std::memcpy(held, static_cast<BYTE*>(keyboard) + HeldOffset, sizeof(held));

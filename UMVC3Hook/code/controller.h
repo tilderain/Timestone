@@ -85,6 +85,9 @@ typedef void(__fastcall* inputAutoRepeatTimerProcess_t)(uint64_t slotBase);
 // Initialization
 // ---------------------------------------------------------------------------
 void Controller_InitHooks();
+// Game thread, once a frame after the pads and the keyboard have been read
+// and before the units move: the local player's netplay input is read here.
+extern "C" void Controller_CaptureLocalInput();
 
 // Netplay ring buffer lifecycle — called from framestepper.cpp / netplay.cpp
 extern "C" void Controller_ResetBuffers();

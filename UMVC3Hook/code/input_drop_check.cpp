@@ -78,6 +78,9 @@ int g_diLines = 0;
 struct UnreadRun {
     int32_t first = -1, last = -1;
     uint32_t held = 0, firstPad = 0;
+    // FALLBACK'S CHECK, liable to be removed with the fallback input read
+    // (controller.cpp, the banner at hkbuttonRemap): only that read can
+    // queue a blank with the pad held.
     uint64_t heldBits = 0; // one bit a frame that queued a blank with the pad held, the newest lowest
     InputDropGameState start{};
 } g_run;

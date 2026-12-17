@@ -325,13 +325,16 @@ static int32_t   g_introLastFrame = -1;
 static int32_t   g_netFrameCount   = -1;
 static uint32_t  g_localPending    = 0;   // accumulator, ORed across team chars
 static bool g_preRenderInputReady = false;
-// The local player's input as read once a frame, right after the pad poll
+// The local player's input as read once a frame, after the pads and the keyboard
 // (CaptureLocalInputAtPadRead), for the frame it was read in.
 struct PadCapture {
     int32_t frame = -1;
     uint32_t input = 0;
 };
 static PadCapture g_padCapture;
+// Whether the once-a-frame read is being called at all (keyboard_input.cpp's
+// hook of sKeyboard::move): said once in a game's summary if it is not.
+static bool g_localCaptureCalled = false;
 // The last frame a CPU-played local character brought its own input.
 static int32_t g_cpuInputFrame = -1000;
 // The input history last sent and the frame it was sent in. A frame whose
@@ -727,6 +730,9 @@ static void NoteInputWait(int64_t startQpc)
 // Where every game ends or begins (Controller_ResetFrameEpoch).
 static void LogGameNetSummary()
 {
+    if (!g_localCaptureCalled)
+        HookLog("Netplay: the once-a-frame input read was never called; local input was read at "
+                "the first character's read\n");
     NoteGameDelay(g_delayFrames);
     const GameNetStats s = g_gameNetStats;
     g_gameNetStats = GameNetStats{};
@@ -1561,6 +1567,38 @@ static uint32_t RemapLocalInput(uint32_t team, uint32_t rawInput, uint8_t altern
     return RemapLocalPad(team, rawInput, alternateMap) | LocalKeyboardInput(alternateMap);
 }
 
+// ============================================================================
+//   FALLBACK INPUT PATH (marked 2026-12-16). LIABLE TO BE REMOVED.
+//
+//   Until 2026-12-16 this hook was where a netplay player's input was both
+//   read and given to the character. Both now have a place of their own:
+//     - read:  Controller_CaptureLocalInput, once a frame after the pads and
+//              the keyboard (CaptureLocalInputAtPadRead);
+//     - given: NetInputRead, at the game's own network input read.
+//   Two pieces of the old way are still in this function and are marked
+//   "FALLBACK" where they stand:
+//     1. FALLBACK READ: the local pad and keyboard read at the first
+//        character's processing, taken only on a frame the once-a-frame read
+//        did not cover.
+//     2. FALLBACK GIVE: the timeline's input returned from here for a human
+//        player's character. NetInputRead stores the same value a few
+//        instructions later; this one only matters if that patch is not in
+//        (PatchNetInputRead found other bytes).
+//   REMOVE BOTH once a bucket of sessions shows, for every game:
+//     - "timeline to character: N local character reads, N given at the
+//       game's network input read" with the two numbers equal;
+//     - "0 frames after a run played as neutral with the pad held";
+//     - no "the once-a-frame input read was never called" line.
+//   With them go: g_padCapture's frame test below, the blank-frame tracking
+//   in input_drop_check.cpp (InputDropCheck_Unread's `blank`, CloseRun's
+//   neutralAfter) and the second pad read that feeds it in PublishFrameInput.
+//
+//   NOT fallback, and staying whatever happens to the above: the opening
+//   members' answer, the replay takeover's recording, the autotest's input,
+//   and ResolveTimelineInput being called here so that NetInputRead has a
+//   value to give. hkswapLRIfFaceLeft is not fallback either: it is the only
+//   way to a CPU-played character.
+// ============================================================================
 static uint32_t __fastcall hkbuttonRemap(uint64_t playerIndex, uint32_t rawInput,
                                          uint8_t alternateMap)
 {
@@ -1607,12 +1645,13 @@ static uint32_t __fastcall hkbuttonRemap(uint64_t playerIndex, uint32_t rawInput
         const uint32_t localTeam = Netplay_IsHost() ? 0u : 1u;
         if (context->ownerTeam == localTeam && playerIndex == localTeam &&
             g_padCapture.frame == context->frame) {
-            // Read and sent already, once for the frame, after the pad poll
+            // Read and sent already, once for the frame, before the units move
             // (CaptureLocalInputAtPadRead).
             currentInput = g_padCapture.input;
         } else if (context->ownerTeam == localTeam && playerIndex == localTeam) {
-            // A frame that was not read there (see its conditions): as it
-            // was before 2026-12-16, at the first character's read.
+            // ---- FALLBACK READ (liable to be removed; see the banner) ----
+            // A frame the once-a-frame read did not cover: as it was before
+            // 2026-12-16, at the first character's read.
             // RemapLocalInput, its two parts kept for the input suggestion.
             localPadInput = RemapLocalPad(localTeam, rawInput, alternateMap);
             localKeyboardInput = LocalKeyboardInput(alternateMap);
@@ -1626,12 +1665,16 @@ static uint32_t __fastcall hkbuttonRemap(uint64_t playerIndex, uint32_t rawInput
     uint32_t resolved = ResolveTimelineInput(
         context, inputTeam, currentInput, true);
     context->injectedAtButtonRemap = true;
+    // ---- FALLBACK READ, its other half (liable to be removed) ----
     // The local player's input for this frame is now known: it leaves here.
     if (localPadRead) {
         PublishInputAtCapture(context->frame);
         PublishSuggestionFrame(context->frame, inputTeam, rawInput, alternateMap,
                                localPadInput, localKeyboardInput);
     }
+    // ---- FALLBACK GIVE (liable to be removed; see the banner) ----
+    // NetInputRead gives this same value where the game takes network input.
+    // What is to go is the reliance on this return, not the resolving above.
     return resolved;
 }
 
@@ -3147,9 +3190,10 @@ static void PublishFrameInput(bool frameComplete)
         if (unread || InputDropCheck_UnreadOpen()) {
             InputDropGameState state;
             ReadInputDropState(state);
-            // What was held, and whether the frame queued a blank all the
-            // same (not since the pad is read after its poll, unless that
-            // read was not made: CaptureLocalInputAtPadRead).
+            // FALLBACK'S CHECK (liable to be removed with the fallback read,
+            // see the banner at hkbuttonRemap): what was held, and whether
+            // the frame queued a blank all the same. Not since the pad is
+            // read once a frame, unless that read was not made.
             const uint32_t held = unread ? ReadLocalLogicalInput() & ~TIMELINE_SKIP_FLAG : 0;
             InputDropCheck_Unread(g_netFrameCount, g_delayFrames, unread, held,
                                   held && !(g_localPending & ~TIMELINE_SKIP_FLAG), &state);
@@ -3637,13 +3681,19 @@ static void PatchNetInputRead()
     g_netInputReadPatched = true;
 }
 
-// The local player's input, taken where the game's own netplay takes it:
-// sNetPad__sendOnlineInputFrame (0x1402896E0), which sMvc3Main::move reaches
-// once a frame through sNetPad__processOnlineInput (0x140289C30), right after
-// the pad poll and before anything of the tick is simulated. Natively it
-// reads player 1's pad through the bindings and hands the result to the
-// session; outside a native online battle it does nothing, and the mod's own
-// read is made in its place.
+// The local player's input, read once a frame, before anything of the tick
+// is simulated and whether or not a character will read it.
+//
+// Where: at the end of sKeyboard::move (0x1406A9D40). sMvc3Main::move
+// (0x1402594A0) runs, in this order: sMain::move; sNetPad__processOnlineInput
+// (0x140289C30), which polls the pads; the renderer's frame start and
+// sAction's step; the moves of the pad, mouse and keyboard systems; and only
+// then sUnit's move, where the characters process their input. The keyboard
+// is read in its own move, after the pads. From 2026-12-16 until the same
+// evening the read was made right after the pad poll
+// (sNetPad__sendOnlineInputFrame, the game's own netplay capture): the
+// keyboard it found there was the frame before's, and every key was a frame
+// late. A keyboard player felt it within two sessions.
 //
 // Until 2026-12-16 the read was made where the first of the local player's
 // characters processed its input (hkbuttonRemap). A frame in which none did
@@ -3660,8 +3710,9 @@ static void PatchNetInputRead()
 //
 // Left to the first character's read as before: a team played by the CPU
 // (its characters bring their own input, after this point) and the autotest.
-static constexpr uintptr_t ADDR_SEND_ONLINE_INPUT_FRAME = 0x1402896E0;
-static void(__fastcall* oSendOnlineInputFrame)(uint64_t syncPad) = nullptr;
+//
+// sKeyboard::move is hooked once, in keyboard_input.cpp, which calls
+// Controller_CaptureLocalInput after the game's own move.
 
 static void CaptureLocalInputAtPadRead()
 {
@@ -3686,9 +3737,9 @@ static void CaptureLocalInputAtPadRead()
                            read.padLogical, read.keyboard);
 }
 
-static void __fastcall hkSendOnlineInputFrame(uint64_t syncPad)
+extern "C" void Controller_CaptureLocalInput()
 {
-    oSendOnlineInputFrame(syncPad);
+    g_localCaptureCalled = true;
     CaptureLocalInputAtPadRead();
 }
 
@@ -3852,18 +3903,6 @@ void Controller_InitHooks()
         HookLog("Controller: Failed to hook swapLRIfFaceLeft (%d)\n", s);
 
     PatchNetInputRead();
-
-    // The local player's input, once a frame after the pad poll.
-    s = GameplayHooks_Create(
-        (LPVOID)_addr(ADDR_SEND_ONLINE_INPUT_FRAME),
-        (LPVOID)&hkSendOnlineInputFrame,
-        (LPVOID*)&oSendOnlineInputFrame
-    );
-    if (s == MH_OK)
-        s = GameplayHooks_QueueEnable((LPVOID)_addr(ADDR_SEND_ONLINE_INPUT_FRAME));
-    if (s != MH_OK)
-        HookLog("Controller: Failed to hook sendOnlineInputFrame (%d); local input is read "
-                "at the first character's read\n", s);
 
     // Capture/inject logical input after button remapping.
     s = GameplayHooks_Create(
