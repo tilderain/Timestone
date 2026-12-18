@@ -527,8 +527,15 @@ void InvalidatePlugin()
     if (g_pluginInvalidated)
         return;
     FrameStepper_InvalidateDeviceObjects();
-    if (ImGui::GetCurrentContext())
+    if (ImGui::GetCurrentContext()) {
         ImGui_ImplDX9_InvalidateDeviceObjects();
+        // The last overlay frame's draw list names the font texture released
+        // just above. hkEndScene draws that list again on frames it does not
+        // rebuild, and by then a new font texture exists, so nothing else
+        // stops it (fault in d3d9.dll under ImGui's draw, 0.6.103, 2026-12-17).
+        if (ImDrawData* drawn = ImGui::GetDrawData())
+            drawn->Valid = false;
+    }
     g_pluginInvalidated = true;
 }
 
