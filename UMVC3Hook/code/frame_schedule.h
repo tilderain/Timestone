@@ -27,3 +27,9 @@ void FrameSchedule_WaitForDeadline(uint64_t main);
 
 // The margin FrameSchedule_WaitForDecision last kept, in ms (0 before the first).
 float FrameSchedule_DecisionMarginMs();
+
+// The deadline (performance counter) of the frame FrameSchedule_WaitForDeadline
+// last waited for, in the past if that frame was already late; 0 when it had
+// none (variable frame timing) or it was taken already. For measuring when
+// the frame's input is read against when the frame was due.
+int64_t FrameSchedule_TakeDeadlineQpc();

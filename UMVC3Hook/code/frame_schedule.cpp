@@ -22,14 +22,17 @@ static constexpr uintptr_t PTR_SMAIN = 0x140e177e8;
 //
 // The moment the native loop would stop waiting, or false when it would not
 // wait at all (variable frame timing, a frame already late).
-static bool FrameDeadline(uint64_t main, int64_t* deadline)
+//
+// evenIfPast: the deadline of a frame that is already late too, for measuring
+// against it (FrameSchedule_TakeDeadlineQpc).
+static bool FrameDeadline(uint64_t main, int64_t* deadline, bool evenIfPast = false)
 {
     if (!*(uint8_t*)(main + 0x58)) return false;      // mFrameWait: fixed frame timing only
     const int64_t real = *(int64_t*)(main + 0x60);    // mRealCounter
     const int64_t ideal = *(int64_t*)(main + 0x68);   // mIdealCounter
     const int64_t previous = *(int64_t*)(main + 0x70); // mPrevCounter: QPC at the last update
     const float fps = *(float*)(main + 0x50);         // mFps scales elapsed ticks into the counters
-    if (previous <= 0 || fps < 1.0f || ideal <= real) return false;
+    if (previous <= 0 || fps < 1.0f || (ideal <= real && !evenIfPast)) return false;
     static int64_t frequency = 0;
     if (!frequency) {
         LARGE_INTEGER value;
@@ -192,11 +195,22 @@ static void NoteFrameDecisionWork()
     if (g_decisionWorkCount < kDecisionWindow) ++g_decisionWorkCount;
 }
 
+// The deadline of the frame FrameSchedule_WaitForDeadline last waited for.
+static int64_t g_frameDeadlineQpc = 0;
+
 void FrameSchedule_WaitForDeadline(uint64_t main)
 {
     NoteFrameDecisionWork();
     AdjustFrameSchedule(main);
     g_frameStretched = false; // the native move that follows ends this frame's schedule
     int64_t deadline = 0;
+    g_frameDeadlineQpc = FrameDeadline(main, &deadline, true) ? deadline : 0;
     if (FrameDeadline(main, &deadline)) FramePacing_WaitUntil(deadline);
+}
+
+int64_t FrameSchedule_TakeDeadlineQpc()
+{
+    const int64_t deadline = g_frameDeadlineQpc;
+    g_frameDeadlineQpc = 0;
+    return deadline;
 }

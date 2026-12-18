@@ -268,6 +268,18 @@ netplay captures. The keyboard has not been read yet at that point: what was
 captured was the frame before's keys, a frame of lag for every keyboard
 player, and it was felt before it was found.
 
+Since 2026-12-17, in netplay, the keyboard's move is made right after the pad
+poll (`KeyboardInput_MoveEarly`, from the hook of
+`sNetPad__processOnlineInput`), and the game's own call further down does
+nothing that frame. The read and the send follow it there, and only then the
+second look for the opponent's input and the correction it may make
+(`Controller_ResolveInputAtFrameStart`), which used to come straight after
+`sMain::move` and made every device's read late by what it took. The
+correction cannot go later: the collision begin-frame, `sArea`'s move and
+`sAction`'s step that follow are what a replayed tick starts with too. Other
+readers of the keyboard between the two places see a key a frame sooner.
+Offline nothing moves. Built, not run in the game.
+
 The old way of both (the pad read and the timeline given inside the
 `cChrInput__buttonRemap` hook) is still in `hkbuttonRemap` as a fallback,
 marked `FALLBACK READ` and `FALLBACK GIVE` there with the conditions for

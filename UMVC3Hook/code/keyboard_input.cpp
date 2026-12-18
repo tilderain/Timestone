@@ -42,8 +42,16 @@ void PublishKeyboard(const uint32_t (&held)[8])
     g_revision.store(++g_writeRevision, std::memory_order_release);
 }
 
+// Set by KeyboardInput_MoveEarly: the game's own call of this frame, which
+// follows in the same sMvc3Main::move, has been made already.
+bool g_movedEarly = false;
+
 void __fastcall CaptureKeyboardMove(void* keyboard)
 {
+    if (g_movedEarly) {
+        g_movedEarly = false;
+        return;
+    }
     LagDiagnosticScope diagnostic(LagMetric::KeyboardMove);
     g_originalMove(keyboard);
     // Every device has been read for this frame, and nothing has moved yet.
@@ -68,6 +76,13 @@ void __fastcall CaptureKeyboardMove(void* keyboard)
     PublishKeyboard(held);
 }
 } // namespace
+
+void KeyboardInput_MoveEarly(void* keyboard)
+{
+    if (!g_originalMove || !keyboard || g_movedEarly) return;
+    CaptureKeyboardMove(keyboard);
+    g_movedEarly = true;
+}
 
 bool KeyboardInput_Initialize()
 {

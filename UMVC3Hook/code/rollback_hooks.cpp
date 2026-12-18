@@ -7,6 +7,7 @@ extern "C" void Controller_NoteTickStart(int32_t frame);
 #include "rollback_hooks.h"
 
 #include "controller.h"
+#include "keyboard_input.h"
 #include "autotest.h"
 #include "mk10utils.h"
 #include "netplay.h"
@@ -462,10 +463,10 @@ static void ClearDeadUnitPointers()
 }
 
 // A correction after the frame's pacing wait (Controller_ResolveInputAtFrameStart,
-// from hkMainMove). sMain::move is the first call of sMvc3Main::move
-// (0x1402594A0) and nothing of the tick has run before it, so the game is
-// where it is when hkMvc3MainMove makes a correction, but for the unit
-// pointers sMain::move has just cleared.
+// from hkNativeInput). sMain::move, the focus update and the pad poll are the
+// first calls of sMvc3Main::move (0x1402594A0) and nothing of the tick has run
+// before the correction, so the game is where it is when hkMvc3MainMove makes
+// one, but for the unit pointers sMain::move has just cleared.
 bool Rollback_CorrectAtFrameStart()
 {
     int32_t start = -1;
@@ -524,10 +525,55 @@ static void __fastcall hkUnitMove(uint64_t object)
     oUnitMove(object);
 }
 
+// The frame stamp and step a netplay tick plays on.
+static void StampNetplayFrame(uint64_t main)
+{
+    if (!Netplay_IsActive()) return;
+    int32_t frame = Controller_GetNetFrameCount();
+    if (frame >= 0 && FrameStepper_IsBattleSynchronized())
+        *(uint32_t*)(main + 0x48) = (uint32_t)frame;
+    *(float*)(main + 0x80) = 1.0f;
+}
+
+// sMain of the live frame hkMainMove has just paced, while its second look
+// for the opponent's input is still to be made (hkNativeInput); 0 otherwise.
+static uint64_t g_frameStartMain = 0;
+// hkNativeInput has run at least once: the second look is left to it.
+static bool g_nativeInputRuns = false;
+
+// sNetPad__processOnlineInput (0x140289C30): the second call of
+// sMvc3Main::move (0x1402594A0), after sMain::move and the focus update, and
+// the one that polls the pads. In netplay three things follow it here, in
+// this order:
+//  1. the keyboard's move, which the game makes further down (after the
+//     renderer's frame start and sAction's step): every device has then been
+//     read, within a fixed stretch of the frame's deadline;
+//  2. the local input is taken and sent (from the keyboard's move hook);
+//  3. the second look for the opponent's input, and the correction it may
+//     make (Controller_ResolveInputAtFrameStart).
+// Until 2026-12-17 the correction came first, straight after sMain::move, and
+// the devices were read as late as it took: one long window between two
+// reads, then a short one.
+// The correction cannot go later than here. The calls that follow are the
+// tick itself: the collision system's begin-frame, sArea's move and sAction's
+// step are what a replayed tick starts with too (Rollback_HeadlessTick), and
+// a snapshot taken behind them would be of a tick half played. Between
+// sMain::move and here only the focus flags and the pads have changed, and a
+// replayed tick uses neither.
 static void __fastcall hkNativeInput(uint64_t object)
 {
-    LagDiagnosticScope diagnostic(LagMetric::NativeInput);
-    oNativeInput(object);
+    {
+        LagDiagnosticScope diagnostic(LagMetric::NativeInput);
+        oNativeInput(object);
+    }
+    g_nativeInputRuns = true;
+    const uint64_t main = g_frameStartMain;
+    g_frameStartMain = 0;
+    if (!main || g_isResimulating || !Netplay_IsActive()) return;
+    KeyboardInput_MoveEarly(*(void**)(main + 0x40218)); // mpKeyboard
+    Controller_ResolveInputAtFrameStart();
+    // A correction leaves the stamp of the last frame it played again.
+    StampNetplayFrame(main);
 }
 
 template<LagMetric Metric, typename... Args>
@@ -1187,17 +1233,14 @@ static void __fastcall hkMainMove(uint64_t main)
     }
     LiveBenchmark_EndPacing(benchmarkStart);
     // The frame's time has come: what arrived from the opponent during the
-    // margin and the wait is taken now, and earlier frames it disproves are
-    // played again (controller.cpp).
-    Controller_ResolveInputAtFrameStart();
+    // margin and the wait is taken once the controller has been read
+    // (hkNativeInput), and earlier frames it disproves are played again then.
+    // Here only while that hook has not been seen to run.
+    if (g_nativeInputRuns) g_frameStartMain = main;
+    else Controller_ResolveInputAtFrameStart();
     FramePacing_OnFrameStart();
     LoadDiag_Tick();
-    if (Netplay_IsActive()) {
-        int32_t frame = Controller_GetNetFrameCount();
-        if (frame >= 0 && FrameStepper_IsBattleSynchronized())
-            *(uint32_t*)(main + 0x48) = (uint32_t)frame;
-        *(float*)(main + 0x80) = 1.0f;
-    }
+    StampNetplayFrame(main);
 }
 
 static void(__fastcall* oMenuOptionKbdMove)(uint64_t) = nullptr;

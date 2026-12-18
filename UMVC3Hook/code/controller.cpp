@@ -326,6 +326,10 @@ static int32_t   g_introLastFrame = -1;
 static int32_t   g_netFrameCount   = -1;
 static uint32_t  g_localPending    = 0;   // accumulator, ORed across team chars
 static bool g_preRenderInputReady = false;
+
+// The frame whose deadline g_readDeadlineQpc is (NoteReadOffset).
+static int64_t g_readDeadlineQpc = 0;
+static int32_t g_readDeadlineFrame = -1;
 // The local player's input as read once a frame, after the pads and the keyboard
 // (CaptureLocalInputAtPadRead), for the frame it was read in.
 struct PadCapture {
@@ -602,6 +606,7 @@ extern "C" void Controller_ResetBuffers()
 {
     g_preRenderInputReady = false;
     g_publishedFrame = -1;
+    g_readDeadlineFrame = -1;
     std::memset(g_oldInputs,          0, sizeof(g_oldInputs));
     std::memset(g_scheduledLocalInput, 0, sizeof(g_scheduledLocalInput));
     std::memset(g_scheduledLocalFrame, -1, sizeof(g_scheduledLocalFrame));
@@ -701,7 +706,34 @@ static struct GameNetStats {
     uint32_t advantageFrames, stretchedFrames;
     double advantageSum, stretchSum;
     float lowestAdvantage, highestAdvantage, longestStretch;
+    // When the frame's input was read, after the frame's deadline
+    // (NoteReadOffset): the pads at their poll, and the keyboard with the
+    // moment the input is taken and sent. Counts under 0.25, 0.5, 1, 2, 4
+    // and 8 ms, and 8 ms or more.
+    uint32_t padOffset[7], takeOffset[7], readsWithoutDeadline;
+    double padOffsetSumMs, takeOffsetSumMs;
+    // What the corrections made as a frame started took (after the read, since
+    // 2026-12-17): under 0.5, 1, 2, 4 and 8 ms, and 8 or more.
+    uint32_t correctionTime[6];
+    double correctionSumMs;
+    float longestCorrectionMs;
 } g_gameNetStats;
+
+static double MsSince(int64_t qpc)
+{
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    return static_cast<double>(now.QuadPart - qpc) * 1000.0 / static_cast<double>(g_qpcFrequency);
+}
+
+// The bucket of a time in ms: `count` limits doubling from `first`, and one
+// more for everything past the last.
+static int TimeBucket(double ms, double first, int count)
+{
+    int bucket = 0;
+    for (double limit = first; bucket < count && ms >= limit; limit *= 2.0) ++bucket;
+    return bucket;
+}
 
 // One frame's advantage and stretch, for the game's summary.
 static void NoteTimeSync(float advantage, float stretch)
@@ -790,6 +822,30 @@ static void LogGameNetSummary()
             suggestionsSent,
             suggestionModelMisses,
             s.suggestions, s.suggestionsRight, s.suggestionsChecked);
+    // Whether the controller is read at the same point of every frame: the
+    // frame's deadline is the reference. A correction made as the frame
+    // starts comes after the read, and holds up the tick for as long as it
+    // takes.
+    uint32_t padReads = 0, takes = 0, corrections = 0;
+    for (uint32_t count : s.padOffset) padReads += count;
+    for (uint32_t count : s.takeOffset) takes += count;
+    for (uint32_t count : s.correctionTime) corrections += count;
+    if (padReads)
+        HookLog("Netplay: input read timing: pads read %.2f ms after the frame's deadline on "
+                "average, <0.25/<0.5/<1/<2/<4/<8/8+ ms=%u/%u/%u/%u/%u/%u/%u | input taken and "
+                "sent %.2f ms after on average, %u/%u/%u/%u/%u/%u/%u | %u frames had no "
+                "deadline | %u corrections made after the read took %.2f ms on average, "
+                "%.2f at most, <0.5/<1/<2/<4/<8/8+ ms=%u/%u/%u/%u/%u/%u\n",
+                s.padOffsetSumMs / padReads,
+                s.padOffset[0], s.padOffset[1], s.padOffset[2], s.padOffset[3], s.padOffset[4],
+                s.padOffset[5], s.padOffset[6],
+                takes ? s.takeOffsetSumMs / takes : 0.0,
+                s.takeOffset[0], s.takeOffset[1], s.takeOffset[2], s.takeOffset[3],
+                s.takeOffset[4], s.takeOffset[5], s.takeOffset[6],
+                s.readsWithoutDeadline, corrections,
+                corrections ? s.correctionSumMs / corrections : 0.0, s.longestCorrectionMs,
+                s.correctionTime[0], s.correctionTime[1], s.correctionTime[2],
+                s.correctionTime[3], s.correctionTime[4], s.correctionTime[5]);
     // Which game ran ahead, and what was done about it. The side ahead gets
     // the other's input late and does the rolling back; the opponent's log
     // shows the same figure with the sign turned. With the picks, one side's
@@ -2784,8 +2840,9 @@ extern "C" void Controller_OnFrameStart()
 //
 // Controller_OnFrameStart decides a margin before the frame's deadline
 // (frame_schedule.cpp). Packets that come in that margin and in the wait for
-// the deadline are taken here, after the wait and before any character reads
-// input:
+// the deadline are taken here, after the wait, after the controller has been
+// read and the local input sent (hkNativeInput, rollback_hooks.cpp), and
+// before anything of the tick runs:
 //  - where they bring this frame's own input, it is played instead of a
 //    guess, and the one-frame rollback the guess would have cost at the next
 //    frame does not happen;
@@ -2815,10 +2872,19 @@ extern "C" void Controller_ResolveInputAtFrameStart()
         if (checkStart < 0) checkStart = 0;
         const int32_t conflict = FindEarliestConflict(checkStart, g_netFrameCount);
         if (conflict >= 0) {
+            LARGE_INTEGER started;
+            QueryPerformanceCounter(&started);
             RequestCorrection(conflict);
             // Plays the frames again and takes this frame's snapshot anew.
             corrected = Rollback_CorrectAtFrameStart();
-            if (corrected) ++g_gameNetStats.correctionsAtFrameStart;
+            if (corrected) {
+                GameNetStats& s = g_gameNetStats;
+                ++s.correctionsAtFrameStart;
+                const double ms = MsSince(started.QuadPart);
+                ++s.correctionTime[TimeBucket(ms, 0.5, 5)];
+                s.correctionSumMs += ms;
+                if (ms > s.longestCorrectionMs) s.longestCorrectionMs = static_cast<float>(ms);
+            }
         }
     }
     // The decision settled this frame's input and nothing has changed it.
@@ -3741,6 +3807,11 @@ static void PatchNetInputRead()
 // keyboard it found there was the frame before's, and every key was a frame
 // late. A keyboard player felt it within two sessions.
 //
+// Since 2026-12-17 the keyboard's move is itself made right after the pad
+// poll in netplay (KeyboardInput_MoveEarly, from hkNativeInput), so the read
+// is there again, with this frame's keys, and ahead of the correction a
+// frame may start with: a correction no longer makes the read late.
+//
 // Until 2026-12-16 the read was made where the first of the local player's
 // characters processed its input (hkbuttonRemap). A frame in which none did
 // (a character waiting to come in after a KO, 30 frames) collected nothing
@@ -3773,6 +3844,12 @@ static void CaptureLocalInputAtPadRead()
     // The neutral frames a game starts on collect nothing, as before.
     if (g_netFrameCount <= NeutralStartFrames())
         return;
+    if (g_readDeadlineFrame == g_netFrameCount) {
+        // The keyboard has just been read, and the input leaves from here.
+        const double ms = MsSince(g_readDeadlineQpc);
+        ++g_gameNetStats.takeOffset[TimeBucket(ms, 0.25, 6)];
+        g_gameNetStats.takeOffsetSumMs += ms;
+    }
     LocalRead read;
     if (!ReadLocalParts(read))
         return;
@@ -3789,10 +3866,36 @@ extern "C" void Controller_CaptureLocalInput()
     CaptureLocalInputAtPadRead();
 }
 
+// How long after the frame's deadline the pads are read, once for each frame
+// of a netplay game that has had its input decided. Called as the poll
+// begins. Only sMain::move's own tail and the focus update run between the
+// deadline and here; the second look for the opponent's input and its
+// correction come after the read (hkNativeInput, rollback_hooks.cpp).
+static void NoteReadOffset()
+{
+    g_readDeadlineFrame = -1;
+    const int64_t deadline = FrameSchedule_TakeDeadlineQpc();
+    if (!g_preRenderInputReady || g_isResimulating || !Netplay_IsActive() ||
+        g_netFrameCount < 0 || !g_qpcFrequency || Spectate_IsViewing() ||
+        !FrameStepper_IsBattleSynchronized() || FrameStepper_IsMatchRestartPending())
+        return;
+    GameNetStats& s = g_gameNetStats;
+    if (!deadline) {
+        ++s.readsWithoutDeadline;
+        return;
+    }
+    g_readDeadlineQpc = deadline;
+    g_readDeadlineFrame = g_netFrameCount;
+    const double ms = MsSince(deadline);
+    ++s.padOffset[TimeBucket(ms, 0.25, 6)];
+    s.padOffsetSumMs += ms;
+}
+
 static void __fastcall hkpadPollAllSlots(uint64_t sPad)
 {
     LagDiagnosticScope diagnostic(LagMetric::PadPoll);
     RollbackHookProfileScope profile(RollbackHookProfileId::PadPollAll);
+    NoteReadOffset();
     InputSuggest_BeginPadRead();
     opadPollAllSlots(sPad);
     NotePadPairs(sPad);
