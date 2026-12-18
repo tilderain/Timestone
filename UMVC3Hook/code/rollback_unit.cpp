@@ -8,6 +8,7 @@
 #include "rollback_character_restore.h"
 #include "rollback_diagnostics.h"
 #include "lag_diagnostics.h"
+#include "generator_tail_watch.h" // TEMPORARY: see that file.
 
 #include <atomic>
 #include <bit>
@@ -1079,6 +1080,9 @@ bool GeneratorTailIsSound(const void* image)
     const uintptr_t at228 = Read<uintptr_t>(image, 0x228), at230 = Read<uintptr_t>(image, 0x230);
     const uintptr_t at238 = Read<uintptr_t>(image, 0x238);
     const uint32_t extra = Read<uint32_t>(image, 0xC4);
+    // TEMPORARY, with generator_tail_watch.cpp: the effect's file, the
+    // generator's counters and its last words, for the report this ends in.
+    GeneratorTailWatch_NoteGenerator(what, image);
     LIFE_FAIL(what, LIFE_VALUE(node), LIFE_VALUE(image), LIFE_VALUE(vtable), LIFE_VALUE(effect),
         LIFE_VALUE(effectId), LIFE_VALUE(generation), LIFE_VALUE(span), LIFE_VALUE(extra), LIFE_VALUE(at1C0),
         LIFE_VALUE(at1D0), LIFE_VALUE(at1E8), LIFE_VALUE(at200), LIFE_VALUE(at208), LIFE_VALUE(at210),
@@ -2195,6 +2199,22 @@ void RollbackUnit_WaitForRenderWorker()
     // Only the latched threaded path is passive; inline sync plays draw lists.
     if (render && Read<uint8_t>(render, 0x38) && Read<uint8_t>(render, 0x3E))
         ((void(__fastcall*)(void*))_addr(0x140541030))(render);
+}
+
+// TEMPORARY (2026-12-17): remove with generator_tail_watch.cpp.
+// Only effects that held an owned graph at the last capture: their nodes are
+// the ones the capture check tests, and one walk is a few dozen effects.
+void RollbackUnit_CheckGeneratorTails(const char* where)
+{
+    if constexpr (!ROLLBACK_UNIT_ENABLED) return;
+    if (!g_rollbackUnitEnabled.load(std::memory_order_relaxed)) return;
+    LagDiagnosticScope diagnostic(LagMetric::GeneratorTailCheck);
+    if (!TryAcquireSRWLockExclusive(&g_lock)) return;
+    for (auto& identity : ActiveIdentities()) {
+        if (identity.occupancy != Occupancy::Live || identity.kind != Kind::Effect || identity.graph < 0) continue;
+        GeneratorTailWatch_CheckEffect(where, identity.object);
+    }
+    ReleaseSRWLockExclusive(&g_lock);
 }
 
 void RollbackUnit_CheckSnapshot(int32_t frame)

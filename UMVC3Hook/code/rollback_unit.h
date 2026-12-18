@@ -50,6 +50,11 @@ struct RollbackUnitSnapshot;
 // Owned by RollbackSnapshotSlot; snapdump shares the same capture, not its leases.
 void RollbackUnit_SaveSnapshot(int32_t frame, std::shared_ptr<RollbackUnitSnapshot>& storage);
 void RollbackUnit_CheckSnapshot(int32_t frame);
+// TEMPORARY (2026-12-17): remove with generator_tail_watch.cpp. The tail check
+// of that file on every effect whose graph a snapshot owns, at a point of the
+// frame named by `where` (static storage). Reads only; skipped if the
+// recorder is busy.
+void RollbackUnit_CheckGeneratorTails(const char* where);
 void RollbackUnit_ClearSnapshots();
 void RollbackUnit_RestoreEffects(int32_t frame);
 // An effect the last restore did not rewind because its snapshot does not hold

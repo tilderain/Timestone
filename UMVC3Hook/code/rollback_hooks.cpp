@@ -432,6 +432,8 @@ static void __fastcall hkMvc3MainMove(uint64_t main)
         LagDiagnosticScope diagnostic(LagMetric::Native);
         original(main);
     }
+    // TEMPORARY: remove with generator_tail_watch.cpp.
+    RollbackUnit_CheckGeneratorTails("at the END OF THE GAME'S FRAME (after the draw)");
     LiveBenchmark_EndFrame(benchmarkStart, Controller_GetNetFrameCount());
     Rollback_FreezeWatchdogHeartbeat("native-main-complete", curFrame);
 
@@ -593,6 +595,15 @@ using JobsTiming = TimedNativeCall<LagMetric::Jobs, uint64_t, uint32_t>;
 using JobDispatchTiming = TimedNativeCall<LagMetric::JobDispatch, uint64_t>;
 using UnitSyncTiming = TimedNativeCall<LagMetric::UnitSync, uint64_t>;
 using UnitAfterTiming = TimedNativeCall<LagMetric::UnitAfter, uint64_t>;
+// sUnit::moveAfter of a live frame, where the effects update. A replayed tick
+// does not come through here (Rollback_HeadlessTick).
+// TEMPORARY: the check, and this function with it; remove with
+// generator_tail_watch.cpp and hook UnitAfterTiming::Invoke again.
+static void __fastcall hkUnitAfter(uint64_t unit)
+{
+    UnitAfterTiming::Invoke(unit);
+    RollbackUnit_CheckGeneratorTails("after the units' AFTER-MOVE (the effects' update), before the draw");
+}
 using SceneSortTiming = TimedNativeCall<LagMetric::SceneSort, uint64_t>;
 using EffectMoveTiming = TimedNativeCall<LagMetric::EffectMove, uint64_t>;
 using ParticlePreTiming = TimedNativeCall<LagMetric::ParticlePre, uint64_t>;
@@ -1372,7 +1383,7 @@ void Rollback_InitMainHooks(RollbackMainMoveFn* originalMove)
                "Timing: dispatch", "Timing: dispatch hook failed (%d)\n");
     EnableHook(0x14051bff0, (void*)&UnitSyncTiming::Invoke, (void**)&UnitSyncTiming::original,
                "Timing: unit sync", "Timing: unit sync hook failed (%d)\n");
-    EnableHook(0x14051b850, (void*)&UnitAfterTiming::Invoke, (void**)&UnitAfterTiming::original,
+    EnableHook(0x14051b850, (void*)&hkUnitAfter, (void**)&UnitAfterTiming::original,
                "Timing: unit after", "Timing: unit after hook failed (%d)\n");
     EnableHook(0x14077ced0, (void*)&hkTimedSceneSort, (void**)&SceneSortTiming::original,
                "Timing: scene sort", "Timing: scene sort hook failed (%d)\n");

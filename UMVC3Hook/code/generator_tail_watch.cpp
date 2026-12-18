@@ -14,42 +14,58 @@ extern void HookLog(const char* fmt, ...);
 // ============================================================================
 // ============================================================================
 //
-//   TEMPORARY DIAGNOSTIC (added 2026-12-14).
+//   TEMPORARY DIAGNOSTIC (added 2026-12-14, extended 2026-12-17).
 //
-//   REMOVE THIS FILE, generator_tail_watch.h AND THEIR TWO CALLERS
-//   (rollback_runtime.cpp, exception.cpp) ONCE THIS CRASH SIGNATURE IS
-//   GONE FROM THE REPORTS:
+//   REMOVE THIS FILE, generator_tail_watch.h AND THEIR CALLERS ONCE THIS
+//   CRASH SIGNATURE IS GONE FROM THE REPORTS:
 //
 //       fault at umvc3.exe+0x8361D0 (cParticleGenerator::moveCullingDir,
 //       reading through generator+218), or at umvc3.exe+0x4CB374 from
-//       cParticleGenerator's destructor (freeing generator+210),
+//       cParticleGenerator's destructor (freeing generator+210), or the
+//       stop "generator tail is not a pointer in the live object at capture",
 //       with generator+210 holding the generator's colour pair and
 //       generator+218 holding 1, 0xFFFFFFFF or another small number.
 //
-//   It is not a fix and guards nothing. It hooks two functions that run for
-//   every particle generator on every tick, so it has no business staying in
-//   once it has answered.
+//   The callers, every one marked TEMPORARY: rollback_runtime.cpp (install),
+//   exception.cpp (crash report), rollback_rng.cpp (around the effect's
+//   update, in the hook that is already there), rollback_unit.cpp (the note
+//   at capture and RollbackUnit_CheckGeneratorTails), rollback_hooks.cpp and
+//   rollback_resim.cpp (the points in the frame), and LagMetric
+//   GeneratorTailCheck (lag_diagnostics.h/.cpp).
+//
+//   It is not a fix and guards nothing. It hooks functions that run for every
+//   particle generator and every effect on every tick, so it has no business
+//   staying in once it has answered.
 //
 // ============================================================================
 // ============================================================================
 //
-// What is known (four reports, 0.6.100 and 0.6.101): the last words of a
-// generator (+204 to +21B) are written over with a small record. The game
-// keeps two pointers there, +210 (mpExtendedBuff) and +218 (the culling
-// record), both null or pointing at a block. In every report the generator's
-// counters read one particle emitted on one emitting tick, so it faults on
-// the tick of its first emission. The check at snapshot capture
-// (GeneratorTailIsSound, rollback_unit.cpp) saw the tail sound one or two
-// ticks before.
+// What is known (seven reports, 0.6.100 to 0.6.104): the last words of a
+// generator (+204 to +21B) are written over with a small record that carries
+// the generator's own colour. The game keeps two pointers there, +210
+// (mpExtendedBuff) and +218 (the culling record), both null or pointing at a
+// block. Every generator class has had it (plain, Polygon, Billboard, Line,
+// Polyline), on AMD and Intel processors.
 //
-// What this answers:
-//   1. Is the tail already bad when the generator's own move begins? Tested
-//      on entry and kept for the crash report, which then says which side of
-//      the generator's move the write is on. Tested again as the generator
-//      opens its first particle and when the move returns.
-//   2. Which effect it is: its resource file and the generator's place in it,
-//      on every line, so that the effect can be played locally and the writer
-//      found there with a debugger.
+// Answered on 2026-12-17: the write is NOT inside the generator's own move.
+// Two reports came from builds with the checks on that move (0.6.103, the
+// destructor fault; 0.6.104, the stop at capture) and neither had a line from
+// them: sound on entry, sound at its first particle, sound on return, bad
+// later in the same tick or the next.
+//
+// What this now brackets, from the inside out:
+//   1. the generator's move (cParticleGenerator::move): on entry, at its
+//      first particle, on return;
+//   2. its effect's update (uEffect::moveAfter): on entry and on return. Bad
+//      on return with nothing from 1 leaves the rest of that function: the
+//      joints, updateConst (a tick with no time step), the +98 update;
+//   3. the frame: after the units' after-move (where effects update), at the
+//      end of the game's frame (after the draw), after each replayed tick,
+//      and at snapshot capture (the first thing of the next frame).
+// The first line written says between which two of these the write fell.
+// Every line names the effect's resource file and the generator's place in
+// it, so that the effect can be played locally and the writer found there
+// with a debugger.
 //
 // It only reads. A watch on the field with the processor's data breakpoints
 // was tried here on 2026-12-14 and taken out the same day: setting them is a
@@ -100,6 +116,28 @@ bool TailIsSound(const void* generator)
         LooksLikePointer(Field<uintptr_t>(generator, 0x218));
 }
 
+// A node of an effect's list that is a cParticleGenerator: its class moves
+// with cParticleGenerator::move (vtable +88; the hook changes the function,
+// not the table). The list also holds managers of other, smaller classes.
+bool IsGenerator(const void* node)
+{
+    const uintptr_t vtable = Field<uintptr_t>(node, 0);
+    const uintptr_t image = static_cast<uintptr_t>(_addr(0x140000000));
+    if (vtable < image || vtable >= image + 0xF06000 || (vtable & 7)) return false;
+    return Field<uintptr_t>(reinterpret_cast<const void*>(vtable), 0x88) ==
+        static_cast<uintptr_t>(_addr(FN_GENERATOR_MOVE));
+}
+
+// The first generator of a live effect whose tail is not two pointers.
+const void* FirstBadGenerator(const void* effect)
+{
+    const void* node = Field<void*>(effect, 0x218);
+    const uint16_t count = Field<uint16_t>(effect, 0x204);
+    for (uint16_t i = 0; node && i < count && i < 64; ++i, node = Field<void*>(node, 0x18))
+        if (IsGenerator(node) && !TailIsSound(node)) return node;
+    return nullptr;
+}
+
 struct MoveState {
     void* generator = nullptr;
     uintptr_t at210 = 0, at218 = 0;
@@ -132,16 +170,18 @@ ThreadState* StateForThisThread(bool create)
 
 // Lines kept for the crash report, whatever else the log has scrolled past.
 constexpr size_t kNotes = 16;
-char g_notes[kNotes][640];
+constexpr size_t kNoteSize = 1100;
+char g_notes[kNotes][kNoteSize];
 std::atomic<uint32_t> g_noteCount{0};
 
 // Which effect and which of its generators: "effect=0x.. file=<path>
-// generator 3 of 8 vtable=0x..". Only for a line that is being written; every
-// read is checked, because this also runs on a generator already written over.
-void Describe(char* out, size_t size, const void* generator)
+// generator 3 of 8 vtable=0x..", and the effect itself when it can be read.
+// Only for a line that is being written; every read is checked, because this
+// also runs on a generator already written over.
+const void* Describe(char* out, size_t size, const void* generator)
 {
     const uintptr_t vtable = Readable(generator, 0x240) ? Field<uintptr_t>(generator, 0) : 0;
-    void* effect = vtable ? Field<void*>(generator, 0x10) : nullptr; // cParticleManager::mpOwner.
+    const void* effect = vtable ? Field<void*>(generator, 0x10) : nullptr; // cParticleManager::mpOwner.
     char path[65] = "?";
     int index = -1, count = -1;
     if (Readable(effect, 0x230)) {
@@ -161,31 +201,59 @@ void Describe(char* out, size_t size, const void* generator)
     std::snprintf(out, size, "effect=0x%llX file=%s generator %d of %d vtable=0x%llX",
                   static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(effect)), path, index, count,
                   static_cast<unsigned long long>(vtable));
+    return effect;
 }
 
-// At most 32 lines over the session.
-void NoteBadTail(const char* when, const void* generator, MoveState& move)
+// At most 32 lines over the session, and one for a generator at a place:
+// a generator found bad stays bad at every look until the game stops on it.
+// `onEntry` is the two words as the generator's own move found them, if this
+// comes from inside that move.
+void Note(const char* when, const void* generator, const MoveState* onEntry)
 {
-    if (move.reported) return;
-    move.reported = true;
+    static std::atomic<const void*> lastGenerator{nullptr};
+    static std::atomic<const char*> lastWhen{nullptr};
+    if (lastGenerator.load(std::memory_order_relaxed) == generator &&
+        lastWhen.load(std::memory_order_relaxed) == when) return;
+    lastGenerator.store(generator, std::memory_order_relaxed);
+    lastWhen.store(when, std::memory_order_relaxed);
     static std::atomic<uint32_t> written{0};
     if (written.fetch_add(1, std::memory_order_relaxed) >= 32) return;
     char which[200];
-    Describe(which, sizeof(which), generator);
-    char line[640];
-    std::snprintf(line, sizeof(line),
-         "tail is not two pointers %s: generator=0x%llX %s +204=0x%X +208=0x%X +210=0x%llX +218=0x%llX "
-         "(on entry 0x%llX 0x%llX) particles=%u ticks=%u resim=%d frame=%d",
-         when, static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(generator)), which,
-         Field<uint32_t>(generator, 0x204), Field<uint32_t>(generator, 0x208),
-         static_cast<unsigned long long>(Field<uintptr_t>(generator, 0x210)),
-         static_cast<unsigned long long>(Field<uintptr_t>(generator, 0x218)),
-         static_cast<unsigned long long>(move.at210), static_cast<unsigned long long>(move.at218),
-         Field<uint32_t>(generator, 0x1F4), Field<uint32_t>(generator, 0x1F8),
-         g_isResimulating ? 1 : 0, g_resimulateCurrentFrame);
+    const void* effect = Describe(which, sizeof(which), generator);
+    if (!Readable(generator, 0x240)) return;
+    char entry[80] = "";
+    if (onEntry)
+        std::snprintf(entry, sizeof(entry), " (on entry to its move 0x%llX 0x%llX)",
+                      static_cast<unsigned long long>(onEntry->at210),
+                      static_cast<unsigned long long>(onEntry->at218));
+    // The effect's clock: its age in steps, this tick's steps (0 is a tick
+    // that only runs updateConst) and its time rate.
+    char clock[96] = "";
+    if (effect)
+        std::snprintf(clock, sizeof(clock), " effect timer=%u steps=%u rate=%.3f/%.3f flags=0x%X",
+                      Field<uint32_t>(effect, 0x124), Field<uint16_t>(effect, 0x128),
+                      static_cast<double>(Field<float>(effect, 0x118)),
+                      static_cast<double>(Field<float>(effect, 0x11C)), Field<uint32_t>(effect, 0x10));
+    char line[kNoteSize];
+    int length = std::snprintf(line, sizeof(line),
+         "tail is not two pointers %s: generator=0x%llX %s%s particles=%u ticks=%u status=0x%X%s "
+         "resim=%d frame=%d thread=%lu; +1C0..+23F:",
+         when, static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(generator)), which, entry,
+         Field<uint32_t>(generator, 0x1F4), Field<uint32_t>(generator, 0x1F8), Field<uint32_t>(generator, 0x20),
+         clock, g_isResimulating ? 1 : 0, g_resimulateCurrentFrame, GetCurrentThreadId());
+    for (size_t offset = 0x1C0; offset < 0x240 && length > 0 && size_t(length) + 20 < sizeof(line); offset += 8)
+        length += std::snprintf(line + length, sizeof(line) - size_t(length), " %016llX",
+                                static_cast<unsigned long long>(Field<uint64_t>(generator, offset)));
     const uint32_t index = g_noteCount.fetch_add(1, std::memory_order_relaxed);
     std::memcpy(g_notes[index % kNotes], line, sizeof(line));
     HookLog("GeneratorTail: %s\n", line);
+}
+
+void NoteInMove(const char* when, const void* generator, MoveState& move)
+{
+    if (move.reported) return;
+    move.reported = true;
+    Note(when, generator, &move);
 }
 
 bool __fastcall hkGeneratorMove(void* generator)
@@ -201,10 +269,10 @@ bool __fastcall hkGeneratorMove(void* generator)
     move.ticks = Field<uint32_t>(generator, 0x1F8);
     move.sound = LooksLikePointer(move.at210) && LooksLikePointer(move.at218);
     move.reported = false;
-    if (!move.sound) NoteBadTail("ON ENTRY to the generator's move", generator, move);
+    if (!move.sound) NoteInMove("ON ENTRY to the generator's move", generator, move);
     const bool result = g_originalMove(generator);
     if (!TailIsSound(generator))
-        NoteBadTail("when the generator's move RETURNS, having been sound on entry", generator, move);
+        NoteInMove("when the generator's move RETURNS, having been sound on entry", generator, move);
     state->move = outer;
     return result;
 }
@@ -217,12 +285,43 @@ void* __fastcall hkGeneratorOpenParticle(void* generator, uint32_t setNo)
     if (!particle || Field<uint32_t>(generator, 0x1F4) || TailIsSound(generator)) return particle;
     ThreadState* state = StateForThisThread(false);
     if (state && state->move.generator == generator)
-        NoteBadTail("as the generator opens its FIRST PARTICLE, having been sound on entry to its move",
-                    generator, state->move);
+        NoteInMove("as the generator opens its FIRST PARTICLE, having been sound on entry to its move",
+                   generator, state->move);
     return particle;
 }
 
 } // namespace
+
+// uEffect::moveAfter, every effect's update of a tick: the joints, each
+// generator's move (or updateConst when the tick has no time step for the
+// effect), then each generator's +98 update. The effect is not freed inside
+// its own update; a graph released there leaves +218 null.
+bool GeneratorTailWatch_BeforeEffectUpdate(const void* effect)
+{
+    const void* bad = effect ? FirstBadGenerator(effect) : nullptr;
+    if (bad) Note("ON ENTRY to its effect's update (uEffect::moveAfter)", bad, nullptr);
+    return bad != nullptr;
+}
+
+void GeneratorTailWatch_AfterEffectUpdate(const void* effect, bool badBefore)
+{
+    if (badBefore || !effect) return;
+    if (const void* bad = FirstBadGenerator(effect))
+        Note("when its effect's update (uEffect::moveAfter) RETURNS, having been sound on entry", bad, nullptr);
+}
+
+void GeneratorTailWatch_CheckEffect(const char* where, const void* effect)
+{
+    const uintptr_t vtable = Field<uintptr_t>(effect, 0);
+    const uintptr_t image = static_cast<uintptr_t>(_addr(0x140000000));
+    if (vtable < image || vtable >= image + 0xF06000) return;
+    if (const void* bad = FirstBadGenerator(effect)) Note(where, bad, nullptr);
+}
+
+void GeneratorTailWatch_NoteGenerator(const char* where, const void* generator)
+{
+    Note(where, generator, nullptr);
+}
 
 void GeneratorTailWatch_WriteReport(FILE* file)
 {
@@ -243,18 +342,17 @@ void GeneratorTailWatch_WriteReport(FILE* file)
     }
     const uint32_t count = g_noteCount.load();
     for (uint32_t i = count > kNotes ? count - kNotes : 0; i < count; ++i)
-        std::fprintf(file, "  generator tail note %u: %.639s\n", i + 1, g_notes[i % kNotes]);
+        std::fprintf(file, "  generator tail note %u: %.1099s\n", i + 1, g_notes[i % kNotes]);
 }
 
 void GeneratorTailWatch_Install()
 {
-    const bool move = GameplayHooks_Create((LPVOID)_addr(FN_GENERATOR_MOVE), (LPVOID)&hkGeneratorMove,
-                                           (LPVOID*)&g_originalMove) == MH_OK &&
-        GameplayHooks_QueueEnable((LPVOID)_addr(FN_GENERATOR_MOVE)) == MH_OK;
-    const bool open = GameplayHooks_Create((LPVOID)_addr(FN_GENERATOR_OPEN_PARTICLE),
-                                           (LPVOID)&hkGeneratorOpenParticle,
-                                           (LPVOID*)&g_originalOpenParticle) == MH_OK &&
-        GameplayHooks_QueueEnable((LPVOID)_addr(FN_GENERATOR_OPEN_PARTICLE)) == MH_OK;
+    const auto hook = [](uintptr_t address, void* detour, void* original) {
+        return GameplayHooks_Create((LPVOID)_addr(address), (LPVOID)detour, (LPVOID*)original) == MH_OK &&
+            GameplayHooks_QueueEnable((LPVOID)_addr(address)) == MH_OK;
+    };
+    const bool move = hook(FN_GENERATOR_MOVE, (void*)&hkGeneratorMove, (void*)&g_originalMove);
+    const bool open = hook(FN_GENERATOR_OPEN_PARTICLE, (void*)&hkGeneratorOpenParticle, (void*)&g_originalOpenParticle);
     if (!(move && open))
         HookLog("GeneratorTail: FAILED to install (move %s, first particle %s)\n",
                 move ? "hooked" : "failed", open ? "hooked" : "failed");

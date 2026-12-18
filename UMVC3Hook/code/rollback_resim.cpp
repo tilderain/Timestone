@@ -226,6 +226,8 @@ void Rollback_ReSimulate(int32_t startFrame, int32_t endFrame)
             LagDiagnosticScope tickDiagnostic(LagMetric::ResimTick);
             Rollback_HeadlessTick(g_mainInstance);
         }
+        // TEMPORARY: remove with generator_tail_watch.cpp.
+        RollbackUnit_CheckGeneratorTails("after a replayed tick");
         Rollback_DropDeadSoundTargets();
         Rollback_RecordBattlePresentation(frame);
         timer.Add(&RollbackProfile::frameNativeTick,

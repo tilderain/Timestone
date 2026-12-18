@@ -50,7 +50,9 @@ enum class LagMetric : unsigned {
     MousePoll, MouseAcquire, MouseAcquireRetry, MouseGetState,
     NativeMouseRect, NativeMouseCursor, NativeMouseClient,
     OverlayMouseWarp, OverlayMouseForeground, OverlayMouseChild, OverlayMouseCursorPos, OverlayMouseClient,
-    OverlayMouseToScreen, Count
+    OverlayMouseToScreen,
+    GeneratorTailCheck, // TEMPORARY: remove with generator_tail_watch.cpp.
+    Count
 };
 enum class LagEvent : unsigned {
     BenchmarkReset, LiveSample, CorrectionSample, BenchmarkClock,

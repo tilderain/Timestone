@@ -12,6 +12,7 @@
 #include "gameplay_hooks.h"
 #include "spectate.h"
 #include "trainingboot.h"
+#include "generator_tail_watch.h" // TEMPORARY: see that file.
 
 #include <cstring>
 
@@ -239,7 +240,10 @@ static void __fastcall hkEffectMove(void* effect)
 
 static void __fastcall hkEffectMoveAfter(void* effect)
 {
+    // TEMPORARY: the two GeneratorTailWatch calls; remove with generator_tail_watch.cpp.
+    const bool badBefore = GeneratorTailWatch_BeforeEffectUpdate(effect);
     EffectUpdate(effect, oEffectMoveAfter, 2);
+    GeneratorTailWatch_AfterEffectUpdate(effect, badBefore);
 }
 
 static uint64_t __fastcall hkEffectNextRandom(void* effect, int useEffectRng)

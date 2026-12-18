@@ -135,7 +135,8 @@ constexpr const char* names[] = {
     "mouse_poll", "mouse_acquire", "mouse_acquire_retry", "mouse_get_state",
     "native_mouse_rect", "native_mouse_cursor", "native_mouse_client",
     "overlay_mouse_warp", "overlay_mouse_foreground", "overlay_mouse_child", "overlay_mouse_cursor_pos", "overlay_mouse_client",
-    "overlay_mouse_to_screen"
+    "overlay_mouse_to_screen",
+    "generator_tail_check" // TEMPORARY: remove with generator_tail_watch.cpp.
 };
 static_assert(sizeof(names) / sizeof(*names) == (unsigned)LagMetric::Count);
 
