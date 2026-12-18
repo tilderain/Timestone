@@ -466,6 +466,14 @@ int32_t SteamTransport_GetRelayPingEstimate()
 
 void SteamTransport_Shutdown()
 {
+    // One at a time. The window thread closing the game and the game thread
+    // ending the session have both been in here at once: each read the bridge
+    // host before the other cleared it and both destroyed it (0xC0000374 in
+    // enet_host_destroy, 0.6.104, 2026-12-17). The second caller now finds
+    // everything already cleared.
+    static SRWLOCK shutdownLock = SRWLOCK_INIT;
+    AcquireSRWLockExclusive(&shutdownLock);
+    struct Unlock { ~Unlock() { ReleaseSRWLockExclusive(&shutdownLock); } } unlock;
     HookLog("SteamTransport: shutdown requested (running=%d, thread=%p)\n",
             g_bridgeRunning.load() ? 1 : 0, g_bridgeThread);
     // Let the music fade in the background while returning to the lobby browser.
