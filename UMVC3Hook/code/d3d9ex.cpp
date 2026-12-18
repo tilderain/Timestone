@@ -1,4 +1,5 @@
 #include "d3d9ex.h"
+#include "slow_section.h" // DIAGNOSTIC: see that file.
 #include "d3d9reset.h"
 #include "mk10utils.h"
 #include "launchmenu_utils.h"
@@ -1198,6 +1199,7 @@ HRESULT WINAPI PresentFrame(IDirect3DDevice9* device, const RECT* src, const REC
         // This hook owns Present on an Ex device, so the backend timing that
         // dllmain would otherwise bind to the same function is taken here.
         LagDiagnosticScope diagnostic(LagMetric::BackendPresent);
+        SlowSection slow("Present");
         if (device == exDevice && !plainPresent && immediatePresent && !forceImmediateRefused) {
             result = exDevice->PresentEx(src, dst, window, dirty, kForceImmediate);
             if (result == D3DERR_INVALIDCALL) {

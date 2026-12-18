@@ -25,6 +25,15 @@ void FrameSchedule_WaitForDecision();
 // changes to this frame's deadline and waits for it. `main` is sMain.
 void FrameSchedule_WaitForDeadline(uint64_t main);
 
+// Where the two waits of the frame being started began and ended (performance
+// counter; 0 for one that was not made or had nothing to wait for), for the
+// line a late input read gets (controller.cpp).
+struct FrameScheduleTimes {
+    int64_t decisionEntered = 0, decisionTarget = 0, decisionWoke = 0;
+    int64_t deadlineEntered = 0, deadline = 0, deadlineWoke = 0;
+};
+const FrameScheduleTimes& FrameSchedule_Times();
+
 // The margin FrameSchedule_WaitForDecision last kept, in ms (0 before the first).
 float FrameSchedule_DecisionMarginMs();
 

@@ -1,4 +1,5 @@
 // dllmain.cpp : Defines the entry point for the DLL application.
+#include "code/slow_section.h" // DIAGNOSTIC: see that file.
 #include "pch.h"
 #include <shellapi.h>
 #include <objbase.h>
@@ -900,6 +901,7 @@ static HRESULT WINAPI hkBackendPresent(IDirect3DDevice9* device, const RECT* sou
     const int64_t pacing = FramePacing_BeforePresent(device);
     {
         LagDiagnosticScope diagnostic(LagMetric::BackendPresent);
+        SlowSection slow("Present"); // DIAGNOSTIC: slow_section.h.
         result = oBackendPresent(device, source, destination, window, dirty);
     }
     FramePacing_OnPresent(device, pacing);

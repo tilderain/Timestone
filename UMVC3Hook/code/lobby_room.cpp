@@ -1,3 +1,4 @@
+#include "slow_section.h" // DIAGNOSTIC: see that file.
 #include "../pch.h"
 #include "lobby_room.h"
 #include "lobby_music.h"
@@ -1305,7 +1306,7 @@ void SteamRoomService::Pump()
         return;
     }
 
-    SteamLobby_Pump();
+    { SlowSection slow("SteamLobby_Pump"); SteamLobby_Pump(); }
 
     char mismatch[256];
     if (SteamLobby_TakeVersionMismatch(mismatch, sizeof(mismatch))) {

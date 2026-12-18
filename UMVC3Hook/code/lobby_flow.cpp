@@ -11,6 +11,7 @@
 #include "chr_colors.h"
 #include "connect_roster.h"
 #include "controller.h"
+#include "slow_section.h" // DIAGNOSTIC: see that file.
 #include "d3d9reset.h"
 #include "LaunchMenu_settings.h"
 #include "framestepper.h"
@@ -4423,10 +4424,16 @@ void LobbyFlow_GameTick()
         // Keep the room alive (membership, chat backlog) while fighting, at a
         // rate that stays out of the match's way.
         static uint32_t tick = 0;
-        if (g_service && (g_phase == Phase::Returning || ++tick % 20 == 0)) g_service->Pump();
+        if (g_service && (g_phase == Phase::Returning || ++tick % 20 == 0)) {
+            SlowSection slow("the room service pump (Steam lobby callbacks, every 20th tick)");
+            g_service->Pump();
+        }
     }
     // In the title area the lobby frame pumps the feed; everywhere else, here.
-    if (g_phase == Phase::InMatch || g_phase == Phase::Returning) PumpSpectate();
+    if (g_phase == Phase::InMatch || g_phase == Phase::Returning) {
+        SlowSection slow("the spectator feed pump (PumpSpectate)");
+        PumpSpectate();
+    }
     if (g_phase != Phase::InMatch) {
         g_returnRequested.store(false, std::memory_order_relaxed);
         // The game's own arcade or training select, from its main menu.

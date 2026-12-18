@@ -21,6 +21,7 @@ extern "C" void Controller_NoteTickStart(int32_t frame);
 #include "load_diag.h"
 #include "lag_diagnostics.h"
 #include "rollback_unit.h"
+#include "slow_section.h" // DIAGNOSTIC: see that file.
 #include "rollback_sound.h"
 #include "steam_lobby.h"
 #include "text_filter.h"
@@ -308,11 +309,13 @@ static void __fastcall hkCChrSetPos(uint64_t character, const float* position)
     oCChrSetPos(character, position);
 }
 
+static int64_t g_afterPacingQpc = 0; // DIAGNOSTIC: slow_section.h.
+
 static void __fastcall hkMvc3MainMove(uint64_t main)
 {
     RollbackUnit_SetFrame(g_isResimulating ? g_resimulateCurrentFrame : Controller_GetNetFrameCount(),
                            g_isResimulating);
-    RollbackUnit_Flush();
+    { SlowSection slow("the unit recorder's flush (RollbackUnit_Flush)"); RollbackUnit_Flush(); }
     if (!GameplayHooks_IsActive()) {
         (*g_originalMvc3MainMove)(main);
         return;
@@ -432,6 +435,12 @@ static void __fastcall hkMvc3MainMove(uint64_t main)
         LagDiagnosticScope diagnostic(LagMetric::Native);
         original(main);
     }
+    // sMvc3Main::move holds the frame's pacing wait (sMain::move, its first
+    // call), so the tick and draw are timed from where that returned. They
+    // take 3 to 6 ms as a rule.
+    if (g_afterPacingQpc) SlowSection_End("the game's tick and draw (sMvc3Main::move after its pacing wait)",
+                                          g_afterPacingQpc, 10.0);
+    g_afterPacingQpc = 0;
     // TEMPORARY: remove with generator_tail_watch.cpp.
     RollbackUnit_CheckGeneratorTails("at the END OF THE GAME'S FRAME (after the draw)");
     LiveBenchmark_EndFrame(benchmarkStart, Controller_GetNetFrameCount());
@@ -1240,7 +1249,11 @@ static void __fastcall hkMainMove(uint64_t main)
         // The mod's own wait to the frame's deadline (frame_schedule.cpp);
         // the native loop then finds the time already up and does not sleep.
         FrameSchedule_WaitForDeadline(main);
-        oMainMove(main);
+        {
+            SlowSection slow("sMain::move after the wait (the game's frame bookkeeping)");
+            oMainMove(main);
+        }
+        g_afterPacingQpc = SlowSection_Begin();
     }
     LiveBenchmark_EndPacing(benchmarkStart);
     // The frame's time has come: what arrived from the opponent during the

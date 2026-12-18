@@ -20,6 +20,7 @@
 #include "LaunchMenu_settings.h"
 #include "rollback.h"
 #include "frame_schedule.h"
+#include "slow_section.h" // DIAGNOSTIC: see that file.
 #include "rollback_snapdump.h"
 #include "controller.h"
 #include "discord_presence.h"
@@ -831,12 +832,12 @@ static void __fastcall HookedMove(void* sMvc3Main)
     LagDiagnosticScope diagnostic(LagMetric::Frame, Controller_GetNetFrameCount());
     ApplyAdvancedLaunchConfig();
     // In-game lobby: room upkeep during a match and the return-to-room request.
-    LobbyFlow_GameTick();
-    Replay_CommandLineTick();
+    { SlowSection slow("the lobby's game tick (LobbyFlow_GameTick)"); LobbyFlow_GameTick(); }
+    { SlowSection slow("the replay command-line tick"); Replay_CommandLineTick(); }
     // Discord presence: a snapshot every 30 ticks, and the worker that
     // publishes it. Normal Launch never gets here (gameplay hooks are
     // inactive), so it publishes nothing.
-    DiscordPresence_GameTick();
+    { SlowSection slow("the Discord presence tick"); DiscordPresence_GameTick(); }
 
     // These setters rewrite live sMain timing and subsystem state. Applying
     // them from the initialization thread can race native startup before the
@@ -847,8 +848,8 @@ static void __fastcall HookedMove(void* sMvc3Main)
         netplayDeterminismApplied = true;
     }
 
-    ChrSelImGui_Update();
-    LiveBenchmark_Update();
+    { SlowSection slow("the character-select overlay update"); ChrSelImGui_Update(); }
+    { SlowSection slow("the benchmark update"); LiveBenchmark_Update(); }
 
     if (!Netplay_IsActive()) {
         GameUI_SetWaitingForOpponent(false);
@@ -1336,6 +1337,7 @@ static void __fastcall HookedMove(void* sMvc3Main)
 
     oMove(sMvc3Main);
 
+    SlowSection slowTail("the frame hook's tail (frame end, input capture, logging)");
     LagDiagnosticScope tailDiagnostic(LagMetric::FrameTail);
     if (Netplay_IsActive() && g_battleSynchronized && Spectate_IsViewing())
     {

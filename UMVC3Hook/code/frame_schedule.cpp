@@ -148,9 +148,25 @@ static float DecisionMarginMs()
     return margin;
 }
 
+static FrameScheduleTimes g_times;
+
+const FrameScheduleTimes& FrameSchedule_Times()
+{
+    return g_times;
+}
+
+static int64_t NowQpc()
+{
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    return now.QuadPart;
+}
+
 void FrameSchedule_WaitForDecision()
 {
     g_decisionStartQpc = 0;
+    g_times = {};
+    g_times.decisionEntered = NowQpc();
     const uint64_t main = *(uint64_t*)_addr(PTR_SMAIN);
     if (!main) return;
     AdjustFrameSchedule(main);
@@ -168,6 +184,8 @@ void FrameSchedule_WaitForDecision()
         LagDiagnosticScope diagnostic(LagMetric::Pacing);
         FramePacing_WaitUntil(target, false);
     }
+    g_times.decisionTarget = target;
+    g_times.decisionWoke = NowQpc();
     // The work is timed from where the wait was to end, so a sleep that runs
     // over counts as work and the margin comes to allow for it.
     g_decisionStartQpc = target > entered.QuadPart ? target : entered.QuadPart;
@@ -205,7 +223,10 @@ void FrameSchedule_WaitForDeadline(uint64_t main)
     g_frameStretched = false; // the native move that follows ends this frame's schedule
     int64_t deadline = 0;
     g_frameDeadlineQpc = FrameDeadline(main, &deadline, true) ? deadline : 0;
+    g_times.deadline = g_frameDeadlineQpc;
+    g_times.deadlineEntered = NowQpc();
     if (FrameDeadline(main, &deadline)) FramePacing_WaitUntil(deadline);
+    g_times.deadlineWoke = NowQpc();
 }
 
 int64_t FrameSchedule_TakeDeadlineQpc()
@@ -213,4 +234,30 @@ int64_t FrameSchedule_TakeDeadlineQpc()
     const int64_t deadline = g_frameDeadlineQpc;
     g_frameDeadlineQpc = 0;
     return deadline;
+}
+
+// ---------------------------------------------------------------------------
+// DIAGNOSTIC: slow_section.h.
+// ---------------------------------------------------------------------------
+#include "slow_section.h"
+#include "controller.h"
+#include "netplay.h"
+#include <atomic>
+extern void HookLog(const char* fmt, ...);
+
+int64_t SlowSection_Begin()
+{
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    return now.QuadPart;
+}
+
+void SlowSection_End(const char* name, int64_t start, double slowMs)
+{
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    const double ms = (double)(now.QuadPart - start) * QpcToMs();
+    if (ms < slowMs || !Netplay_IsActive()) return;
+    HookLog("Frame: slow: %s took %.2f ms (net frame %d, thread %lu)\n", name, ms,
+            Controller_GetNetFrameCount(), GetCurrentThreadId());
 }

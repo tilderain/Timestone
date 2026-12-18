@@ -3911,6 +3911,33 @@ static void NoteReadOffset()
     const double ms = MsSince(deadline);
     ++s.padOffset[TimeBucket(ms, 0.25, 6)];
     s.padOffsetSumMs += ms;
+    // A read this late is a frame started late: where the time went. Times
+    // are against this frame's deadline, negative before it. "Frame before"
+    // is from that frame's deadline to this frame's first wait: its tick,
+    // draw and present.
+    static int64_t previousDeadline = 0;
+    // Not a frame whose work between the waits was long: that is a hold for
+    // the opponent's input, which the game summary counts as an input wait,
+    // and a bad connection has hundreds of them.
+    const FrameScheduleTimes& t = FrameSchedule_Times();
+    const bool held = t.decisionWoke && t.deadlineEntered &&
+        (double)(t.deadlineEntered - t.decisionWoke) * 1000.0 / (double)g_qpcFrequency > 4.0;
+    if (ms > 4.0 && !held) {
+        const double perMs = 1000.0 / (double)g_qpcFrequency;
+        const auto at = [&](int64_t qpc) { return qpc ? (double)(qpc - deadline) * perMs : 0.0; };
+        HookLog("Netplay: late input read: frame %d, pads read %.2f ms after the deadline | frame before took "
+                "%.2f ms to reach this frame's first wait | first wait from %.2f to %.2f (aimed at %.2f)%s | "
+                "work between the waits %.2f ms | second wait from %.2f to %.2f | then %.2f ms to the read | "
+                "rollbacks so far %u\n",
+                g_netFrameCount, ms,
+                previousDeadline && t.decisionEntered ? (double)(t.decisionEntered - previousDeadline) * perMs : 0.0,
+                at(t.decisionEntered), at(t.decisionWoke), at(t.decisionTarget),
+                t.decisionTarget ? "" : " (not made: the frame was already late or not paced)",
+                t.decisionWoke && t.deadlineEntered ? (double)(t.deadlineEntered - t.decisionWoke) * perMs : 0.0,
+                at(t.deadlineEntered), at(t.deadlineWoke),
+                t.deadlineWoke ? ms - at(t.deadlineWoke) : 0.0, s.rollbacks);
+    }
+    previousDeadline = deadline;
 }
 
 static void __fastcall hkpadPollAllSlots(uint64_t sPad)

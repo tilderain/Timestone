@@ -1,3 +1,7 @@
+#include "slow_section.h" // DIAGNOSTIC: see that file.
+#include "../kiero/minhook/include/MinHook.h"
+#define SLOW_STR2(x) #x
+#define SLOW_STR(x) SLOW_STR2(x)
 #include "steam_lobby.h"
 #include "lobby_local.h"
 
@@ -224,6 +228,7 @@ public:
 
     void Run(void* param) override
     {
+        SlowSection slowHandler("a Steam callback handler of the mod (" __FILE__ ":" SLOW_STR(__LINE__) ")", 1.0);
         if (!param) return;
         auto* request = static_cast<GameLobbyJoinRequestedCompat_t*>(param);
         QueueJoinLobby(request->m_steamIDLobby);
@@ -246,6 +251,7 @@ public:
 
     void Run(void* param) override
     {
+        SlowSection slowHandler("a Steam callback handler of the mod (" __FILE__ ":" SLOW_STR(__LINE__) ")", 1.0);
         if (!param) return;
         auto* request = static_cast<GameRichPresenceJoinRequestedCompat_t*>(param);
         // The text is whatever the other player's game published: never
@@ -276,6 +282,7 @@ public:
 
     void Run(void* param) override
     {
+        SlowSection slowHandler("a Steam callback handler of the mod (" __FILE__ ":" SLOW_STR(__LINE__) ")", 1.0);
         if (!param) return;
         auto* message = static_cast<LobbyChatMsgCompat_t*>(param);
         if (message->m_ulSteamIDLobby != g_lobbyId) return;
@@ -313,6 +320,7 @@ public:
 
     void Run(void* param) override
     {
+        SlowSection slowHandler("a Steam callback handler of the mod (" __FILE__ ":" SLOW_STR(__LINE__) ")", 1.0);
         if (!param) return;
         const auto* change = static_cast<const SteamNetConnectionStatusChangedCompat_t*>(param);
         const SteamNetConnectionInfo_t& info = change->m_info;
@@ -347,6 +355,7 @@ public:
 
     void Run(void* param) override
     {
+        SlowSection slowHandler("a Steam callback handler of the mod (" __FILE__ ":" SLOW_STR(__LINE__) ")", 1.0);
         const auto* bytes = static_cast<const uint8_t*>(param);
         uint64_t q[3] = {};
         uint32_t d[2] = {};
@@ -665,6 +674,29 @@ void WriteSteamNetLog()
         HookLog("SteamNet: (%d) %s\n", lines[i].type, lines[i].text);
     }
     leftOut += dropped;
+}
+
+// DIAGNOSTIC (2026-12-17, slow_section.h): the game calls SteamAPI_RunCallbacks
+// itself on every frame (sApp::execute, 0x14051DAF1), outside sMvc3Main::move
+// and so outside everything else that is timed. This times every call of it,
+// the game's and the mod's, on whatever thread.
+void (*g_originalRunCallbacks)() = nullptr;
+void TimedRunCallbacks()
+{
+    SlowSection slow("SteamAPI_RunCallbacks (every caller: the game's own call each frame, and the mod's)");
+    g_originalRunCallbacks();
+}
+
+void TimeRunCallbacks()
+{
+    static bool tried = false;
+    if (tried || !g_api.RunCallbacks) return;
+    tried = true;
+    void* target = reinterpret_cast<void*>(g_api.RunCallbacks);
+    const MH_STATUS created = MH_CreateHook(target, reinterpret_cast<void*>(&TimedRunCallbacks),
+                                            reinterpret_cast<void**>(&g_originalRunCallbacks));
+    const MH_STATUS enabled = created == MH_OK ? MH_EnableHook(target) : created;
+    if (enabled != MH_OK) HookLog("SteamLobby: SteamAPI_RunCallbacks is not timed (%d)\n", enabled);
 }
 
 DWORD WINAPI CallbackPumpThread(LPVOID)
@@ -1475,6 +1507,7 @@ bool SteamLobby_Initialize()
         return false;
     }
     g_callbacksOnUiThread = IsValveSteamApi();
+    TimeRunCallbacks();
     HookLog("SteamLobby: callback pump mode: %s\n",
             g_callbacksOnUiThread ? "launch thread (Valve Steam API)" : "worker thread (compatibility)");
 
@@ -1657,9 +1690,9 @@ void SteamLobby_Pump()
     if (!g_matchmaking || !g_utils) return;
     if (g_callbacksOnUiThread) {
         g_api.RunCallbacks();
-        WriteSteamNetLog();
+        { SlowSection slow("WriteSteamNetLog"); WriteSteamNetLog(); }
     }
-    SteamTransport_Pump();
+    { SlowSection slow("SteamTransport_Pump"); SteamTransport_Pump(); }
 
     if (g_pendingCall == PendingCall::Search) {
         LobbyMatchList_t result = {};
