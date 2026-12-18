@@ -681,10 +681,29 @@ void WriteSteamNetLog()
 // and so outside everything else that is timed. This times every call of it,
 // the game's and the mod's, on whatever thread.
 void (*g_originalRunCallbacks)() = nullptr;
+// Set around the mod's own call, on the thread that makes it.
+thread_local bool g_modRunsCallbacks = false;
+// When the game last made the call itself (GetTickCount64; 0: never seen).
+std::atomic<ULONGLONG> g_gameRanCallbacks{0};
 void TimedRunCallbacks()
 {
-    SlowSection slow("SteamAPI_RunCallbacks (every caller: the game's own call each frame, and the mod's)");
+    if (!g_modRunsCallbacks) g_gameRanCallbacks.store(GetTickCount64(), std::memory_order_relaxed);
+    SlowSection slow(g_modRunsCallbacks ? "SteamAPI_RunCallbacks, the mod's call"
+                                        : "SteamAPI_RunCallbacks, the game's own call (sApp::execute, every frame)");
     g_originalRunCallbacks();
+}
+
+// The game calls SteamAPI_RunCallbacks on every frame of its own loop, and
+// that call runs the mod's callbacks with the game's. A second call from the
+// room pump on the same thread adds nothing then, and it is the one that was
+// measured taking 4 to 15 ms (once 30) every so often during a match
+// (2026-12-17). The mod makes the call only while the game is not making it:
+// in the launch dialog, before the game's loop runs, and wherever that loop
+// stands still.
+bool GameRunsCallbacks()
+{
+    const ULONGLONG last = g_gameRanCallbacks.load(std::memory_order_relaxed);
+    return last && GetTickCount64() - last < 250;
 }
 
 void TimeRunCallbacks()
@@ -702,7 +721,9 @@ void TimeRunCallbacks()
 DWORD WINAPI CallbackPumpThread(LPVOID)
 {
     while (InterlockedCompareExchange(&g_stopCallbackThread, 0, 0) == 0) {
+        g_modRunsCallbacks = true;
         g_api.RunCallbacks();
+        g_modRunsCallbacks = false;
         WriteSteamNetLog();
         Sleep(10);
     }
@@ -1689,7 +1710,11 @@ void SteamLobby_Pump()
     if (LocalLobby_Enabled()) { LocalLobby_Pump(); return; }
     if (!g_matchmaking || !g_utils) return;
     if (g_callbacksOnUiThread) {
-        g_api.RunCallbacks();
+        if (!GameRunsCallbacks()) {
+            g_modRunsCallbacks = true;
+            g_api.RunCallbacks();
+            g_modRunsCallbacks = false;
+        }
         { SlowSection slow("WriteSteamNetLog"); WriteSteamNetLog(); }
     }
     { SlowSection slow("SteamTransport_Pump"); SteamTransport_Pump(); }
