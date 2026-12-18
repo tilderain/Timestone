@@ -2802,6 +2802,12 @@ const char* LobbyUi::DrawCreate(Canvas& canvas) const
         // name's width and is drawn smaller if it still does not fit.
         if (row == CREATE_MUSIC)
             p.TextShrink(value, valueX, y, 0.86f, 440.0f, A_MC, kText);
+        else if (row == CREATE_VISIBILITY)
+            // Friends only is green and private yellow, as in the room header.
+            p.TextFit(value, valueX, y, 0.86f, kValueTextWidth, A_MC,
+                      draft.visibility == Visibility::FriendsOnly ? kGreen
+                      : draft.visibility == Visibility::Private   ? kYellow
+                                                                  : kText);
         else
             p.TextFit(value, valueX, y, 0.86f, row == CREATE_NAME ? 440.0f : kValueTextWidth, A_MC,
                       fixed ? kFaint : kText);
