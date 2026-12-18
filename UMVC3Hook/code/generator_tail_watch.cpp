@@ -4,6 +4,7 @@
 #include "gameplay_hooks.h"
 #include "mk10utils.h"
 #include "rollback.h"
+#include "rollback_unit.h"
 
 #include <atomic>
 #include <cstdarg>
@@ -172,6 +173,7 @@ ThreadState* StateForThisThread(bool create)
 constexpr size_t kNotes = 16;
 constexpr size_t kNoteSize = 1100;
 char g_notes[kNotes][kNoteSize];
+const void* g_noteGenerators[kNotes]; // The generator of each line, for the report.
 std::atomic<uint32_t> g_noteCount{0};
 
 // Which effect and which of its generators: "effect=0x.. file=<path>
@@ -237,7 +239,7 @@ void Note(const char* when, const void* generator, const MoveState* onEntry)
     char line[kNoteSize];
     int length = std::snprintf(line, sizeof(line),
          "tail is not two pointers %s: generator=0x%llX %s%s particles=%u ticks=%u status=0x%X%s "
-         "resim=%d frame=%d thread=%lu; +1C0..+23F:",
+         "resim=%d last replayed frame=%d thread=%lu; +1C0..+23F:",
          when, static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(generator)), which, entry,
          Field<uint32_t>(generator, 0x1F4), Field<uint32_t>(generator, 0x1F8), Field<uint32_t>(generator, 0x20),
          clock, g_isResimulating ? 1 : 0, g_resimulateCurrentFrame, GetCurrentThreadId());
@@ -246,6 +248,7 @@ void Note(const char* when, const void* generator, const MoveState* onEntry)
                                 static_cast<unsigned long long>(Field<uint64_t>(generator, offset)));
     const uint32_t index = g_noteCount.fetch_add(1, std::memory_order_relaxed);
     std::memcpy(g_notes[index % kNotes], line, sizeof(line));
+    g_noteGenerators[index % kNotes] = generator;
     HookLog("GeneratorTail: %s\n", line);
 }
 
@@ -341,8 +344,24 @@ void GeneratorTailWatch_WriteReport(FILE* file)
         std::fprintf(file, "generator tail check (temporary): this thread is in no generator's move\n");
     }
     const uint32_t count = g_noteCount.load();
-    for (uint32_t i = count > kNotes ? count - kNotes : 0; i < count; ++i)
+    const void* described = nullptr;
+    for (uint32_t i = count > kNotes ? count - kNotes : 0; i < count; ++i) {
         std::fprintf(file, "  generator tail note %u: %.1099s\n", i + 1, g_notes[i % kNotes]);
+        // What the snapshot code holds for the bad words' own addresses: a
+        // saved span that covers them is a place a restore writes to. Then
+        // for the generator, its effect, and what +210 now points at.
+        const void* generator = g_noteGenerators[i % kNotes];
+        if (!generator || generator == described || !Readable(generator, 0x240)) continue;
+        described = generator;
+        const uintptr_t base = reinterpret_cast<uintptr_t>(generator);
+        RollbackUnit_DescribeAddress(file, "bad generator +204", base + 0x204);
+        RollbackUnit_DescribeAddress(file, "bad generator +210", base + 0x210);
+        RollbackUnit_DescribeAddress(file, "bad generator +218", base + 0x218);
+        RollbackUnit_DescribeAddress(file, "bad generator", base);
+        RollbackUnit_DescribeAddress(file, "bad generator's effect", Field<uintptr_t>(generator, 0x10));
+        RollbackUnit_DescribeAddress(file, "value now at +210", Field<uintptr_t>(generator, 0x210));
+        std::fprintf(file, "  (no line above for an address: no unit, graph generation or snapshot span holds it)\n");
+    }
 }
 
 void GeneratorTailWatch_Install()

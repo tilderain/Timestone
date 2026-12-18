@@ -2208,8 +2208,10 @@ void RollbackUnit_WaitForRenderWorker()
 }
 
 // TEMPORARY (2026-12-17): remove with generator_tail_watch.cpp.
-// Only effects that held an owned graph at the last capture: their nodes are
-// the ones the capture check tests, and one walk is a few dozen effects.
+// Every live effect, owned by a snapshot or not: the report of 2026-12-17
+// (0.6.106, a spectator catching up) had the bad tail in an effect no snapshot
+// held, which is not rewound and not ticked in replayed frames, and the walk
+// that took only owned graphs never looked at it.
 void RollbackUnit_CheckGeneratorTails(const char* where)
 {
     if constexpr (!ROLLBACK_UNIT_ENABLED) return;
@@ -2217,7 +2219,7 @@ void RollbackUnit_CheckGeneratorTails(const char* where)
     LagDiagnosticScope diagnostic(LagMetric::GeneratorTailCheck);
     if (!TryAcquireSRWLockExclusive(&g_lock)) return;
     for (auto& identity : ActiveIdentities()) {
-        if (identity.occupancy != Occupancy::Live || identity.kind != Kind::Effect || identity.graph < 0) continue;
+        if (identity.occupancy != Occupancy::Live || identity.kind != Kind::Effect) continue;
         GeneratorTailWatch_CheckEffect(where, identity.object);
     }
     ReleaseSRWLockExclusive(&g_lock);
