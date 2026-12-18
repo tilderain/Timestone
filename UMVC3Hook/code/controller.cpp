@@ -2971,6 +2971,26 @@ static uint32_t ComputeChecksum()
     return cs;
 }
 
+// Whether every frame of the rollback window before `frame` was played on the
+// input the opponent sent. Where one was not, the frames after it stand on a
+// wrong state until it is played again, whatever their own input was: a packet
+// taken while a rollback is replaying confirms later frames of that replay as
+// played and leaves an earlier one wrong until the next look for conflicts
+// (the false desync of 2026-12-17, d56c75286ef095ff-g7).
+static bool EarlierInputsSettled(int32_t frame)
+{
+    int32_t first = frame - g_rollbackFrames;
+    if (first < Controller_FirstRollbackFrame()) first = Controller_FirstRollbackFrame();
+    for (int32_t f = first; f < frame; ++f)
+    {
+        const uint32_t idx = (uint32_t)f % RING_SIZE;
+        if (!IsFrameConfirmed(f) || g_processedRemoteFrame[idx] != f ||
+            g_processedRemoteInput[idx] != g_receivedInput[idx])
+            return false;
+    }
+    return true;
+}
+
 extern "C" void Controller_RecordFrameChecksum(int32_t frame)
 {
     LagDiagnosticScope diagnostic(LagMetric::Checksum);
@@ -2987,7 +3007,8 @@ extern "C" void Controller_RecordFrameChecksum(int32_t frame)
     g_localChecksumAdvertisedFrame[idx] = -1;
     g_localChecksumConfirmed[idx] =
         g_processedRemoteFrame[idx] == frame && IsFrameConfirmed(frame) &&
-        g_localChecksumRemoteInput[idx] == g_receivedInput[idx];
+        g_localChecksumRemoteInput[idx] == g_receivedInput[idx] &&
+        EarlierInputsSettled(frame);
 
     // Re-recording a frame invalidates its previous checksum comparison.
     if (g_desyncChecked[idx] == frame)
@@ -3060,7 +3081,8 @@ static void UpdateConfirmedChecksums()
         // Confirm against the input that produced this checksum, not a later selection.
         if (!g_localChecksumConfirmed[idx] &&
             g_processedRemoteFrame[idx] == frame &&
-            g_localChecksumRemoteInput[idx] == g_receivedInput[idx])
+            g_localChecksumRemoteInput[idx] == g_receivedInput[idx] &&
+            EarlierInputsSettled(frame))
             g_localChecksumConfirmed[idx] = true;
 
         if (!g_localChecksumConfirmed[idx] ||
