@@ -2012,6 +2012,12 @@ void RollbackUnit_SaveSnapshot(int32_t frame, std::shared_ptr<RollbackUnitSnapsh
         RollbackUnitFailureScope shotScope("shot.dependencies.capture", owner.object, owner.id, frame);
         if (!constraintAddresses) constraintAddresses = &SortedConstraints();
         VisitShotUnitReferences(owner.object, [&](size_t field, void* object) {
+            // +13D8 is the unit the shot's last animation command created. The
+            // game reads it straight after writing it and never clears it, so
+            // it can name a unit freed since, and its memory can hold anything
+            // now (a particle generator, 2026-12-17): adoption would read a
+            // class out of it. Known units only, as in CollectDrivenModels.
+            if (field == 0x13D8 && object && !Find(object, false)) return;
             LeaseUnitDependency(manifest, object, owner.object, owner.id, field, uint32_t(1) << slot, true);
         });
         VisitShotConstraintModels(owner, *constraintAddresses, [&](void* model) {
