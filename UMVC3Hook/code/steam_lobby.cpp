@@ -2223,10 +2223,17 @@ void SteamLobby_Shutdown(bool preserveConnection)
     if (leftLobby) SetStatus("Left Steam lobby");
 }
 
+// Set once the exit has closed the spectator links. The game thread keeps
+// pumping the spectator feed until the process ends, and it reopened a link to
+// the next source after the close; Steam's networking thread then faulted in
+// ntdll as the game shut Steam down (0.6.106 report of 2026-12-19).
+static std::atomic<bool> g_specClosedForExit{false};
+
 // Everything this process opened on Steam's sockets, room or not: nothing is
 // left for Steam to close when the game shuts it down.
 void SteamLobby_ShutdownForExit()
 {
+    g_specClosedForExit = true;
     SteamRoom_SpecCloseAll();
     SteamLobby_Shutdown(false);
 }
@@ -2745,6 +2752,7 @@ void DialSpecLink(SpecLink& link)
 void SteamRoom_SpecOpen(uint64_t memberId, bool dial)
 {
     if (LocalLobby_Enabled()) { LocalLobby_SpecOpen(memberId); return; }
+    if (g_specClosedForExit) return;
     if (!g_sockets || !memberId || FindSpecLink(memberId)) return;
     for (SpecLink& link : g_specLinks) {
         if (link.id) continue;
