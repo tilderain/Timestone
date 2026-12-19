@@ -459,6 +459,18 @@ void __fastcall HookUIUpdate(void* app)
     g_originalUIUpdate(app);
     if (Field<uint32_t>(app, 0x2AC4) == 0)
         ServiceUIJob();
+    // The game's message loop (sApp::execute, 0x14051DA70) never waits: with
+    // no message it calls SteamAPI_RunCallbacks and this function again at
+    // once, which held a whole core (measured 2026-12-18 under Proton). With
+    // nothing queued for this thread, sleep a millisecond here. The game
+    // thread and the mod both poll their jobs with Sleep(1), so a job waits
+    // no longer than its poll already allowed; a window message waits up to
+    // that millisecond, and the fight's keys and pads are not read from
+    // window messages. MsgWaitForMultipleObjects, which a message would end
+    // early, was tried with and without MWMO_INPUTAVAILABLE: under Proton
+    // the loop still ran flat out with either (why was not found).
+    if (Field<uint32_t>(app, 0x2AC4) == 0 && g_job.state.load() != JobState::Queued)
+        Sleep(1);
 }
 
 HRESULT RunUIJob(JobKind kind, IDirect3DDevice9* device,

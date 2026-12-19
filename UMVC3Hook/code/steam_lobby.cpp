@@ -676,10 +676,15 @@ void WriteSteamNetLog()
     leftOut += dropped;
 }
 
-// DIAGNOSTIC (2026-12-17, slow_section.h): the game calls SteamAPI_RunCallbacks
-// itself on every frame (sApp::execute, 0x14051DAF1), outside sMvc3Main::move
-// and so outside everything else that is timed. This times every call of it,
-// the game's and the mod's, on whatever thread.
+// The game calls SteamAPI_RunCallbacks itself on every pass of its window
+// message loop (sApp::execute, 0x14051DAF1), on the main thread, outside
+// sMvc3Main::move. That loop does not wait, so the call ran flat out; it is
+// about a thousand a second now that HookUIUpdate waits (d3d9reset.cpp).
+// Steam asks for the call a few tens of times a second, and the mod's own
+// pump makes it every 10 ms, so the game's call goes through at that rate
+// too and the passes in between return at once.
+// DIAGNOSTIC (2026-12-17, slow_section.h): the SlowSection times every call
+// that goes through, the game's and the mod's, on whatever thread.
 void (*g_originalRunCallbacks)() = nullptr;
 // Set around the mod's own call, on the thread that makes it.
 thread_local bool g_modRunsCallbacks = false;
@@ -687,13 +692,20 @@ thread_local bool g_modRunsCallbacks = false;
 std::atomic<ULONGLONG> g_gameRanCallbacks{0};
 void TimedRunCallbacks()
 {
-    if (!g_modRunsCallbacks) g_gameRanCallbacks.store(GetTickCount64(), std::memory_order_relaxed);
+    if (!g_modRunsCallbacks) {
+        constexpr ULONGLONG kGameCallMs = 10;
+        static ULONGLONG lastRun = 0; // the game's call is the main thread's alone
+        const ULONGLONG now = GetTickCount64();
+        g_gameRanCallbacks.store(now, std::memory_order_relaxed);
+        if (lastRun && now - lastRun < kGameCallMs) return;
+        lastRun = now;
+    }
     SlowSection slow(g_modRunsCallbacks ? "SteamAPI_RunCallbacks, the mod's call"
-                                        : "SteamAPI_RunCallbacks, the game's own call (sApp::execute, every frame)");
+                                        : "SteamAPI_RunCallbacks, the game's own call (sApp::execute)");
     g_originalRunCallbacks();
 }
 
-// The game calls SteamAPI_RunCallbacks on every frame of its own loop, and
+// The game calls SteamAPI_RunCallbacks from its own loop (above), and
 // that call runs the mod's callbacks with the game's. A second call from the
 // room pump on the same thread adds nothing then, and it is the one that was
 // measured taking 4 to 15 ms (once 30) every so often during a match
