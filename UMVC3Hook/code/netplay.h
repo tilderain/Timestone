@@ -48,6 +48,7 @@ struct InputPacket {
     uint32_t inputs[NET_HISTORY_SIZE];
     int32_t  frame_advantage;    // sender's frame-clock lead, 1/256 frames (see controller.cpp, time sync)
     uint32_t flags;              // 0 = seed packet; INPUT_FLAG_* otherwise
+    int32_t  sender_delay;       // the sender's input delay in frames (read with INPUT_FLAG_CLOCK)
 };
 
 // InputPacket::flags. With INPUT_FLAG_CLOCK the packet carries the sender's

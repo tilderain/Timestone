@@ -425,9 +425,19 @@ static void ResetDesyncDetection()
 // is zero exactly when remote input reaches both games equally late, which
 // is when both roll back equally.
 //
-// The side that is ahead then lengthens its frames by a few percent at most
-// (rollback_hooks.cpp, hkMainMove) until the advantage is gone. No frame is
-// dropped or held, so there is nothing to see or feel.
+// Equally is right only when both players play at the same delay. A player's
+// input delay is how early their input leaves, so with the clocks level the
+// one at the higher delay is sent the other's input late and does the rolling
+// back: in the logs of 0.6.104-0.6.106, both sides of the same games, the
+// higher-delay player rolled back 90 times in 1,000 frames and the other 15,
+// in 323 of 339 games. So the advantage aimed at is the opponent's delay less
+// this player's (each packet says its sender's delay): the higher-delay game
+// runs that many frames behind, and each player rolls back as their own
+// delay has them, as if both had chosen it.
+//
+// The side that is ahead of that aim then lengthens its frames by a few
+// percent at most (rollback_hooks.cpp, hkMainMove) until it is reached. No
+// frame is dropped or held, so there is nothing to see or feel.
 // ---------------------------------------------------------------------------
 extern "C" bool FrameStepper_IsBattleSynchronized();
 extern "C" bool FrameStepper_IsMatchRestartPending();
@@ -446,6 +456,7 @@ static float    g_localLead = 0.0f;      // smoothed, frames
 static int      g_localLeadSamples = 0;
 static float    g_remoteLead = 0.0f;     // the peer's own, from its packets
 static bool     g_remoteLeadKnown = false;
+static int32_t  g_remoteDelay = -1;      // the peer's input delay, -1 until a packet says
 static uint64_t g_lastLeadTick = 0;
 // Read by the render thread (performance window) and by pacing.
 static std::atomic<float> g_frameAdvantage{0.0f};
@@ -458,6 +469,7 @@ static void ResetTimeSync()
     g_localLeadSamples = 0;
     g_remoteLead = 0.0f;
     g_remoteLeadKnown = false;
+    g_remoteDelay = -1;
     g_lastLeadTick = 0;
     g_frameAdvantage.store(0.0f, std::memory_order_relaxed);
     g_frameAdvantageKnown.store(false, std::memory_order_relaxed);
@@ -467,8 +479,13 @@ static void ResetTimeSync()
 // One arriving input packet: the sender's clock against ours.
 static void SampleTimeSync(const InputPacket& packet, int64_t arrivalQpc)
 {
-    if (!(packet.flags & INPUT_FLAG_CLOCK) || g_netFrameCount < 0 || !g_qpcFrequency ||
-        !g_frameStartQpc)
+    if (!(packet.flags & INPUT_FLAG_CLOCK))
+        return;
+    // The sender's delay as it is now: from the packets that carry the clock,
+    // the ordinary ones (a resend at a request is not stamped).
+    if (packet.sender_delay >= 0 && packet.sender_delay <= 15)
+        g_remoteDelay = packet.sender_delay;
+    if (g_netFrameCount < 0 || !g_qpcFrequency || !g_frameStartQpc)
         return;
     // The sender's frame, from its low bits, as the one nearest to ours.
     const uint32_t frameMask = (1u << INPUT_CLOCK_FRAME_BITS) - 1;
@@ -505,7 +522,7 @@ static void SampleTimeSync(const InputPacket& packet, int64_t arrivalQpc)
     g_lastLeadTick = GetTickCount64();
 }
 
-static void NoteTimeSync(float advantage, float stretch);
+static void NoteTimeSync(float advantage, float aim, float stretch);
 
 // Once a frame: the advantage, and the stretch that answers it.
 static void UpdateTimeSync()
@@ -518,13 +535,15 @@ static void UpdateTimeSync()
         return;
     }
     const float advantage = (g_localLead - g_remoteLead) * 0.5f;
-    float stretch = (advantage - TIMESYNC_DEADBAND) * TIMESYNC_GAIN;
+    // Behind the opponent by as many frames as this player's delay is higher.
+    const float aim = g_remoteDelay >= 0 ? static_cast<float>(g_remoteDelay - g_delayFrames) : 0.0f;
+    float stretch = (advantage - aim - TIMESYNC_DEADBAND) * TIMESYNC_GAIN;
     if (stretch < 0.0f) stretch = 0.0f;
     if (stretch > TIMESYNC_MAX_STRETCH) stretch = TIMESYNC_MAX_STRETCH;
     g_frameAdvantage.store(advantage, std::memory_order_relaxed);
     g_frameAdvantageKnown.store(true, std::memory_order_relaxed);
     g_frameStretch.store(stretch, std::memory_order_relaxed);
-    NoteTimeSync(advantage, stretch);
+    NoteTimeSync(advantage, aim, stretch);
 }
 
 extern "C" bool Controller_GetFrameAdvantage(float* frames)
@@ -711,7 +730,8 @@ static struct GameNetStats {
     // The frame advantage on every frame it was known, and the stretch that
     // answered it (UpdateTimeSync).
     uint32_t advantageFrames, stretchedFrames;
-    double advantageSum, stretchSum;
+    double advantageSum, stretchSum, aimSum;
+    int32_t lowestOpponentDelay = INT32_MAX, highestOpponentDelay = INT32_MIN;
     float lowestAdvantage, highestAdvantage, longestStretch;
     // When the frame's input was read, after the frame's deadline
     // (NoteReadOffset): the pads at their poll, and the keyboard with the
@@ -743,9 +763,14 @@ static int TimeBucket(double ms, double first, int count)
 }
 
 // One frame's advantage and stretch, for the game's summary.
-static void NoteTimeSync(float advantage, float stretch)
+static void NoteTimeSync(float advantage, float aim, float stretch)
 {
     GameNetStats& s = g_gameNetStats;
+    s.aimSum += aim;
+    if (g_remoteDelay >= 0) {
+        if (g_remoteDelay < s.lowestOpponentDelay) s.lowestOpponentDelay = g_remoteDelay;
+        if (g_remoteDelay > s.highestOpponentDelay) s.highestOpponentDelay = g_remoteDelay;
+    }
     if (!s.advantageFrames || advantage < s.lowestAdvantage) s.lowestAdvantage = advantage;
     if (!s.advantageFrames || advantage > s.highestAdvantage) s.highestAdvantage = advantage;
     ++s.advantageFrames;
@@ -862,17 +887,24 @@ static void LogGameNetSummary()
     if (LobbyFlow_GetDelayPicks(localPick, sizeof(localPick), opponentPick, sizeof(opponentPick)))
         snprintf(picks, sizeof(picks), " | delay picks: this player %s, the opponent %s",
                  localPick, opponentPick);
+    char opponentDelay[24] = "unknown";
+    if (s.lowestOpponentDelay == s.highestOpponentDelay)
+        snprintf(opponentDelay, sizeof(opponentDelay), "%d", s.highestOpponentDelay);
+    else if (s.lowestOpponentDelay <= s.highestOpponentDelay)
+        snprintf(opponentDelay, sizeof(opponentDelay), "%d-%d", s.lowestOpponentDelay,
+                 s.highestOpponentDelay);
     if (s.advantageFrames)
         HookLog("Netplay: game clocks: this game ran %.2f frames %s the opponent's on average "
                 "(between %+.2f and %+.2f, ahead is positive; measured on %u of %u frames) | "
                 "frames lengthened to let the opponent catch up: %u, by %.1f%% on average, "
-                "%.1f%% at most%s\n",
+                "%.1f%% at most | aimed at %+.2f on average (the opponent's delay less this "
+                "player's; opponent's delay %s)%s\n",
                 std::fabs(s.advantageSum / s.advantageFrames),
                 s.advantageSum >= 0.0 ? "ahead of" : "behind",
                 s.lowestAdvantage, s.highestAdvantage, s.advantageFrames, s.frames,
                 s.stretchedFrames,
                 s.stretchedFrames ? 100.0 * s.stretchSum / s.stretchedFrames : 0.0,
-                100.0 * s.longestStretch, picks);
+                100.0 * s.longestStretch, s.aimSum / s.advantageFrames, opponentDelay, picks);
     else
         HookLog("Netplay: game clocks: never measured against the opponent's%s\n", picks);
 }
@@ -2496,6 +2528,7 @@ static void AnswerInputRequest()
     packet.checksum_frame = 0xFFFFFFFFu;
     packet.start_frame = (uint32_t)first;
     packet.flags = INPUT_FLAG_REAL;
+    packet.sender_delay = g_delayFrames;
     for (int i = 0; i < MAX_HISTORY; ++i) {
         const int32_t frame = first + i;
         const uint32_t idx = (uint32_t)frame % RING_SIZE;
@@ -3425,6 +3458,7 @@ static void PublishFrameInput(bool frameComplete)
 
     // Our lead, for the peer's time sync. The frame clock is added to the flags as the packet leaves (netplay.cpp).
     outPkt.frame_advantage = static_cast<int32_t>(g_localLead * 256.0f);
+    outPkt.sender_delay    = g_delayFrames;
     outPkt.flags           = INPUT_FLAG_REAL; // seed packets have flags = 0
 
     if (INPUT_PROVENANCE_TRACE) {
