@@ -2017,7 +2017,12 @@ void RollbackUnit_SaveSnapshot(int32_t frame, std::shared_ptr<RollbackUnitSnapsh
             // it can name a unit freed since, and its memory can hold anything
             // now (a particle generator, 2026-12-17): adoption would read a
             // class out of it. Known units only, as in CollectDrivenModels.
-            if (field == 0x13D8 && object && !Find(object, false)) return;
+            // The hit history targets (+14C0.. records, target at +8) are the
+            // same: the game only compares them, owns none, and keeps a target
+            // after it dies (a Vulcan Arrow record naming a freed unit whose
+            // memory held vertex data, 0.6.106 report of 2026-12-18).
+            const bool hitTarget = field >= 0x14C0 && field < 0x1DC0 && (field - 0x14C0) % 0x18 == 8;
+            if ((field == 0x13D8 || hitTarget) && object && !Find(object, false)) return;
             LeaseUnitDependency(manifest, object, owner.object, owner.id, field, uint32_t(1) << slot, true);
         });
         VisitShotConstraintModels(owner, *constraintAddresses, [&](void* model) {
