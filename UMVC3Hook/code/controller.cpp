@@ -326,6 +326,12 @@ static int32_t   g_introLastFrame = -1;
 static int32_t   g_netFrameCount   = -1;
 static uint32_t  g_localPending    = 0;   // accumulator, ORed across team chars
 static bool g_preRenderInputReady = false;
+// Controller_OnFrameStart decided this frame and its second look
+// (Controller_ResolveInputAtFrameStart) is still to come. Kept apart from
+// g_preRenderInputReady, which the send clears: since 2026-12-17 the send
+// comes before the second look, and on that flag the second look was skipped
+// on every frame of the fight (0.6.105 and 0.6.106).
+static bool g_frameStartLookDue = false;
 
 // The frame whose deadline g_readDeadlineQpc is (NoteReadOffset).
 static int64_t g_readDeadlineQpc = 0;
@@ -605,6 +611,7 @@ extern "C" void Controller_ResetFightTimer(uint64_t sAction)
 extern "C" void Controller_ResetBuffers()
 {
     g_preRenderInputReady = false;
+    g_frameStartLookDue = false;
     g_publishedFrame = -1;
     g_readDeadlineFrame = -1;
     std::memset(g_oldInputs,          0, sizeof(g_oldInputs));
@@ -2681,6 +2688,7 @@ static void RequestCorrection(int32_t earliestConflict)
 extern "C" void Controller_OnFrameStart()
 {
     g_preRenderInputReady = false;
+    g_frameStartLookDue = false;
     LagDiagnosticScope diagnostic(LagMetric::ControllerStart);
     if (!Netplay_IsActive()) {
         ClearPredictionBudgetExhausted();
@@ -2834,6 +2842,7 @@ extern "C" void Controller_OnFrameStart()
     UpdateTimeSync();
     UpdateAverageRollbackFrames();
     g_preRenderInputReady = true;
+    g_frameStartLookDue = true;
 }
 
 // The second look for the opponent's input, as the frame starts.
@@ -2853,9 +2862,11 @@ extern "C" void Controller_OnFrameStart()
 //    and the frame is that much late.
 extern "C" void Controller_ResolveInputAtFrameStart()
 {
-    // g_preRenderInputReady: Controller_OnFrameStart decided this frame, and
-    // nothing has ended or reset it since.
-    if (!g_preRenderInputReady || g_isResimulating || !Netplay_IsActive() ||
+    // Controller_OnFrameStart decided this frame, and nothing has ended or
+    // reset it since. Once a frame.
+    const bool due = g_frameStartLookDue;
+    g_frameStartLookDue = false;
+    if (!due || g_isResimulating || !Netplay_IsActive() ||
         g_rollbackFrames <= 0 || g_netFrameCount < 0 ||
         !FrameStepper_IsBattleSynchronized() || FrameStepper_IsMatchRestartPending())
         return;
@@ -3161,6 +3172,7 @@ static void RecordSpectateFrames()
 extern "C" int32_t Controller_SpectatorFrameStart()
 {
     g_preRenderInputReady = false;
+    g_frameStartLookDue = false;
     ClearPredictionBudgetExhausted();
     g_netFrameCount = GetGameFrameCount();
     if (g_netFrameCount < 0)
@@ -3559,6 +3571,7 @@ extern "C" void Controller_OnFrameEnd()
 {
     LagDiagnosticScope diagnostic(LagMetric::ControllerEnd);
     g_preRenderInputReady = false;
+    g_frameStartLookDue = false;
     if (!Netplay_IsActive() || g_isResimulating || g_netFrameCount < 0)
         return;
     CheckCapturePublication();
