@@ -82,6 +82,7 @@ CPP_SRC   := \
 	$(SRCDIR)/code/chrsel_imgui.cpp \
 	$(SRCDIR)/code/escmenu_imgui.cpp \
 	$(SRCDIR)/code/live_benchmark.cpp \
+	$(SRCDIR)/code/chardata_check.cpp \
 	$(SRCDIR)/code/keyboard_input.cpp \
 	$(SRCDIR)/code/xinput_discovery.cpp \
 	$(SRCDIR)/code/input_latch.cpp \

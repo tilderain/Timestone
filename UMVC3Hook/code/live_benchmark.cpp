@@ -15,6 +15,7 @@
 #include "controller.h"
 #include "frame_pacing.h"
 #include "d3d9ex.h"
+#include "chardata_check.h"
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
@@ -545,11 +546,13 @@ void LiveBenchmark_Update()
     size_t size;
     bool peerChanged = false;
     Netplay_MatchIdUpdate();
+    CharData_Update();
     while (Netplay_GetExtensionPacket(bytes, sizeof(bytes), size)) {
         uint32_t magic = 0;
         if (size >= 8) std::memcpy(&magic, bytes + 4, sizeof(magic));
         if (magic != Magic) {
-            if (!Netplay_MatchIdHandle(bytes, size) && !LobbyFlow_HandleExtension(bytes, size))
+            if (!Netplay_MatchIdHandle(bytes, size) && !CharData_HandleExtension(bytes, size) &&
+                !LobbyFlow_HandleExtension(bytes, size))
                 ChrSelImGui_HandleExtension(bytes, size);
             continue;
         }

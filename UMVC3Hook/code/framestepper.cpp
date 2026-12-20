@@ -29,6 +29,7 @@
 #include "rollback_diagnostics.h"
 #include "rollback_profile.h"
 #include "live_benchmark.h"
+#include "chardata_check.h"
 #include "keyboard_input.h"
 #include "trainingboot.h"
 #include "lobby_flow.h"
@@ -2453,6 +2454,9 @@ void FrameStepper_Draw()
                 ImGui::ColorConvertFloat4ToU32(warningColor), warning);
         }
     }
+
+    // The two players' character files differ: said for the game's first seconds.
+    CharData_Draw();
 
     // --- Desync detected overlay (visible in all modes) ---
     if (g_desyncDetected || g_desyncSeen)

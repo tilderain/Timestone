@@ -3,6 +3,7 @@
 
 #include "../imgui/imgui.h"
 #include "log_upload.h"
+#include "chardata_check.h"
 #include "netplay.h"
 #include "rollback.h"
 #include "rollback_diagnostics.h"
@@ -431,7 +432,8 @@ void Push(Job&& job)
 void FinalName(char* path, size_t size, const char* base, uint32_t flags)
 {
     snprintf(path, size, "%s\\%s%s%s.tsr", g_directory, base,
-             (flags & REPLAY_FLAG_DESYNC) ? "_DESYNC" : "",
+             (flags & REPLAY_FLAG_DESYNC)
+                 ? (flags & REPLAY_FLAG_DATA_DIFFERS) ? "_DESYNC_MODDED" : "_DESYNC" : "",
              (flags & REPLAY_FLAG_CRASH) ? "_CRASH" : "");
 }
 
@@ -552,6 +554,10 @@ void UploadDesync(const Job& close)
     memcpy(&header, close.bytes.data(), sizeof(header));
     if (!(header.flags & REPLAY_FLAG_DESYNC) || !LogUpload_AutoEnabled() || AutoTest_IsActive())
         return;
+    if (header.flags & REPLAY_FLAG_DATA_DIFFERS) {
+        HookLog("Replay: desync replay not sent: the players' character files differed\n");
+        return;
+    }
     char* path = new char[MAX_PATH];
     snprintf(path, MAX_PATH, "%s", close.path);
     const HANDLE thread = CreateThread(nullptr, 0, DesyncUploadThread, path, 0, nullptr);
@@ -728,6 +734,8 @@ std::atomic<bool> g_hasUnsent{false}, g_unsentDesynced{false};
 void NoteUnsent(uint32_t flags, const char* finalPath)
 {
     if (!(flags & (REPLAY_FLAG_DESYNC | REPLAY_FLAG_CRASH))) return;
+    // A desync the character files explain is not sent (chardata_check.h).
+    if (!(flags & REPLAY_FLAG_CRASH) && (flags & REPLAY_FLAG_DATA_DIFFERS)) return;
     g_hasUnsent = false;
     snprintf(g_unsent, sizeof(g_unsent), "%s", finalPath);
     g_unsentDesynced = (flags & REPLAY_FLAG_DESYNC) != 0;
@@ -965,6 +973,7 @@ void Replay_RecDesync(int32_t frame)
 {
     if (!g_rec.game || (g_rec.header.flags & REPLAY_FLAG_DESYNC)) return;
     g_rec.header.flags |= REPLAY_FLAG_DESYNC;
+    if (CharData_Differs()) g_rec.header.flags |= REPLAY_FLAG_DATA_DIFFERS;
     g_rec.header.desyncFrame = frame;
     // The peer's half may have come after the game began.
     if (!g_rec.header.matchId) g_rec.header.matchId = Netplay_MatchId();
@@ -995,7 +1004,9 @@ void Replay_RecDesync(int32_t frame)
     }
     if (count) PutChecks(out, parts, count, kPacked, REPLAY_CHUNK_DESYNC_PARTS);
     if (out.ok) QueueBytes(out);
-    HookLog("Replay: game %u marked as a desync at frame %d\n", g_rec.game, frame);
+    HookLog("Replay: game %u marked as a desync at frame %d%s\n", g_rec.game, frame,
+            (g_rec.header.flags & REPLAY_FLAG_DATA_DIFFERS)
+                ? " (expected: the players' character files differ)" : "");
 }
 
 void Replay_RecRollback(int32_t startFrame, int32_t endFrame)

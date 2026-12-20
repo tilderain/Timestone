@@ -77,6 +77,9 @@ enum : uint32_t {
     REPLAY_FLAG_DESYNC = 1u << 2,
     REPLAY_FLAG_CRASH = 1u << 3,
     REPLAY_FLAG_INCOMPLETE = 1u << 4, // an input was no longer known when it was logged
+    // The players' character files differed (chardata_check.h): a desync of
+    // this game is expected, and its replay is not sent to the developer.
+    REPLAY_FLAG_DATA_DIFFERS = 1u << 5,
 };
 enum : uint8_t {
     REPLAY_END_NONE = 0,

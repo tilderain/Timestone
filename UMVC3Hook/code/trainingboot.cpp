@@ -8,6 +8,7 @@
 #include "LaunchMenu.h"
 #include "lobby_flow.h"
 #include "framestepper.h"
+#include "chardata_check.h"
 #include "../MemoryMgr.h"
 #include "../utils/Trampoline.h"
 #include <Windows.h>
@@ -919,6 +920,8 @@ void BootIntoTraining(bool queueAreaTransition)
     }
     // The whole boot in one line: characters, colors and assists per team.
     const auto& c = g_bootConfig;
+    // The two players' character files are compared for this roster.
+    CharData_OnBoot(c.p1Chars, c.p2Chars, c.p1Colors, c.p2Colors);
     HookLog("TrainingBoot: booted P1 %d/%d/%d colors %d/%d/%d assists %d/%d/%d | "
             "P2 %d/%d/%d colors %d/%d/%d assists %d/%d/%d | stage %d timer %d "
             "simple %d/%d autojump %d/%d cpu %d%s\n",

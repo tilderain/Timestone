@@ -144,7 +144,9 @@ class Replay:
     def title(self):
         return (f"{self.match_id:016x}-g{self.game_id} {self.team(0)} vs {self.team(1)}, "
                 f"build {self.build}, P{self.side + 1}'s file, desync at {self.desync_frame}, "
-                f"{self.frames} frames, {len(self.rollbacks)} rollbacks")
+                f"{self.frames} frames, {len(self.rollbacks)} rollbacks"
+                + (" | THE PLAYERS' CHARACTER FILES DIFFERED: this desync is expected"
+                   if self.flags & 0x20 else ""))
 
     def last_rollback_before(self, frame):
         best = None
@@ -211,6 +213,8 @@ def command_info(args):
             last = replay.last_rollback_before(replay.desync_frame)
             print(f"    P{replay.side + 1}: {replay.path.name}: {len(replay.rollbacks)} rollbacks"
                   + (f", the last before the desync at frame {last.live}" if last else ""))
+        if any(replay.flags & 0x20 for replay in replays):
+            print("    THE PLAYERS' CHARACTER FILES DIFFERED: this desync is expected")
         if len(replays) == 2:
             a, b = replays
             n = min(len(a.inputs), len(b.inputs))
