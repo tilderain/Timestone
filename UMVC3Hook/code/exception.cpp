@@ -1478,23 +1478,23 @@ LONG HandleException(PEXCEPTION_POINTERS info, bool catastrophicOnly, const char
             if (automatic || MessageBoxA(nullptr, message, "UMVC3Hook Crash",
                                          MB_YESNO | MB_ICONERROR | MB_SYSTEMMODAL) == IDYES) {
                 // Asked first: while the developer has crash uploads paused, nothing is sent.
-                struct Send { const char* path; bool sent, paused; } send = {crashLogPath, false, false};
+                struct Send { const char* path; bool manual, sent, paused; } send = {crashLogPath, !automatic, false, false};
                 Exception_RunGuarded([](void* argument) {
                     Send* what = static_cast<Send*>(argument);
                     what->paused = LogUpload_Paused(LogUploadKind::Crash);
                     if (!what->paused)
-                        what->sent = LogUpload_SendFile(LogUploadKind::Crash, what->path);
+                        what->sent = LogUpload_SendFile(LogUploadKind::Crash, what->path, what->manual);
                 }, &send);
                 // With it, the replay of the netplay game this crash ended:
                 // AutoUploadLogs and the question above both cover it.
-                Exception_RunGuarded([](void*) {
+                Exception_RunGuarded([](void* argument) {
                     char replay[MAX_PATH];
                     bool desynced = false;
                     if (!Replay_TakeUnsent(replay, sizeof(replay), desynced)) return;
                     const LogUploadKind kind =
                         desynced ? LogUploadKind::Desync : LogUploadKind::CrashReplay;
-                    if (!LogUpload_Paused(kind)) LogUpload_SendReplay(kind, replay);
-                }, nullptr);
+                    if (!LogUpload_Paused(kind)) LogUpload_SendReplay(kind, replay, static_cast<Send*>(argument)->manual);
+                }, &send);
                 sent = send.sent;
                 MessageBoxA(nullptr, send.sent
                     ? (automatic ? "The game just freaking crashed! The crash log was sent to the developer. Thank you!"

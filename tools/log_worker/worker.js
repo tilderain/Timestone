@@ -49,7 +49,10 @@
 // replay also has x-timestone-match (16 hex characters, random per connection
 // and the same from both players) and x-timestone-game (the game's number in
 // that match): its name begins <match>-g<game>-, so the two players' files of
-// one game list side by side.
+// one game list side by side. x-timestone-sent is "manual" (the player sent
+// it by hand: the Esc menu's button, a yes to the crash dialog) or "auto"
+// (AutoUploadLogs); the name ends -manual or -auto, and the Discord line says
+// which. Versions before 0.6.108 send neither, and their names have no ending.
 
 const KINDS = {
   crash: {
@@ -100,12 +103,12 @@ async function readHead(bytes, gzipped) {
 
 // One line for Discord, built only from fields of a fixed shape, so an
 // upload cannot put text of its own choosing in the channel.
-function crashLine(head, version, where) {
+function crashLine(head, version, where, how) {
   const pick = (pattern) => (head.match(pattern) || [])[1] || "?";
   const code = pick(/\bcode=(0x[0-9A-Fa-f]{8})\b/);
   const fault = pick(/^fault: 0x[0-9A-Fa-f]+\s+([A-Za-z0-9_.-]{1,40}\+0x[0-9A-Fa-f]{1,12})$/m);
   const access = pick(/^access=([a-z]{1,8} address=0x[0-9A-Fa-f]{1,16})$/m);
-  return `Crash on ${version}: ${code} at ${fault} (${access})\n${where}`;
+  return `Crash on ${version}${how && ", " + how}: ${code} at ${fault} (${access})\n${where}`;
 }
 
 // Character ids as the game numbers them (kCharNames in LaunchMenu.cpp).
@@ -347,8 +350,9 @@ export default {
       /^\d{1,10}$/.test(request.headers.get("x-timestone-game") || "")
       ? `${request.headers.get("x-timestone-match")}-g${request.headers.get("x-timestone-game")}`
       : "";
+    const how = { manual: "manual", auto: "auto" }[request.headers.get("x-timestone-sent")] || "";
     const key = `${folder}/${version}/${day}/${pairing && pairing + "-"}${install}-${crypto.randomUUID()}` +
-      extension + (gzipped ? ".gz" : "");
+      (how && "-" + how) + extension + (gzipped ? ".gz" : "");
 
     await env.LOGS.put(key, bytes, {
       httpMetadata: {
@@ -368,9 +372,9 @@ export default {
         ? `<${url.origin}/view/${key}?sig=${await sign(env.LINK_KEY, key)}>`
         : `\`${key}\``;
       const content = kind === "crash"
-        ? crashLine(head, version, where)
+        ? crashLine(head, version, where, how)
         : `${{ desync: "Desync replay", crashreplay: "Crash replay" }[kind] || "Log"} from ${version} ` +
-          `(${size}, install ${install.slice(0, 8)}${pairing && ", match " + pairing})\n` +
+          `(${size}, install ${install.slice(0, 8)}${how && ", " + how}${pairing && ", match " + pairing})\n` +
           `${extension === ".tsr" ? replayLine(headBytes, kind === "crashreplay") : ""}${where}`;
       ctx.waitUntil(post(env, folder, content));
     }

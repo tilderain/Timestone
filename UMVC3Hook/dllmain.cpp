@@ -318,7 +318,7 @@ static DWORD WINAPI HookLogSendThread(LPVOID parameter)
 		delete[] path;
 		return 0;
 	}
-	const bool sent = SanitizeLog_Export(path, MAX_PATH) && LogUpload_SendFile(LogUploadKind::Log, path);
+	const bool sent = SanitizeLog_Export(path, MAX_PATH) && LogUpload_SendFile(LogUploadKind::Log, path, true);
 	g_hookLogSendState.store(sent ? 2 : 3);
 	delete[] path;
 	return 0;
@@ -342,7 +342,7 @@ static DWORD WINAPI HookLogExitUploadThread(LPVOID parameter)
 	bool desynced = false;
 	if (Replay_TakeUnsent(replay, sizeof(replay), desynced) && desynced &&
 		!LogUpload_Paused(LogUploadKind::Desync))
-		HookLogTryWriteFatal(LogUpload_SendReplay(LogUploadKind::Desync, replay)
+		HookLogTryWriteFatal(LogUpload_SendReplay(LogUploadKind::Desync, replay, false)
 			? "UMVC3Hook: desync replay sent to the developer (AutoUploadLogs)\n"
 			: "UMVC3Hook: the desync replay could not be sent (AutoUploadLogs)\n");
 	if (LogUpload_Paused(LogUploadKind::Log)) {
@@ -350,7 +350,7 @@ static DWORD WINAPI HookLogExitUploadThread(LPVOID parameter)
 		delete[] path;
 		return 0;
 	}
-	const bool sent = SanitizeLog_Export(path, MAX_PATH) && LogUpload_SendFile(LogUploadKind::Log, path);
+	const bool sent = SanitizeLog_Export(path, MAX_PATH) && LogUpload_SendFile(LogUploadKind::Log, path, false);
 	HookLogTryWriteFatal(sent ? "UMVC3Hook: sanitized log sent to the developer (AutoUploadLogs)\n"
 		: "UMVC3Hook: the sanitized log could not be sent (AutoUploadLogs)\n");
 	delete[] path;

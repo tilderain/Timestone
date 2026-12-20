@@ -129,18 +129,19 @@ const wchar_t* UploadPath(LogUploadKind kind)
 }
 
 // `extra`: more header lines, each ended by "\r\n".
-bool Send(LogUploadKind kind, const std::vector<uint8_t>& data, const wchar_t* extra = L"")
+bool Send(LogUploadKind kind, const std::vector<uint8_t>& data, bool manual, const wchar_t* extra = L"")
 {
     std::vector<uint8_t> packed;
     GzipLogic::Gzip(data.data(), data.size(), packed);
 
-    wchar_t headers[256] = L"Content-Type: application/gzip\r\nx-timestone-version: " UMVC3HOOK_VERSION L"\r\n";
+    wchar_t headers[384] = L"Content-Type: application/gzip\r\nx-timestone-version: " UMVC3HOOK_VERSION L"\r\n";
     wchar_t install[33] = {};
     if (InstallId(install)) {
         wcscat(headers, L"x-timestone-install: ");
         wcscat(headers, install);
         wcscat(headers, L"\r\n");
     }
+    wcscat(headers, manual ? L"x-timestone-sent: manual\r\n" : L"x-timestone-sent: auto\r\n");
     wcscat(headers, extra);
     return Request(L"POST", UploadPath(kind), headers, packed) == 200;
 }
@@ -151,19 +152,19 @@ bool LogUpload_Paused(LogUploadKind kind)
     return Request(L"GET", UploadPath(kind), WINHTTP_NO_ADDITIONAL_HEADERS, {}) == 503;
 }
 
-bool LogUpload_SendFile(LogUploadKind kind, const char* sanitizedPath)
+bool LogUpload_SendFile(LogUploadKind kind, const char* sanitizedPath, bool manual)
 {
     std::vector<uint8_t> text;
-    return ReadFile(sanitizedPath, text) && Send(kind, text);
+    return ReadFile(sanitizedPath, text) && Send(kind, text, manual);
 }
 
-bool LogUpload_SendReplay(LogUploadKind kind, const char* replayPath)
+bool LogUpload_SendReplay(LogUploadKind kind, const char* replayPath, bool manual)
 {
     std::vector<uint8_t> file;
     if (!ReadFile(replayPath, file) || file.size() < sizeof(ReplayFileHeader)) return false;
     std::memset(file.data() + offsetof(ReplayFileHeader, names), 0, sizeof(ReplayFileHeader::names));
     // A crashed game's replay is stored beside its crash report, by install.
-    if (kind != LogUploadKind::Desync) return Send(LogUploadKind::CrashReplay, file);
+    if (kind != LogUploadKind::Desync) return Send(LogUploadKind::CrashReplay, file, manual);
     // The match id and the game's number in it go into the stored name, so
     // the two players' files of one game sit side by side.
     ReplayFileHeader header;
@@ -172,5 +173,5 @@ bool LogUpload_SendReplay(LogUploadKind kind, const char* replayPath)
     if (header.matchId)
         swprintf(match, 80, L"x-timestone-match: %016llx\r\nx-timestone-game: %u\r\n",
                  static_cast<unsigned long long>(header.matchId), static_cast<unsigned>(header.gameId));
-    return Send(LogUploadKind::Desync, file, match);
+    return Send(LogUploadKind::Desync, file, manual, match);
 }
