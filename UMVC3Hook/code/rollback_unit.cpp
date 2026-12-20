@@ -2222,7 +2222,7 @@ void RollbackUnit_CheckGeneratorTails(const char* where)
     if constexpr (!ROLLBACK_UNIT_ENABLED) return;
     if (!g_rollbackUnitEnabled.load(std::memory_order_relaxed)) return;
     LagDiagnosticScope diagnostic(LagMetric::GeneratorTailCheck);
-    if (!TryAcquireSRWLockExclusive(&g_lock)) return;
+    if (!TryAcquireSRWLockExclusive(&g_lock)) { GeneratorTailWatch_LookSkipped(); return; }
     for (auto& identity : ActiveIdentities()) {
         if (identity.occupancy != Occupancy::Live || identity.kind != Kind::Effect) continue;
         GeneratorTailWatch_CheckEffect(where, identity.object);

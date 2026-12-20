@@ -247,6 +247,10 @@ void Rollback_ReSimulate(int32_t startFrame, int32_t endFrame)
     }
 
     Controller_DumpOldInputs("post-loop-pre-restore");
+    // TEMPORARY, this and the one at the end: remove with generator_tail_watch.cpp.
+    // Every report so far is the first drawn tick after replayed ticks, and
+    // what follows here runs between the two.
+    RollbackUnit_CheckGeneratorTails("after the LAST replayed tick's bookkeeping, before the replay's clean-up");
 
     phaseStart = Profile_Now();
     Controller_RestoreInputHistory();
@@ -280,4 +284,5 @@ void Rollback_ReSimulate(int32_t startFrame, int32_t endFrame)
     Profile_EndRollback(profile, profileStart);
     Profile_Dump(profile);
     LiveBenchmark_EndResim(benchmarkStart);
+    RollbackUnit_CheckGeneratorTails("after the replay's CLEAN-UP (sound, theme, deferred model bounds, HUD), before the drawn tick");
 }

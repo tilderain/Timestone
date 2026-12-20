@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <cstdio>
 
 // ============================================================================
@@ -26,7 +27,15 @@ void GeneratorTailWatch_WriteReport(FILE* file);
 // One line if a generator of this live effect has a tail that is not two
 // pointers. `where` says at which point of the frame and must have static
 // storage. Reads only.
+// Only the first time for a generator: later looks write nothing.
 void GeneratorTailWatch_CheckEffect(const char* where, const void* effect);
+
+// After sUnit::moveLine / moveAfterLine of a live tick: every live effect,
+// for a generator newly bad, and if one is, the classes of that line's units.
+void GeneratorTailWatch_AfterLine(bool afterMove, uint64_t sUnit, uint32_t line);
+
+// A look RollbackUnit_CheckGeneratorTails could not take; counted for the report.
+void GeneratorTailWatch_LookSkipped();
 
 // The line for a generator already found bad (the capture check, before it
 // stops the game): its effect's file, its counters and its last words.

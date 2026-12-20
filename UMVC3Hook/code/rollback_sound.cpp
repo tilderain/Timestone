@@ -1,4 +1,5 @@
 #include "../pch.h"
+#include "generator_tail_watch.h"
 
 #include "rollback_sound.h"
 
@@ -682,6 +683,9 @@ void __fastcall hkLine(uint64_t unit, uint32_t line)
     if (sim) g_simDepth.fetch_add(1, std::memory_order_relaxed);
     (*Original)(unit, line);
     if (sim) g_simDepth.fetch_sub(1, std::memory_order_relaxed);
+    // TEMPORARY: remove with generator_tail_watch.cpp.
+    if constexpr (Original == &oMoveLine) GeneratorTailWatch_AfterLine(false, unit, line);
+    if constexpr (Original == &oMoveAfterLine) GeneratorTailWatch_AfterLine(true, unit, line);
 }
 
 template <Call4Fn* Original>

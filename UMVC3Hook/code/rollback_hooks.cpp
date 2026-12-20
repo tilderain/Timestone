@@ -532,8 +532,13 @@ static void __fastcall hkRenderMove(uint64_t object)
 
 static void __fastcall hkUnitMove(uint64_t object)
 {
-    LagDiagnosticScope diagnostic(LagMetric::UnitMove);
-    oUnitMove(object);
+    // TEMPORARY: the two checks; remove with generator_tail_watch.cpp.
+    RollbackUnit_CheckGeneratorTails("at the START of the units' MOVE");
+    {
+        LagDiagnosticScope diagnostic(LagMetric::UnitMove);
+        oUnitMove(object);
+    }
+    RollbackUnit_CheckGeneratorTails("after the units' MOVE, before their after-move");
 }
 
 // The frame stamp and step a netplay tick plays on.

@@ -5,6 +5,7 @@
 #include "mk10utils.h"
 #include "rollback.h"
 #include "rollback_unit.h"
+#include "rollback_memory.h"
 
 #include <atomic>
 #include <cstdarg>
@@ -30,8 +31,11 @@ extern void HookLog(const char* fmt, ...);
 //   The callers, every one marked TEMPORARY: rollback_runtime.cpp (install),
 //   exception.cpp (crash report), rollback_rng.cpp (around the effect's
 //   update, in the hook that is already there), rollback_unit.cpp (the note
-//   at capture and RollbackUnit_CheckGeneratorTails), rollback_hooks.cpp and
-//   rollback_resim.cpp (the points in the frame), and LagMetric
+//   at capture and RollbackUnit_CheckGeneratorTails), rollback_hooks.cpp,
+//   rollback_resim.cpp and rollback_snapshot.cpp (the points in the frame:
+//   around the snapshot save, around the units' move, after their after-move,
+//   after a replayed tick, at the end of the frame), rollback_sound.cpp (after
+//   each move line and after-move line, in its sUnit line hooks), and LagMetric
 //   GeneratorTailCheck (lag_diagnostics.h/.cpp).
 //
 //   It is not a fix and guards nothing. It hooks functions that run for every
@@ -206,23 +210,46 @@ const void* Describe(char* out, size_t size, const void* generator)
     return effect;
 }
 
-// At most 32 lines over the session, and one for a generator at a place:
-// a generator found bad stays bad at every look until the game stops on it.
+// At most 32 lines over the session; from the looks, one for a generator
+// (its own move and the capture stop excepted): a generator found bad stays
+// bad at every look until the game stops on it.
 // `onEntry` is the two words as the generator's own move found them, if this
 // comes from inside that move.
-void Note(const char* when, const void* generator, const MoveState* onEntry)
+// A line of text for the log and the crash report, with the generator it is
+// about (null: none).
+void Keep(const char* line, const void* generator)
+{
+    const uint32_t index = g_noteCount.fetch_add(1, std::memory_order_relaxed);
+    std::snprintf(g_notes[index % kNotes], kNoteSize, "%s", line);
+    g_noteGenerators[index % kNotes] = generator;
+    HookLog("GeneratorTail: %s\n", line);
+}
+
+// Whether a line was already written for this generator (the last kNotes).
+bool AlreadyNoted(const void* generator)
+{
+    for (const void* noted : g_noteGenerators)
+        if (noted == generator) return true;
+    return false;
+}
+
+bool Note(const char* when, const void* generator, const MoveState* onEntry, bool always = false)
 {
     static std::atomic<const void*> lastGenerator{nullptr};
     static std::atomic<const char*> lastWhen{nullptr};
     if (lastGenerator.load(std::memory_order_relaxed) == generator &&
-        lastWhen.load(std::memory_order_relaxed) == when) return;
+        lastWhen.load(std::memory_order_relaxed) == when) return false;
     lastGenerator.store(generator, std::memory_order_relaxed);
     lastWhen.store(when, std::memory_order_relaxed);
+    // One line for a generator from the looks between updates: the first
+    // place it shows is the answer, and the crash report keeps only the last
+    // kNotes lines. Its own move (onEntry) still writes.
+    if (!onEntry && !always && AlreadyNoted(generator)) return false;
     static std::atomic<uint32_t> written{0};
-    if (written.fetch_add(1, std::memory_order_relaxed) >= 32) return;
+    if (written.fetch_add(1, std::memory_order_relaxed) >= 32) return false;
     char which[200];
     const void* effect = Describe(which, sizeof(which), generator);
-    if (!Readable(generator, 0x240)) return;
+    if (!Readable(generator, 0x240)) return false;
     char entry[80] = "";
     if (onEntry)
         std::snprintf(entry, sizeof(entry), " (on entry to its move 0x%llX 0x%llX)",
@@ -246,10 +273,8 @@ void Note(const char* when, const void* generator, const MoveState* onEntry)
     for (size_t offset = 0x1C0; offset < 0x240 && length > 0 && size_t(length) + 20 < sizeof(line); offset += 8)
         length += std::snprintf(line + length, sizeof(line) - size_t(length), " %016llX",
                                 static_cast<unsigned long long>(Field<uint64_t>(generator, offset)));
-    const uint32_t index = g_noteCount.fetch_add(1, std::memory_order_relaxed);
-    std::memcpy(g_notes[index % kNotes], line, sizeof(line));
-    g_noteGenerators[index % kNotes] = generator;
-    HookLog("GeneratorTail: %s\n", line);
+    Keep(line, generator);
+    return true;
 }
 
 void NoteInMove(const char* when, const void* generator, MoveState& move)
@@ -308,22 +333,57 @@ bool GeneratorTailWatch_BeforeEffectUpdate(const void* effect)
 
 void GeneratorTailWatch_AfterEffectUpdate(const void* effect, bool badBefore)
 {
+    // Only this effect's own generators: other effects may be updating on
+    // job threads at this moment, and their lists are not to be walked then.
     if (badBefore || !effect) return;
     if (const void* bad = FirstBadGenerator(effect))
         Note("when its effect's update (uEffect::moveAfter) RETURNS, having been sound on entry", bad, nullptr);
 }
+
+// A look that could not be taken (the unit lock was held): the first place a
+// bad tail shows is then not certain to be the first place it was bad.
+std::atomic<uint32_t> g_skippedLooks{0};
+void GeneratorTailWatch_LookSkipped() { g_skippedLooks.fetch_add(1, std::memory_order_relaxed); }
 
 void GeneratorTailWatch_CheckEffect(const char* where, const void* effect)
 {
     const uintptr_t vtable = Field<uintptr_t>(effect, 0);
     const uintptr_t image = static_cast<uintptr_t>(_addr(0x140000000));
     if (vtable < image || vtable >= image + 0xF06000) return;
-    if (const void* bad = FirstBadGenerator(effect)) Note(where, bad, nullptr);
+    const void* bad = FirstBadGenerator(effect);
+    if (bad) Note(where, bad, nullptr);
+}
+
+void GeneratorTailWatch_AfterLine(bool afterMove, uint64_t sUnit, uint32_t line)
+{
+    if (g_isResimulating || line >= 64) return;
+    // sUnit::mMoveLine[line]: first unit at +50 + 30*line, next unit at +18.
+    const uint64_t first = Field<uint64_t>(reinterpret_cast<const void*>(sUnit), 0x50 + 0x30 * line);
+    if (!first) return; // Nothing ran.
+    static char where[2][64][72];
+    char* text = where[afterMove][line];
+    if (!text[0])
+        std::snprintf(text, sizeof(where[0][0]), "after %s line %u of the drawn tick (its units are on the next line)",
+                      afterMove ? "the units' AFTER-MOVE," : "the units' MOVE,", line);
+    const uint32_t before = g_noteCount.load(std::memory_order_relaxed);
+    RollbackUnit_CheckGeneratorTails(text);
+    if (g_noteCount.load(std::memory_order_relaxed) == before) return;
+    char units[kNoteSize];
+    int length = std::snprintf(units, sizeof(units), "  units in that line now:");
+    int listed = 0;
+    for (uint64_t unit = first; unit && listed < 40 && length > 0 && size_t(length) + 48 < sizeof(units);
+         unit = Field<uint64_t>(reinterpret_cast<const void*>(unit), 0x18), ++listed) {
+        const uint64_t dti = GetObjectDti(unit);
+        const char* name = dti ? Field<const char*>(reinterpret_cast<const void*>(dti), 8) : nullptr;
+        length += std::snprintf(units + length, sizeof(units) - size_t(length), " %.32s@%llX",
+                                name ? name : "?", static_cast<unsigned long long>(unit));
+    }
+    Keep(units, nullptr);
 }
 
 void GeneratorTailWatch_NoteGenerator(const char* where, const void* generator)
 {
-    Note(where, generator, nullptr);
+    Note(where, generator, nullptr, true); // The capture stop: the last word.
 }
 
 void GeneratorTailWatch_WriteReport(FILE* file)
@@ -344,6 +404,7 @@ void GeneratorTailWatch_WriteReport(FILE* file)
         std::fprintf(file, "generator tail check (temporary): this thread is in no generator's move\n");
     }
     const uint32_t count = g_noteCount.load();
+    std::fprintf(file, "  generator tail looks skipped this session (unit lock held): %u\n", g_skippedLooks.load());
     const void* described = nullptr;
     for (uint32_t i = count > kNotes ? count - kNotes : 0; i < count; ++i) {
         std::fprintf(file, "  generator tail note %u: %.1099s\n", i + 1, g_notes[i % kNotes]);

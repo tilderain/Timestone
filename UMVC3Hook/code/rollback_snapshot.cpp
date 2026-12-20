@@ -1135,6 +1135,12 @@ int Rollback_BuildRegions(Region* regions, int maxRegions)
 
 void Rollback_SaveSnapshot(int32_t frame)
 {
+    // TEMPORARY: remove with generator_tail_watch.cpp. Brackets the whole save,
+    // its early returns included, outside the diagnostic timers below.
+    RollbackUnit_CheckGeneratorTails("BEFORE the snapshot save");
+    struct TailCheckAfterSave {
+        ~TailCheckAfterSave() { RollbackUnit_CheckGeneratorTails("AFTER the snapshot save"); }
+    } tailCheckAfterSave;
     LagDiagnosticScope diagnostic(g_isResimulating ? LagMetric::SaveResim : LagMetric::SaveLive);
     {
         LagDiagnosticScope dropDiagnostic(LagMetric::SaveLifetimeDrop);
