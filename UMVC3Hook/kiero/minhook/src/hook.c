@@ -547,9 +547,30 @@ MH_STATUS WINAPI MH_Uninitialize(VOID)
 }
 
 //-------------------------------------------------------------------------
+//-------------------------------------------------------------------------
+// Timestone: under ARM64EC (Windows on Arm, Wine's ARM64EC build) system DLLs
+// are native Arm code. A jump written into one runs as an Arm instruction and
+// faults, so such targets are refused; see code/method_hook.h.
+static BOOL IsNativeArmCode(LPVOID pTarget)
+{
+    typedef BOOLEAN (NTAPI *RTLISECCODE)(ULONG_PTR);
+    static RTLISECCODE pIsEcCode = NULL;
+    static BOOL resolved = FALSE;
+    if (!resolved)
+    {
+        HMODULE hNtdll = GetModuleHandleW(L"ntdll.dll");
+        pIsEcCode = hNtdll ? (RTLISECCODE)(void *)GetProcAddress(hNtdll, "RtlIsEcCode") : NULL;
+        resolved = TRUE;
+    }
+    return pIsEcCode != NULL && pIsEcCode((ULONG_PTR)pTarget);
+}
+
 MH_STATUS WINAPI MH_CreateHook(LPVOID pTarget, LPVOID pDetour, LPVOID *ppOriginal)
 {
     MH_STATUS status = MH_OK;
+
+    if (IsNativeArmCode(pTarget))
+        return MH_ERROR_UNSUPPORTED_FUNCTION;
 
     EnterSpinLock();
 

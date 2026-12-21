@@ -18,6 +18,7 @@
 #include "../imgui/imgui.h"
 #include "../imgui/imgui_impl_dx9.h"
 #include "../kiero/minhook/include/MinHook.h"
+#include "method_hook.h"
 
 #include <Windows.h>
 #include <tlhelp32.h>
@@ -1434,16 +1435,14 @@ bool InstallDeviceHook(IDirect3DDevice9* device)
         ReleaseSRWLockExclusive(&g_deviceLock);
         return true;
     }
-    void* target = (*reinterpret_cast<void***>(device))[16];
-    MH_STATUS status = MH_CreateHook(target, reinterpret_cast<void*>(&HookResetDevice),
+    void** vtable = *reinterpret_cast<void***>(device);
+    void* target = vtable[16];
+    MH_STATUS status = MethodHook_Create(vtable, 16, reinterpret_cast<void*>(&HookResetDevice),
         reinterpret_cast<void**>(&g_originalReset));
-    if (status == MH_OK) {
-        status = MH_EnableHook(target);
-        if (status == MH_OK)
-            g_resetTarget = target;
-        else
-            MH_RemoveHook(target);
-    }
+    if (status == MH_OK)
+        g_resetTarget = target;
+    else
+        MethodHook_Remove(target);
     ReleaseSRWLockExclusive(&g_deviceLock);
     if (status != MH_OK)
         HookLog("D3D9: install device Reset hook %p FAILED status=%d\n", target, (int)status);
