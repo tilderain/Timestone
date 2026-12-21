@@ -7,6 +7,7 @@
 #include "netplay.h"
 #include "spectate.h"
 #include <XInput.h>
+#include <objbase.h>
 #include <atomic>
 #include <cstdio>
 #include <iterator>
@@ -87,6 +88,7 @@ std::atomic<bool> padListRequested{false}; // game thread asks, worker lists
 std::atomic<bool> padsChanged{false};      // worker found a new pad, game thread takes it
 std::atomic<bool> rescanRequested{false};  // the lobby asks for a search whatever the list says
 ULONGLONG lastPadListRequest = 0;          // game thread only
+bool ownPasses = false;                    // game thread only: the next search lists for itself
 bool newPadUnsearched = false;             // game thread only: padsChanged taken, not yet looked for
 
 // The joysticks and gamepads of the last listing. The worker writes them, and
@@ -115,8 +117,54 @@ bool lostListing = false;               // and a listing asked for since lostLis
 ULONGLONG lostAt = 0;
 uint32_t lostListingFrom = 0;
 
+// The list of controllers a DirectInput search goes through, made on the
+// worker. Of the 55 ms a search took once WMI was out of it (2026-12-21, a
+// stick put back in a match) nearly all was EnumDevices: searches that found
+// nothing, and so opened nothing, took 50. The game's initJoyPad makes both of
+// its passes on the IDirectInput8 at sPad+0xBE8. For the length of a search
+// that pointer is DirectInputProxy, which gives the passes the worker's lists
+// and hands every other call to the real object. The game still picks the
+// controller, opens it and fills the slot itself, on its own thread.
+constexpr uintptr_t DirectInputOffset = 0xBE8;
+constexpr DWORD GameControllers = 4;            // DI8DEVCLASS_GAMECTRL
+constexpr DWORD AttachedOnly = 1;               // DIEDFL_ATTACHEDONLY
+constexpr DWORD ForceFeedbackOnly = 0x100;      // DIEDFL_FORCEFEEDBACK
+constexpr size_t MaxInstanceSize = 1100;        // DIDEVICEINSTANCEW; the A one is smaller
+constexpr uint32_t MaxInstances = 16;
+using EnumCallback = int(WINAPI*)(const void* instance, void* context);
+using EnumDevicesFn = long(WINAPI*)(void* self, DWORD type, EnumCallback callback, void* context,
+                                    DWORD flags);
+struct InstanceList {
+    alignas(8) uint8_t instances[MaxInstances][MaxInstanceSize];
+    uint32_t count;
+    bool whole; // everything fitted
+};
+struct ControllerLists {
+    InstanceList forceFeedback; // the game's first pass
+    InstanceList all;           // its second, when the first chose nothing
+    bool valid;
+};
+ControllerLists controllerLists{}; // under listLock; written by the worker
+std::atomic<void*> directInput{nullptr}; // the game's object, held with a reference
+std::atomic<bool> listControllers{false}; // the worker has to make the lists (again)
+
+void** MethodsOf(void* object) { return *static_cast<void***>(object); }
+
+int WINAPI KeepInstance(const void* instance, void* context)
+{
+    auto& list = *static_cast<InstanceList*>(context);
+    const DWORD size = *static_cast<const DWORD*>(instance); // dwSize comes first
+    if (list.count == MaxInstances || size > MaxInstanceSize) {
+        list.whole = false;
+        return 0; // DIENUM_STOP
+    }
+    memcpy(list.instances[list.count++], instance, size);
+    return 1; // DIENUM_CONTINUE
+}
+
 // What the checks of one search cost, for the log.
 unsigned checksFromList = 0, checksFromWindows = 0;
+unsigned passesFromList = 0;
 double windowsCheckMs = 0.0;
 
 double NowMs()
@@ -160,9 +208,11 @@ bool NewDirectInputPad()
     UINT count = MaxListed;
     const UINT listed = GetRawInputDeviceList(devices, &count, sizeof(RAWINPUTDEVICELIST));
     bool found = false;
+    bool changed = !known;
     if (listed == static_cast<UINT>(-1)) {
         // More than fit: count now holds how many there are, of any kind.
         found = count != lastOverflow;
+        changed = true;
         lastOverflow = count;
         listedForDirectInput.store(-1);
     } else {
@@ -196,10 +246,12 @@ bool NewDirectInputPad()
                 ReadPadPath(pad);
                 for (UINT last = 0; last < listedPadCount && !seen; ++last)
                     seen = listedPads[last].device == pad.device;
+                if (!seen) changed = true;
                 if (!seen && !pad.xinput) found = true;
             }
             if (!pad.xinput) ++forDirectInput;
         }
+        if (padCount != listedPadCount) changed = true;
         AcquireSRWLockExclusive(&listLock);
         for (UINT i = 0; i < padCount; ++i)
             listedPads[i] = pads[i];
@@ -207,9 +259,50 @@ bool NewDirectInputPad()
         ReleaseSRWLockExclusive(&listLock);
         listedForDirectInput.store(forDirectInput);
     }
+    if (changed) listControllers.store(true);
     const bool first = !known;
     known = true;
     return found && !first;
+}
+
+// Worker only. Lists what the game's search would. The lists are used only if
+// they have every pad of the raw input list that is DirectInput's: a pad just
+// plugged in may be missing from DirectInput for a moment, and then the game
+// makes its own passes, as it does without this.
+void ListControllers()
+{
+    void* const object = directInput.load();
+    if (!object || !listControllers.exchange(false)) return;
+    static ControllerLists lists;
+    const double start = NowMs();
+    const auto enumerate = reinterpret_cast<EnumDevicesFn>(MethodsOf(object)[4]);
+    const auto pass = [&](InstanceList& list, DWORD flags) {
+        list.count = 0;
+        list.whole = true;
+        return enumerate(object, GameControllers, &KeepInstance, &list, flags) >= 0 && list.whole;
+    };
+    lists.valid = pass(lists.forceFeedback, ForceFeedbackOnly | AttachedOnly) &&
+                  pass(lists.all, AttachedOnly) && listedForDirectInput.load() >= 0;
+    for (UINT i = 0; i < listedPadCount && lists.valid; ++i) {
+        if (listedPads[i].xinput) continue;
+        bool there = false;
+        for (uint32_t j = 0; j < lists.all.count && !there; ++j) {
+            uint32_t product; // guidProduct.Data1, after dwSize and guidInstance
+            memcpy(&product, lists.all.instances[j] + 20, sizeof(product));
+            there = product == listedPads[i].product;
+        }
+        lists.valid = there;
+    }
+    AcquireSRWLockExclusive(&listLock);
+    controllerLists = lists;
+    ReleaseSRWLockExclusive(&listLock);
+    static int logged = 0;
+    if (logged < 16) {
+        ++logged;
+        HookLog("Input: DirectInput controllers listed in the background in %.1f ms (%u, %u with "
+                "force feedback, %s)\n", NowMs() - start, lists.all.count, lists.forceFeedback.count,
+                lists.valid ? "ready for the next search" : "incomplete, not used");
+    }
 }
 
 // The game asks this of every controller a DirectInput search lists, and its
@@ -239,6 +332,81 @@ int IsXInputProduct(const GUID* product)
     return answer == 0 && unread ? -1 : answer;
 }
 
+// See DirectInputOffset. The methods other than EnumDevices go to the real
+// object with the arguments they came with: all of them are integers or
+// pointers, so only their number matters.
+template<int Method, typename... Args>
+uintptr_t WINAPI PassOn(void*, Args... args)
+{
+    void* const object = directInput.load();
+    return reinterpret_cast<uintptr_t(WINAPI*)(void*, Args...)>(MethodsOf(object)[Method])(
+        object, args...);
+}
+
+long WINAPI ProxyEnumDevices(void*, DWORD type, EnumCallback callback, void* context, DWORD flags)
+{
+    static InstanceList list; // game thread only; the callback runs without the lock
+    if (type == GameControllers &&
+        (flags == AttachedOnly || flags == (ForceFeedbackOnly | AttachedOnly))) {
+        AcquireSRWLockExclusive(&listLock);
+        const bool valid = controllerLists.valid;
+        if (valid)
+            list = flags == AttachedOnly ? controllerLists.all : controllerLists.forceFeedback;
+        ReleaseSRWLockExclusive(&listLock);
+        if (valid) {
+            ++passesFromList;
+            for (uint32_t i = 0; i < list.count; ++i)
+                if (!callback(list.instances[i], context)) break;
+            return 0; // DI_OK
+        }
+    }
+    void* const object = directInput.load();
+    return reinterpret_cast<EnumDevicesFn>(MethodsOf(object)[4])(object, type, callback, context, flags);
+}
+
+using Arg = uintptr_t;
+void* const proxyMethods[] = { // IDirectInput8, A or W
+    (void*)&PassOn<0, Arg, Arg>,                // QueryInterface
+    (void*)&PassOn<1>,                          // AddRef
+    (void*)&PassOn<2>,                          // Release
+    (void*)&PassOn<3, Arg, Arg, Arg>,           // CreateDevice
+    (void*)&ProxyEnumDevices,                   // EnumDevices
+    (void*)&PassOn<5, Arg>,                     // GetDeviceStatus
+    (void*)&PassOn<6, Arg, Arg>,                // RunControlPanel
+    (void*)&PassOn<7, Arg, Arg>,                // Initialize
+    (void*)&PassOn<8, Arg, Arg, Arg>,           // FindDevice
+    (void*)&PassOn<9, Arg, Arg, Arg, Arg, Arg>, // EnumDevicesBySemantics
+    (void*)&PassOn<10, Arg, Arg, Arg, Arg>,     // ConfigureDevices
+};
+struct { void* const* methods; } DirectInputProxy{proxyMethods};
+
+// Game thread. The object is made once by the game and kept; the reference is
+// for the worker, which may be listing while the game closes.
+void WatchDirectInput(uintptr_t pad)
+{
+    void* const object = *reinterpret_cast<void**>(pad + DirectInputOffset);
+    if (!object || object == directInput.load()) return;
+    reinterpret_cast<unsigned long(WINAPI*)(void*)>(MethodsOf(object)[1])(object); // AddRef
+    directInput.store(object);
+    listControllers.store(true);
+}
+
+// Puts the proxy in place while the game searches for a pad.
+struct ProxyScope {
+    void** place = nullptr;
+    ProxyScope(uintptr_t pad, bool wanted)
+    {
+        void** const at = reinterpret_cast<void**>(pad + DirectInputOffset);
+        if (!wanted || !*at || *at != directInput.load()) return;
+        place = at;
+        *place = &DirectInputProxy;
+    }
+    ~ProxyScope()
+    {
+        if (place && *place == &DirectInputProxy) *place = directInput.load();
+    }
+};
+
 int __fastcall XInputCheck(const GUID* product)
 {
     if (GameplayHooks_IsActive()) {
@@ -261,9 +429,11 @@ int __fastcall XInputCheck(const GUID* product)
     return answer;
 }
 
-// No lock is held across a driver call. Only this worker performs discovery I/O.
+// No lock is held across a driver call. This worker performs the discovery I/O;
+// a DirectInput search the lists cannot serve still does its own.
 DWORD WINAPI Worker(void*)
 {
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED); // for EnumDevices; the thread lives as long as the game
     HMODULE xinput = LoadLibraryW(L"XINPUT1_3.dll");
     auto getState = xinput ? reinterpret_cast<StateFn>(GetProcAddress(xinput, "XInputGetState")) : nullptr;
     auto getCaps = xinput ? reinterpret_cast<CapsFn>(GetProcAddress(xinput, "XInputGetCapabilities")) : nullptr;
@@ -276,7 +446,9 @@ DWORD WINAPI Worker(void*)
         if (WaitForSingleObject(wakeEvent, INFINITE) != WAIT_OBJECT_0)
             break;
         if (padListRequested.exchange(false)) {
-            if (NewDirectInputPad())
+            const bool newPad = NewDirectInputPad();
+            ListControllers(); // before the game thread hears of the pad
+            if (newPad)
                 padsChanged.store(true);
             ++listings;
         }
@@ -509,6 +681,7 @@ bool LostPadStillListed(uintptr_t pad, ULONGLONG now)
 // Game thread, for the empty slot that is asking (the lowest empty one).
 void SearchDirectInputAgain(uintptr_t pad, uint32_t slot, uint32_t& flags, ULONGLONG now)
 {
+    WatchDirectInput(pad);
     if (now - lastPadListRequest >= PadListIntervalMs)
         RequestPadList(now);
     const bool lostPad = LostPadStillListed(pad, now);
@@ -530,6 +703,8 @@ void SearchDirectInputAgain(uintptr_t pad, uint32_t slot, uint32_t& flags, ULONG
         return;
     if (newPad || lostPad)
         newPadUnsearched = true;
+    if (rescan)
+        ownPasses = true; // Steam knows of a pad the lists may not have
     // Stored as well as passed: this call can be inside the game's one second
     // between attempts, or waiting for the XInput snapshot.
     *reinterpret_cast<uint32_t*>(pad + SlotFlagsOffset + slot * 0x2E0) |= SearchDirectInput;
@@ -557,14 +732,16 @@ void AfterSearch(uintptr_t pad, uint32_t slot, uint32_t flags, double tookMs)
     const bool filledByXInput = kind >= FirstXInputKind;
     const bool next = kind == DirectInputKind ? UnheldDirectInputPad(pad)
                                               : filledByXInput && newPadUnsearched;
+    ownPasses = false;
     if (!filledByXInput) {
         newPadUnsearched = false;
         lostInMatch = false;
         static int logged = 0;
         if (logged < 16) {
             ++logged;
-            HookLog("Input: the DirectInput search for pad slot %u took %.1f ms (%u checks answered "
-                    "from the pad list, %u by Windows in %.1f ms) and found %s\n", slot, tookMs,
+            HookLog("Input: the DirectInput search for pad slot %u took %.1f ms (controllers listed %s; "
+                    "%u checks answered from the pad list, %u by Windows in %.1f ms) and found %s\n",
+                    slot, tookMs, passesFromList ? "in the background" : "by the search",
                     checksFromList, checksFromWindows, windowsCheckMs,
                     kind == DirectInputKind ? "a pad" : "none");
         }
@@ -586,7 +763,7 @@ uint8_t __fastcall Redetect(uintptr_t pad, uint32_t slot, uint32_t flags)
     const ULONGLONG now = GetTickCount64();
     WatchSlots(pad, now);
     SearchDirectInputAgain(pad, slot, flags, now);
-    checksFromList = checksFromWindows = 0;
+    checksFromList = checksFromWindows = passesFromList = 0;
     windowsCheckMs = 0.0;
     const auto status = workerStatus.load();
     uint8_t found;
@@ -601,6 +778,7 @@ uint8_t __fastcall Redetect(uintptr_t pad, uint32_t slot, uint32_t flags)
             Scope() { inDiscovery = true; }
             ~Scope() { inDiscovery = previous; }
         } scope;
+        ProxyScope proxy(pad, (flags & SearchDirectInput) && !ownPasses);
         start = NowMs();
         if constexpr (LAG_BACKEND_TIMING_ENABLED) {
             LagDiagnosticScope timing(LagMetric::PadDetect);

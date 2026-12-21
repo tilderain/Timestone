@@ -31,6 +31,8 @@ using std::memcmp;
 struct LARGE_INTEGER { int64_t QuadPart; };
 constexpr DWORD ERROR_SUCCESS = 0, ERROR_DEVICE_NOT_CONNECTED = 1167;
 constexpr DWORD WAIT_OBJECT_0 = 0, INFINITE = 0xffffffff;
+constexpr int COINIT_MULTITHREADED = 0;
+long CoInitializeEx(void*, int) { return 0; }
 constexpr int FALSE = 0, MH_OK = 0;
 constexpr int GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS = 4, GET_MODULE_HANDLE_EX_FLAG_PIN = 1;
 struct XINPUT_STATE { DWORD dwPacketNumber; uint8_t Gamepad[12]; };
@@ -128,6 +130,33 @@ UINT GetRawInputDeviceInfoW(HANDLE handle, UINT command, void* data, UINT* size)
 '''
 
 CHECKS = r'''
+// The game's IDirectInput8: every raw device that is not hidden, in both passes
+// only those with force feedback (none here) in the first.
+struct FakeInstance { DWORD size; uint8_t instance[16]; GUID product; uint8_t rest[544]; };
+int enumsOnWorker = 0, enumsOnGame = 0, references = 0, created = 0;
+bool hideFromDirectInput = false;
+long FakeEnum(void* self, DWORD type, EnumCallback callback, void* context, DWORD flags);
+unsigned long FakeAddRef(void*) { return ++references; }
+uintptr_t FakeCreate(void* self, uintptr_t a, uintptr_t b, uintptr_t c) {
+    assert(self != &DirectInputProxy && a == 1 && b == 2 && c == 3);
+    ++created;
+    return 0x55;
+}
+void* fakeMethods[11] = {nullptr, (void*)&FakeAddRef, nullptr, (void*)&FakeCreate, (void*)&FakeEnum};
+struct { void** methods; } fakeDirectInput{fakeMethods};
+long FakeEnum(void* self, DWORD type, EnumCallback callback, void* context, DWORD flags) {
+    assert(self == &fakeDirectInput && type == 4 && (flags & 1) && !listLock);
+    ++(listingOnWorker ? enumsOnWorker : enumsOnGame);
+    if (flags & 0x100) return 0;
+    for (const auto& device : rawDevices) {
+        if (device.type != RIM_TYPEHID || device.page != Desktop || hideFromDirectInput) continue;
+        FakeInstance instance{};
+        instance.size = sizeof(instance);
+        instance.product.Data1 = device.vendor | device.product << 16;
+        if (!callback(&instance, context)) break;
+    }
+    return 0;
+}
 uint32_t connectedUsers = 1; // XInput users the worker finds
 DWORD BackendState(DWORD user, XINPUT_STATE* state) {
     assert(!cacheLock); // No driver calls under the publication lock.
@@ -198,7 +227,7 @@ void reset() {
     wakeEvent = (void*)1;
     padListRequested = false; padsChanged = false; lastPadListRequest = now;
     rescanRequested = false; newPadUnsearched = false;
-    lostPending = lostListing = lostInMatch = inMatch = viewing = false;
+    ownPasses = lostPending = lostListing = lostInMatch = inMatch = viewing = false;
     std::memset(heldKind, 0, sizeof(heldKind));
 }
 void runWorker() {
@@ -515,6 +544,63 @@ int main() {
     connectedUsers = 1;
     expectedFlags = 0x18;
     std::memset(pad, 0, sizeof(pad));
+    // Controllers listed in the background: the search the game makes for a pad
+    // put back goes through the worker's list and calls no EnumDevices itself.
+    active = true;
+    reset();
+    originalDetect = [](uintptr_t object, uint32_t slot, uint32_t flags) -> uint8_t {
+        uint8_t* entry = (uint8_t*)object + 0x58 + slot * 0x2E0;
+        if (!(flags & 0x10)) return 0;
+        void* const game = *(void**)(object + 0xBE8);
+        static int offered;
+        offered = 0;
+        const EnumCallback callback = [](const void* instance, void* context) -> int {
+            assert(((const FakeInstance*)instance)->product.Data1 == (0x054C | 0x09CC << 16));
+            assert(context == (void*)7);
+            ++offered;
+            return 0;
+        };
+        const auto enumerate = (EnumDevicesFn)MethodsOf(game)[4];
+        for (DWORD pass : {0x101, 1})
+            if (!offered) assert(enumerate(game, 4, callback, (void*)7, pass) == 0);
+        if (offered) {
+            assert(((uintptr_t(*)(void*, uintptr_t, uintptr_t, uintptr_t))MethodsOf(game)[3])(game, 1, 2, 3) == 0x55);
+            entry[8] = 1; entry[0xB] = 2;
+        } else flags &= ~0x10u;
+        entry[0x10] = (uint8_t)flags;
+        return offered;
+    };
+    connectedUsers = 0;
+    void*& gameObject = *(void**)(object + 0xBE8);
+    gameObject = &fakeDirectInput;
+    rawDevices.clear();
+    play();
+    assert(references == 1 && enumsOnWorker > 0 && enumsOnGame == 0);
+    rawDevices.push_back({(void*)0xA0, RIM_TYPEHID, Desktop, Gamepad});
+    play();
+    assert(kindOf(0) == 2 && enumsOnGame == 0 && created == 1 && gameObject == &fakeDirectInput);
+    const int listed = enumsOnWorker;
+    play();
+    assert(enumsOnWorker == listed); // nothing changed, nothing listed again
+    // It fails a read: the same list serves.
+    drop(0);
+    play();
+    assert(kindOf(0) == 2 && enumsOnGame == 0 && enumsOnWorker == listed && created == 2);
+    // DirectInput does not have the new pad yet: the game's own passes.
+    rawDevices.clear(); drop(0);
+    play();
+    hideFromDirectInput = true;
+    rawDevices.push_back({(void*)0xA1, RIM_TYPEHID, Desktop, Gamepad});
+    play();
+    assert(kindOf(0) == 0 && enumsOnGame == 2 && gameObject == &fakeDirectInput);
+    hideFromDirectInput = false;
+    // The lobby's rescan does not trust the lists either.
+    XInputDiscovery_RequestRescan();
+    play();
+    assert(kindOf(0) == 2 && enumsOnGame == 4);
+    std::memset(pad, 0, sizeof(pad));
+    originalDetect = NativeDetect;
+    connectedUsers = 1;
     reset(); failLibrary = true; workerStatus = WorkerStatus::Starting;
     Worker(nullptr); assert(workerStatus == WorkerStatus::Failed && probes.empty());
     reset();

@@ -192,11 +192,38 @@ cable. Three changes:
 After a search that found a DirectInput pad, the next slot now searches only if
 the list has another one that no slot holds.
 
-What is left on the game thread is `EnumDevices` and opening the pad. The log
-gives the cost of each search (first 16): `Input: the DirectInput search for pad
-slot N took X ms (A checks answered from the pad list, B by Windows in Y ms) and
-found ...`. How the 0.3 s divides was not measured before this. Mock-tested; not
-run with a controller.
+Josh's log of 2026-12-21 with these (a stick put back three times in an offline
+match): 55-57 ms a search, no check by Windows, none on a pull. The searches at
+startup that found nothing, and so opened nothing, took 51-53 ms: what was left
+was `EnumDevices`.
+
+## Controllers listed in the background (2026-12-21)
+
+`initJoyPad` calls `EnumDevices` twice (`0x101`, then `1`) on the
+`IDirectInput8` at `sPad+0xBE8`. The worker now makes the same two passes on the
+same object when the set of pads in the raw input list has changed, before the
+game thread hears of the new pad, and keeps the instances (at most 16).
+
+For the length of a search the pointer at `sPad+0xBE8` is a stand-in object. Its
+`EnumDevices` gives the kept instances to the game's callback in the order they
+came, until it says stop; the other ten methods go to the real object. No code
+and no method table is patched. The game still chooses, opens and stores the
+device itself, on its own thread. The kept instances are plain copies of
+`dwSize` bytes, so it does not matter whether the game uses the A or W interface.
+
+The game makes its own passes, as before, when:
+
+- a DirectInput pad of the raw list is missing from the worker's list
+  (DirectInput can be behind for a moment);
+- there were more devices than either list holds, or a pass failed;
+- the search was asked for by the lobby (`XInputDiscovery_RequestRescan`), or
+  comes before the first list, as at startup.
+
+The log says `Input: DirectInput controllers listed in the background in X ms`
+for each listing, and each search says whether the controllers were listed `in
+the background` or `by the search`. Mock-tested; not run with a controller.
+Not known: whether `EnumDevices` on the worker holds up a device read on the
+game thread.
 
 ## Diagnostics And Validation
 
