@@ -115,6 +115,9 @@ std::atomic<uint32_t> listings{0};         // how many listings are done
 constexpr uint32_t SlotButtonsOffset = 0x1BC;
 constexpr ULONGLONG LostPadListDelayMs = 300;
 uint8_t heldKind[XUSER_MAX_COUNT] = {};
+uint8_t lostKind[XUSER_MAX_COUNT] = {};    // of the pad an empty slot had last; 0: none
+ULONGLONG slotLostAt[XUSER_MAX_COUNT] = {}; // and when it went
+uint32_t searchedSlot = 0;                  // the slot searches were last made for
 bool usedInMatch[XUSER_MAX_COUNT] = {}; // has had a button down in this online match
 bool lostInMatch = false;               // a slot lost its pad in it, and no search since
 bool lostPending = false;               // a DirectInput pad was lost at lostAt
@@ -650,7 +653,10 @@ void WatchSlots(uintptr_t pad, ULONGLONG now)
     if (!match) lostInMatch = false;
     for (uint32_t slot = 0; slot < XUSER_MAX_COUNT; ++slot) {
         const uint8_t kind = SlotKind(pad, slot);
+        if (kind != 0) lostKind[slot] = 0;
         if (kind == 0 && heldKind[slot] != 0) {
+            lostKind[slot] = heldKind[slot];
+            slotLostAt[slot] = now;
             lostInMatch = match;
             if (heldKind[slot] == DirectInputKind && WorkerLists()) {
                 lostPending = true;
@@ -666,6 +672,46 @@ void WatchSlots(uintptr_t pad, ULONGLONG now)
             *reinterpret_cast<uint32_t*>(pad + SlotFlagsOffset + slot * 0x2E0) &= ~SearchDirectInput;
         heldKind[slot] = kind;
     }
+}
+
+// The slot a pad found now should go to. The game fills the lowest empty one,
+// but outside the lobby and online matches a player is read from one slot
+// only. With an XInput pad in slot 0 when a stick was found, player 1 was on
+// slot 1; that pad gone, the stick put back went to slot 0 and was dead until
+// the main menu (Josh's log of 2026-12-21, 17:46). So a pad goes back to the
+// slot that lost one: one of the same kind if there is any, of those the ones
+// lost last, and of a stick that had several slots the lowest first.
+uint32_t SlotForPad(uintptr_t pad, uint32_t lowest, bool xinput)
+{
+    constexpr ULONGLONG LostTogetherMs = 1000;
+    for (const bool sameKind : {true, false}) {
+        ULONGLONG last = 0;
+        bool any = false;
+        const auto candidate = [&](uint32_t slot) {
+            return SlotKind(pad, slot) == 0 && lostKind[slot] != 0 &&
+                   (!sameKind || (lostKind[slot] >= FirstXInputKind) == xinput);
+        };
+        for (uint32_t slot = 0; slot < XUSER_MAX_COUNT; ++slot)
+            if (candidate(slot) && (!any || slotLostAt[slot] > last)) {
+                last = slotLostAt[slot];
+                any = true;
+            }
+        for (uint32_t slot = 0; slot < XUSER_MAX_COUNT && any; ++slot)
+            if (candidate(slot) && last - slotLostAt[slot] < LostTogetherMs) return slot;
+    }
+    return lowest;
+}
+
+// A search still owed to the slot chosen before goes with the choice.
+void ChooseSlot(uintptr_t pad, uint32_t slot)
+{
+    if (slot == searchedSlot) return;
+    auto& before = *reinterpret_cast<uint32_t*>(pad + SlotFlagsOffset + searchedSlot * 0x2E0);
+    if (SlotKind(pad, searchedSlot) == 0 && (before & SearchDirectInput)) {
+        before &= ~SearchDirectInput;
+        *reinterpret_cast<uint32_t*>(pad + SlotFlagsOffset + slot * 0x2E0) |= SearchDirectInput;
+    }
+    searchedSlot = slot;
 }
 
 // In an online match, with a pad that has been played with and none lost: a
@@ -694,7 +740,7 @@ bool LostPadStillListed(uintptr_t pad, ULONGLONG now)
     return UnheldDirectInputPad(pad);
 }
 
-// Game thread, for the empty slot that is asking (the lowest empty one).
+// Game thread, for the empty slot that is to be filled (SlotForPad).
 void SearchDirectInputAgain(uintptr_t pad, uint32_t slot, uint32_t& flags, ULONGLONG now)
 {
     WatchDirectInput(pad);
@@ -735,7 +781,7 @@ void SearchDirectInputAgain(uintptr_t pad, uint32_t slot, uint32_t& flags, ULONG
 
 // A search that found a DirectInput pad says nothing about a second one that
 // was plugged with it (a hub): when the list has one more, the slot that is
-// now the lowest empty one gets a search too. The same goes for a new
+// now to be filled gets a search too. The same goes for a new
 // DirectInput pad when XInput filled the slot that was to find it.
 void AfterSearch(uintptr_t pad, uint32_t slot, uint32_t flags, double tookMs)
 {
@@ -764,10 +810,12 @@ void AfterSearch(uintptr_t pad, uint32_t slot, uint32_t flags, double tookMs)
     }
     if (!next)
         return;
-    for (uint32_t other = 0; other < XUSER_MAX_COUNT; ++other) {
-        if (SlotKind(pad, other) != 0)
+    for (uint32_t lowest = 0; lowest < XUSER_MAX_COUNT; ++lowest) {
+        if (SlotKind(pad, lowest) != 0)
             continue;
+        const uint32_t other = SlotForPad(pad, lowest, false);
         *reinterpret_cast<uint32_t*>(pad + SlotFlagsOffset + other * 0x2E0) |= SearchDirectInput;
+        searchedSlot = other;
         return;
     }
 }
@@ -778,6 +826,17 @@ uint8_t __fastcall Redetect(uintptr_t pad, uint32_t slot, uint32_t flags)
         return originalDetect(pad, slot, flags);
     const ULONGLONG now = GetTickCount64();
     WatchSlots(pad, now);
+    const uint32_t asking = slot;
+    const bool ready = workerStatus.load() == WorkerStatus::Ready && PrepareSnapshot(pad);
+    if (WorkerLists()) { // without it the snapshot does not say which kind is found
+        bool xinput = false;
+        for (const Sample& sample : discovery)
+            xinput |= ready && sample.stateResult == ERROR_SUCCESS;
+        slot = SlotForPad(pad, asking, xinput);
+        ChooseSlot(pad, slot);
+        const uint32_t stored = *reinterpret_cast<const uint32_t*>(pad + SlotFlagsOffset + slot * 0x2E0);
+        flags = slot != asking ? stored : flags | (stored & SearchDirectInput);
+    }
     SearchDirectInputAgain(pad, slot, flags, now);
     checksFromList = checksFromWindows = passesFromList = 0;
     windowsCheckMs = 0.0;
@@ -785,7 +844,7 @@ uint8_t __fastcall Redetect(uintptr_t pad, uint32_t slot, uint32_t flags)
     uint8_t found;
     double start = 0.0;
     if (status == WorkerStatus::Starting || status == WorkerStatus::Ready) {
-        if (status == WorkerStatus::Starting || !PrepareSnapshot(pad))
+        if (!ready)
             return 0;
         // Keep native slot assignment, subtype mapping and DirectInput fallback.
         // The snapshot stays coherent for both API calls throughout this dispatch.
@@ -807,7 +866,7 @@ uint8_t __fastcall Redetect(uintptr_t pad, uint32_t slot, uint32_t flags)
         found = originalDetect(pad, slot, flags);
     }
     AfterSearch(pad, slot, flags, NowMs() - start);
-    return found;
+    return slot == asking ? found : 0; // the slot that asked is still empty
 }
 }
 

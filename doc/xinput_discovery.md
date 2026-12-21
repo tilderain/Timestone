@@ -231,6 +231,24 @@ filled two slots at startup, but only one of the two is a joystick or gamepad in
 the raw list. Which controllers no slot holds is therefore counted from the
 worker's DirectInput list when it is complete.
 
+## A pad put back goes to the slot it had (2026-12-21)
+
+The game redetects the lowest empty slot. The lobby and online matches read
+every slot, but the menus and offline matches read a player from one
+(`sMvc3Manager+0x140`). Josh's log of 17:46: an XInput pad held slot 0 at
+startup, the stick got 1 and 2, the pad was pulled and player 1 moved to slot 1
+on the main menu. In the match the stick was pulled and put back, was found in
+0.7 ms, and went to slots 0 and 1, where player 1 got its unused second half.
+The vanilla game picks the slot the same way.
+
+`Redetect` now passes the game the slot that lost a pad instead of the one that
+asked: one that lost the same kind (XInput or DirectInput) if there is any, of
+those the ones lost last (within a second of each other), the lowest first. With
+none lost it is the lowest empty slot, as before. An owed DirectInput search
+moves along when the choice changes. The asking slot is told nothing was found.
+Two different pads of one kind pulled at the same moment are not told apart.
+Mock-tested; not run with a controller.
+
 ## Diagnostics And Validation
 
 With `LAG_BACKEND_TIMING_ENABLED`:

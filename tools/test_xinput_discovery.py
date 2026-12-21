@@ -231,6 +231,7 @@ void reset() {
     directInputControllers = -1;
     ownPasses = lostPending = lostListing = lostInMatch = inMatch = viewing = false;
     std::memset(heldKind, 0, sizeof(heldKind));
+    std::memset(lostKind, 0, sizeof(lostKind));
 }
 void runWorker() {
     workerStatus = WorkerStatus::Starting;
@@ -607,6 +608,26 @@ int main() {
     drop(0);
     play();
     assert(kindOf(0) == 2 && kindOf(1) == 2);
+    // Player 1 is on slot 1: an XInput pad had slot 0 when the stick was found,
+    // and was pulled (Josh's log of 2026-12-21, 17:46). The stick put back has
+    // to get its own slots, not the lowest empty one. Twice.
+    const int stolen = enumsOnGame;
+    drop(0); drop(1); rawDevices.clear(); play();
+    std::memset(lostKind, 0, sizeof(lostKind));
+    pad[0x60] = 1; pad[0x63] = 4; pad[0x70] = 0;
+    rawDevices = {{(void*)0xB0, RIM_TYPEHID, Desktop, Gamepad}};
+    play();
+    assert(kindOf(0) == 4 && kindOf(1) == 2 && kindOf(2) == 2);
+    drop(0); pad[0x60] = 1; play();
+    assert(kindOf(0) == 0);
+    for (int round = 0; round < 2; ++round) {
+        drop(1); drop(2); rawDevices.clear(); play();
+        rawDevices = {{(void*)(uintptr_t)(0xB1 + round), RIM_TYPEHID, Desktop, Gamepad}};
+        play();
+        assert(kindOf(0) == 0 && kindOf(1) == 2 && kindOf(2) == 2 && enumsOnGame == stolen);
+    }
+    drop(1); drop(2); rawDevices.clear(); play();
+    std::memset(lostKind, 0, sizeof(lostKind));
     twoControllers = false;
     rawDevices.clear(); drop(0); drop(1); play();
     rawDevices.push_back({(void*)0xA1, RIM_TYPEHID, Desktop, Gamepad});
@@ -616,6 +637,41 @@ int main() {
     XInputDiscovery_RequestRescan();
     play();
     assert(kindOf(0) == 2 && enumsOnGame == 4);
+    // Both kinds pulled: each comes back to the slot its kind had, whichever is
+    // first, and the DirectInput search follows it.
+    for (const bool xinputFirst : {true, false}) {
+        reset();
+        originalDetect = GameDetect;
+        std::memset(pad, 0, sizeof(pad));
+        for (unsigned slot = 0; slot < 4; ++slot) pad[0x68 + slot * 0x2E0] = 0x08;
+        connectedUsers = 0; directInputPadThere = false; rawDevices.clear();
+        play();
+        pad[0x63] = 2; pad[0x60] = 1;
+        pad[0x63 + 0x2E0] = 4; pad[0x60 + 0x2E0] = 1; pad[0x70 + 0x2E0] = 0;
+        play();
+        drop(0); drop(1); play();
+        assert(kindOf(0) == 0 && kindOf(1) == 0);
+        const auto plugXInput = [&] { connectedUsers = 1; now += CacheLifetimeMs; play(); };
+        const auto plugStick = [&] {
+            rawDevices.push_back({(void*)0xC0, RIM_TYPEHID, Desktop, Gamepad});
+            directInputPadThere = true; play(); directInputPadThere = false;
+        };
+        if (xinputFirst) {
+            plugXInput();
+            assert(kindOf(0) == 0 && kindOf(1) == 4);
+            plugStick();
+        } else {
+            plugStick();
+            assert(kindOf(0) == 2 && kindOf(1) == 0);
+            plugXInput();
+        }
+        assert(kindOf(0) == 2 && kindOf(1) == 4 && kindOf(2) == 0);
+        // Another kind of pad takes the place of the one that was lost.
+        drop(1); connectedUsers = 0; play();
+        rawDevices.push_back({(void*)0xC1, RIM_TYPEHID, Desktop, Gamepad});
+        directInputPadThere = true; play(); directInputPadThere = false;
+        assert(kindOf(1) == 2 && kindOf(2) == 0);
+    }
     std::memset(pad, 0, sizeof(pad));
     originalDetect = NativeDetect;
     connectedUsers = 1;
