@@ -14,6 +14,7 @@ MOCKS = r'''
 #include <iterator>
 #include <cstdint>
 #include <cstring>
+#include <cwchar>
 #include <vector>
 #define WINAPI
 #define __fastcall
@@ -70,13 +71,15 @@ HANDLE CreateThread(void*, size_t, DWORD(*)(void*), void*, DWORD, void*) { retur
 bool CloseHandle(HANDLE) { return true; }
 using UINT = unsigned;
 constexpr DWORD RIM_TYPEMOUSE = 0, RIM_TYPEHID = 2;
-constexpr UINT RIDI_DEVICEINFO = 0x2000000b;
+constexpr UINT RIDI_DEVICEINFO = 0x2000000b, RIDI_DEVICENAME = 0x20000007;
 struct RAWINPUTDEVICELIST { HANDLE hDevice; DWORD dwType; };
 struct RID_DEVICE_INFO {
     DWORD cbSize, dwType;
     struct { DWORD dwVendorId, dwProductId, dwVersionNumber; uint16_t usUsagePage, usUsage; } hid;
 };
-struct RawDevice { HANDLE handle; DWORD type; uint16_t page, usage; };
+constexpr const wchar_t* PlainName = L"\\\\?\\HID#VID_054C&PID_09CC&MI_03#8&1&0&0000#{guid}";
+constexpr const wchar_t* XInputName = L"\\\\?\\HID#VID_0C12&PID_08F1&IG_00#8&1&0&0000#{guid}";
+struct RawDevice { HANDLE handle; DWORD type; uint16_t page, usage; const wchar_t* name = PlainName; };
 constexpr uint16_t Desktop = 1, Joystick = 4, Gamepad = 5, Consumer = 12;
 // A mouse and a headset's volume keys: neither is a pad.
 std::vector<RawDevice> rawDevices{{(void*)0x10, RIM_TYPEMOUSE, Desktop, 2},
@@ -91,9 +94,16 @@ UINT GetRawInputDeviceList(RAWINPUTDEVICELIST* list, UINT* count, UINT) {
     return (UINT)rawDevices.size();
 }
 UINT GetRawInputDeviceInfoW(HANDLE handle, UINT command, void* data, UINT* size) {
-    assert(listingOnWorker && command == RIDI_DEVICEINFO && *size == sizeof(RID_DEVICE_INFO));
+    assert(listingOnWorker);
     for (const auto& device : rawDevices) {
         if (device.handle != handle) continue;
+        if (command == RIDI_DEVICENAME) { // Characters, not bytes.
+            const UINT length = (UINT)std::wcslen(device.name) + 1;
+            if (*size < length) { *size = length; return (UINT)-1; }
+            std::wmemcpy(static_cast<wchar_t*>(data), device.name, length);
+            return length;
+        }
+        assert(command == RIDI_DEVICEINFO && *size == sizeof(RID_DEVICE_INFO));
         auto& info = *static_cast<RID_DEVICE_INFO*>(data);
         info.dwType = device.type;
         info.hid.usUsagePage = device.page;
@@ -105,12 +115,13 @@ UINT GetRawInputDeviceInfoW(HANDLE handle, UINT command, void* data, UINT* size)
 '''
 
 CHECKS = r'''
+uint32_t connectedUsers = 1; // XInput users the worker finds
 DWORD BackendState(DWORD user, XINPUT_STATE* state) {
     assert(!cacheLock); // No driver calls under the publication lock.
     probes.push_back(user);
     if (duringProbe) duringProbe();
     state->dwPacketNumber = 123;
-    return user == 0 ? ERROR_SUCCESS : ERROR_DEVICE_NOT_CONNECTED;
+    return (connectedUsers >> user) & 1 ? ERROR_SUCCESS : ERROR_DEVICE_NOT_CONNECTED;
 }
 DWORD BackendCaps(DWORD user, DWORD flags, XINPUT_CAPABILITIES* caps) {
     assert(!cacheLock && flags == XINPUT_FLAG_GAMEPAD);
@@ -142,6 +153,28 @@ uint8_t NativeDetect(uintptr_t pad, uint32_t slot, uint32_t flags) {
     }
     return 42;
 }
+// The game's own search: an XInput user no slot holds fills the slot and leaves
+// its flags alone, bit 0x10 included; without one a DirectInput search is made
+// when the bit is set, and an empty one clears it.
+int directInputSearches = 0;
+bool directInputPadThere = false;
+uint8_t GameDetect(uintptr_t object, uint32_t slot, uint32_t flags) {
+    uint8_t* entry = (uint8_t*)object + 0x58 + slot * 0x2E0;
+    XINPUT_STATE state{};
+    for (DWORD user = 0; user < XUSER_MAX_COUNT; ++user) {
+        if (ReadState(user, &state) != ERROR_SUCCESS) continue;
+        entry[8] = 1; entry[0xB] = 4; entry[0x18] = (uint8_t)user;
+        entry[0x10] = (uint8_t)flags;
+        return 1;
+    }
+    if (flags & 0x10) {
+        ++directInputSearches;
+        if (directInputPadThere) { entry[8] = 1; entry[0xB] = 2; }
+        else flags &= ~0x10u;
+    }
+    entry[0x10] = (uint8_t)flags;
+    return entry[0xB] != 0;
+}
 void reset() {
     for (unsigned i = 0; i < 4; ++i) { cache[i] = {}; generations[i] = 0; }
     active = true; failLibrary = false; cacheLock = false; inDiscovery = false;
@@ -151,6 +184,7 @@ void reset() {
     workerStatus = WorkerStatus::Ready;
     wakeEvent = (void*)1;
     padListRequested = false; padsChanged = false; lastPadListRequest = now;
+    rescanRequested = false; newPadUnsearched = false;
 }
 void runWorker() {
     workerStatus = WorkerStatus::Starting;
@@ -277,7 +311,7 @@ int main() {
     assert(padsChanged && Redetect(object, 0, 0x08) == 42 && flagsOf(0) == 0x18);
     // While discovery waits for the worker the bit is stored for the next attempt.
     clearBits();
-    rawDevices.pop_back();
+    rawDevices.push_back({(void*)0x48, RIM_TYPEHID, Desktop, Gamepad});
     expectedFlags = 0x08;
     second();
     assert(padsChanged);
@@ -302,6 +336,12 @@ int main() {
     findDirectInputPad = false;
     assert(flagsOf(2) == 0x08);
     pad[0x63] = 0;
+    // A pad pulled leaves nothing new to find.
+    clearBits();
+    rawDevices.pop_back();
+    expectedFlags = 0x08;
+    second();
+    assert(!padsChanged && Redetect(object, 0, 0x08) == 42 && flagsOf(0) == 0x08);
     // More devices than the listing holds still counts as a change.
     rawDevices.assign(200, {(void*)0x50, RIM_TYPEHID, Consumer, 1});
     second();
@@ -313,6 +353,82 @@ int main() {
     now += 1000;
     expectedFlags = 0x08;
     assert(Redetect(object, 0, 0x08) == 42 && flagsOf(0) == 0x08);
+    // The game around it: slot 0 holds an XInput stick, still with the bit it was
+    // started with, and a second XInput pad comes and goes (0.6.107 log of
+    // 2026-12-21: two DirectInput searches of 0.3 s each time it was pulled).
+    reset();
+    originalDetect = GameDetect;
+    std::memset(pad, 0, sizeof(pad));
+    rawDevices = {{(void*)0x60, RIM_TYPEHID, Desktop, Gamepad, XInputName}};
+    connectedUsers = 1;
+    for (unsigned slot = 0; slot < 4; ++slot) pad[0x68 + slot * 0x2E0] = 0x08;
+    pad[0x60] = 1; pad[0x63] = 4; pad[0x68] = 0x18;
+    // Three seconds of readPad: the lowest empty slot redetects.
+    auto play = [&] {
+        for (int tick = 0; tick < 6; ++tick) {
+            now += 500;
+            for (unsigned slot = 0; slot < 4; ++slot) {
+                if (pad[0x63 + slot * 0x2E0] != 0) continue;
+                uint32_t flags;
+                std::memcpy(&flags, pad + 0x68 + slot * 0x2E0, sizeof(flags));
+                if (!Redetect(object, slot, flags)) { runWorker(); Redetect(object, slot,
+                    pad[0x68 + slot * 0x2E0]); }
+                break;
+            }
+        }
+    };
+    auto pull = [&](unsigned slot) {
+        const unsigned user = pad[0x70 + slot * 0x2E0];
+        connectedUsers &= ~(1u << user);
+        ++generations[user]; // the failed live read
+        pad[0x60 + slot * 0x2E0] = 1; pad[0x63 + slot * 0x2E0] = 0;
+    };
+    auto kindOf = [&](unsigned slot) { return pad[0x63 + slot * 0x2E0]; };
+    play();
+    directInputSearches = 0;
+    for (int round = 0; round < 2; ++round) {
+        rawDevices.push_back({(void*)(uintptr_t)(0x70 + round), RIM_TYPEHID, Desktop, Gamepad, XInputName});
+        connectedUsers |= 2;
+        // Found by a fresh XInput sample, or listed while the last one still says "none".
+        if (round == 0) now += CacheLifetimeMs;
+        play();
+        assert(kindOf(1) == 4 && directInputSearches == 0);
+        rawDevices.pop_back();
+        pull(1);
+        play();
+        assert(kindOf(1) == 0 && directInputSearches == 0);
+    }
+    // The stick that was there from the start is pulled.
+    rawDevices.clear();
+    pull(0);
+    play();
+    assert(kindOf(0) == 0 && directInputSearches == 0);
+    // The lobby's rescan leaves its bit on the slot when XInput answers it.
+    XInputDiscovery_RequestRescan();
+    connectedUsers = 1;
+    play();
+    assert(kindOf(0) == 4 && directInputSearches == 0);
+    pull(0);
+    play();
+    assert(kindOf(0) == 0 && directInputSearches == 0);
+    // An XInput pad and a DirectInput pad plugged together: both are found, with
+    // one more search after the DirectInput pad for another plugged with it.
+    connectedUsers = 1;
+    directInputPadThere = true;
+    rawDevices = {{(void*)0x80, RIM_TYPEHID, Desktop, Gamepad, XInputName},
+                  {(void*)0x81, RIM_TYPEHID, Desktop, Gamepad}};
+    for (int tick = 0; tick < 4 && kindOf(1) == 0; ++tick) {
+        now += 1000;
+        const unsigned slot = kindOf(0) ? 1 : 0;
+        if (!Redetect(object, slot, pad[0x68 + slot * 0x2E0])) runWorker();
+        Redetect(object, slot, pad[0x68 + slot * 0x2E0]);
+    }
+    directInputPadThere = false;
+    assert(kindOf(0) == 4 && kindOf(1) == 2 && directInputSearches == 1);
+    play();
+    assert(kindOf(2) == 0 && directInputSearches == 2);
+    originalDetect = NativeDetect;
+    connectedUsers = 1;
     expectedFlags = 0x18;
     std::memset(pad, 0, sizeof(pad));
     reset(); failLibrary = true; workerStatus = WorkerStatus::Starting;

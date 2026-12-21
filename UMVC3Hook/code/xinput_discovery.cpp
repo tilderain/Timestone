@@ -55,34 +55,65 @@ thread_local bool inDiscovery = false;
 //
 // The attempt is dear (two EnumDevices passes on the game thread, each with a
 // WMI query per controller it lists), so it is given back only when a joystick
-// or gamepad was plugged or pulled, and only to the slot that searches:
+// or gamepad XInput does not serve was plugged in, and only to the slot that
+// searches:
 // readPad (0x140514B90) redetects an empty slot only when every slot below it
 // has a device, so the lowest empty slot is the one that calls. The device
 // list is read on the worker, because under Wine reading it reopens every
 // mouse, keyboard and HID device (win32u rawinput_update_device_list).
+//
+// An XInput pad must not cost a search. In a 0.6.107 log of 2026-12-21 every
+// pull of one froze the game twice for 0.3 s, one second apart: once for the
+// bit its slot still had (a search that ends with an XInput pad leaves the bit
+// set, and it is spent when the pad goes), once for the change in the list.
 constexpr uint32_t SlotFlagsOffset = 0x68;
 constexpr uint32_t SearchDirectInput = 0x10;
 constexpr uint8_t DirectInputKind = 2;
+constexpr uint8_t FirstXInputKind = 4;
 constexpr ULONGLONG PadListIntervalMs = 1000;
 std::atomic<bool> padListRequested{false}; // game thread asks, worker lists
-std::atomic<bool> padsChanged{false};      // worker found a change, game thread takes it
+std::atomic<bool> padsChanged{false};      // worker found a new pad, game thread takes it
+std::atomic<bool> rescanRequested{false};  // the lobby asks for a search whatever the list says
 ULONGLONG lastPadListRequest = 0;          // game thread only
+bool newPadUnsearched = false;             // game thread only: padsChanged taken, not yet looked for
 
-// Worker only. True when the joysticks and gamepads among the HID devices are
-// not the ones seen last time; the first listing only records them.
-bool PadDevicesChanged()
+// Worker only. XInput pads have "IG_" in their device path. The game's own
+// DirectInput search leaves those out (0x140510220 looks for the same mark).
+// A path that cannot be read counts as a pad DirectInput may have.
+bool IsXInputDevice(HANDLE device)
+{
+    wchar_t path[512] = {};
+    UINT size = static_cast<UINT>(std::size(path)); // characters for this query
+    const UINT got = GetRawInputDeviceInfoW(device, RIDI_DEVICENAME, path, &size);
+    if (got == 0 || got == static_cast<UINT>(-1)) return false;
+    path[std::size(path) - 1] = 0;
+    for (const wchar_t* at = path; *at; ++at)
+        if ((at[0] == L'I' || at[0] == L'i') && (at[1] == L'G' || at[1] == L'g') && at[2] == L'_')
+            return true;
+    return false;
+}
+
+// Worker only. True when there is a joystick or gamepad for DirectInput that
+// was not there last time; the first listing only records them. A pad that
+// went away is no reason to search.
+bool NewDirectInputPad()
 {
     static bool known = false;
-    static uint64_t lastSignature = 0;
     static RAWINPUTDEVICELIST devices[128];
+    static HANDLE pads[std::size(devices)];
+    static HANDLE lastPads[std::size(devices)];
+    static UINT lastPadCount = 0;
+    static UINT lastOverflow = 0;
     UINT count = static_cast<UINT>(std::size(devices));
     const UINT listed = GetRawInputDeviceList(devices, &count, sizeof(RAWINPUTDEVICELIST));
-    uint64_t signature;
+    bool found = false;
     if (listed == static_cast<UINT>(-1)) {
         // More than fit: count now holds how many there are, of any kind.
-        signature = 0xFFFF0000ull | count;
+        found = count != lastOverflow;
+        lastOverflow = count;
     } else {
-        signature = 0;
+        lastOverflow = 0;
+        UINT padCount = 0;
         for (UINT i = 0; i < listed; ++i) {
             if (devices[i].dwType != RIM_TYPEHID) continue;
             RID_DEVICE_INFO info{};
@@ -95,20 +126,22 @@ bool PadDevicesChanged()
             if (info.hid.usUsagePage != 1 || (info.hid.usUsage != 4 && info.hid.usUsage != 5))
                 continue;
             // Handles are not reused at once, so a pad pulled and put back
-            // changes the signature even when the count is the same.
-            signature = signature * 0x100000001B3ull ^
-                        reinterpret_cast<uintptr_t>(devices[i].hDevice);
+            // is a new one even when the count is the same.
+            const HANDLE pad = devices[i].hDevice;
+            bool seen = false;
+            for (UINT last = 0; last < lastPadCount && !seen; ++last)
+                seen = lastPads[last] == pad;
+            if (!seen && !IsXInputDevice(pad))
+                found = true;
+            pads[padCount++] = pad;
         }
+        for (UINT i = 0; i < padCount; ++i)
+            lastPads[i] = pads[i];
+        lastPadCount = padCount;
     }
-    if (!known) {
-        known = true;
-        lastSignature = signature;
-        return false;
-    }
-    if (signature == lastSignature)
-        return false;
-    lastSignature = signature;
-    return true;
+    const bool first = !known;
+    known = true;
+    return found && !first;
 }
 
 // No lock is held across a driver call. Only this worker performs discovery I/O.
@@ -125,7 +158,7 @@ DWORD WINAPI Worker(void*)
     while (workerStatus.load() == WorkerStatus::Ready) {
         if (WaitForSingleObject(wakeEvent, INFINITE) != WAIT_OBJECT_0)
             break;
-        if (padListRequested.exchange(false) && PadDevicesChanged())
+        if (padListRequested.exchange(false) && NewDirectInputPad())
             padsChanged.store(true);
         for (DWORD user = 0; user < XUSER_MAX_COUNT; ++user) {
             if (workerStatus.load() != WorkerStatus::Ready)
@@ -283,8 +316,12 @@ void SearchDirectInputAgain(uintptr_t pad, uint32_t slot, uint32_t& flags)
         if (wakeEvent)
             SetEvent(wakeEvent);
     }
-    if (!padsChanged.exchange(false))
+    const bool newPad = padsChanged.exchange(false);
+    const bool rescan = rescanRequested.exchange(false);
+    if (!newPad && !rescan)
         return;
+    if (newPad)
+        newPadUnsearched = true;
     // Stored as well as passed: this call can be inside the game's one second
     // between attempts, or waiting for the XInput snapshot.
     *reinterpret_cast<uint32_t*>(pad + SlotFlagsOffset + slot * 0x2E0) |= SearchDirectInput;
@@ -297,17 +334,36 @@ void SearchDirectInputAgain(uintptr_t pad, uint32_t slot, uint32_t& flags)
     }
 }
 
+// A slot an XInput pad holds owes no search. The game leaves the bit set there
+// (from the start of the game, or from a search XInput answered) and would
+// spend it in the frame the pad is pulled. Slots 0..3 are looked at whenever an
+// empty one asks, which with fewer than four pads is every frame.
+void DropSearchesOfXInputSlots(uintptr_t pad)
+{
+    for (uint32_t slot = 0; slot < XUSER_MAX_COUNT; ++slot)
+        if (SlotKind(pad, slot) >= FirstXInputKind)
+            *reinterpret_cast<uint32_t*>(pad + SlotFlagsOffset + slot * 0x2E0) &= ~SearchDirectInput;
+}
+
 // A search that found a DirectInput pad says nothing about a second one that
 // was plugged with it (a hub): the slot that is now the lowest empty one gets
-// one search too, which ends the chain when it finds nothing.
-void SearchNextSlotAfterDirectInputPad(uintptr_t pad, uint32_t slot, uint32_t flags)
+// one search too, which ends the chain when it finds nothing. The same goes
+// for a new DirectInput pad when XInput filled the slot that was to find it.
+void SearchNextSlot(uintptr_t pad, uint32_t slot, uint32_t flags)
 {
-    if (!(flags & SearchDirectInput) || SlotKind(pad, slot) != DirectInputKind)
+    if (!(flags & SearchDirectInput))
         return;
-    for (uint32_t next = 0; next < XUSER_MAX_COUNT; ++next) {
-        if (SlotKind(pad, next) != 0)
+    const uint8_t kind = SlotKind(pad, slot);
+    const bool filledByXInput = kind >= FirstXInputKind;
+    const bool next = kind == DirectInputKind || (filledByXInput && newPadUnsearched);
+    if (!filledByXInput)
+        newPadUnsearched = false;
+    if (!next)
+        return;
+    for (uint32_t other = 0; other < XUSER_MAX_COUNT; ++other) {
+        if (SlotKind(pad, other) != 0)
             continue;
-        *reinterpret_cast<uint32_t*>(pad + SlotFlagsOffset + next * 0x2E0) |= SearchDirectInput;
+        *reinterpret_cast<uint32_t*>(pad + SlotFlagsOffset + other * 0x2E0) |= SearchDirectInput;
         return;
     }
 }
@@ -316,6 +372,7 @@ uint8_t __fastcall Redetect(uintptr_t pad, uint32_t slot, uint32_t flags)
 {
     if (!GameplayHooks_IsActive() || slot >= XUSER_MAX_COUNT || SlotKind(pad, slot) != 0)
         return originalDetect(pad, slot, flags);
+    DropSearchesOfXInputSlots(pad);
     SearchDirectInputAgain(pad, slot, flags);
     const auto status = workerStatus.load();
     uint8_t found;
@@ -338,7 +395,7 @@ uint8_t __fastcall Redetect(uintptr_t pad, uint32_t slot, uint32_t flags)
     } else {
         found = originalDetect(pad, slot, flags);
     }
-    SearchNextSlotAfterDirectInputPad(pad, slot, flags);
+    SearchNextSlot(pad, slot, flags);
     return found;
 }
 }
@@ -346,7 +403,7 @@ uint8_t __fastcall Redetect(uintptr_t pad, uint32_t slot, uint32_t flags)
 void XInputDiscovery_RequestRescan()
 {
     for (auto& generation : generations) ++generation;
-    padsChanged.store(true);
+    rescanRequested.store(true);
 }
 
 void XInputDiscovery_Init()
