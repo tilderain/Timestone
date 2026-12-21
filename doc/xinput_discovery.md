@@ -249,6 +249,23 @@ moves along when the choice changes. The asking slot is told nothing was found.
 Two different pads of one kind pulled at the same moment are not told apart.
 Mock-tested; not run with a controller.
 
+## A search that misses a listed controller (2026-12-21)
+
+Josh's log of 17:59, stick put back four times: the first and third search had
+two controllers in the worker's list, checked both, and found none in 0.1-0.2
+ms. The search's bit was spent, so the stick stayed dead until it was put back
+once more. Why the game took neither is not known; that it could not open a
+stick just enumerated is a guess. (The two searches that did find it filled
+slots 0 and 1, which the build with the section above should not do, so this
+was probably the build before it.)
+
+A search that finds none is now made again a second later, at most five times,
+with a fresh list from the worker, while that list has a controller no slot
+holds. Not after a search that had to ask Windows about a controller (WMI).
+The search line has the `CreateDevice` calls, how many failed and the last
+error; the rescan line has what each slot holds and what the empty ones had;
+and the log says at startup which commit the search code is from.
+
 ## Diagnostics And Validation
 
 With `LAG_BACKEND_TIMING_ENABLED`:

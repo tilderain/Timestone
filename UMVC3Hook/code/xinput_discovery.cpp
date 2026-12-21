@@ -117,6 +117,12 @@ constexpr ULONGLONG LostPadListDelayMs = 300;
 uint8_t heldKind[XUSER_MAX_COUNT] = {};
 uint8_t lostKind[XUSER_MAX_COUNT] = {};    // of the pad an empty slot had last; 0: none
 ULONGLONG slotLostAt[XUSER_MAX_COUNT] = {}; // and when it went
+// A search that finds none although the worker's list has a controller no slot
+// holds is made again, once a second: a stick just put back was missed that way
+// two of four times (Josh's log of 2026-12-21, 17:59), and stayed dead until it
+// was pulled once more.
+constexpr uint32_t MaxSearchRetries = 5;
+uint32_t searchRetries = 0; // since the last thing there was to look for
 uint32_t searchedSlot = 0;                  // the slot searches were last made for
 bool usedInMatch[XUSER_MAX_COUNT] = {}; // has had a button down in this online match
 bool lostInMatch = false;               // a slot lost its pad in it, and no search since
@@ -174,6 +180,8 @@ int WINAPI KeepInstance(const void* instance, void* context)
 unsigned checksFromList = 0, checksFromWindows = 0;
 unsigned passesFromList = 0;
 double windowsCheckMs = 0.0;
+unsigned opens = 0, failedOpens = 0; // CreateDevice calls of the search
+long lastOpenError = 0;
 
 double NowMs()
 {
@@ -382,12 +390,26 @@ long WINAPI ProxyEnumDevices(void*, DWORD type, EnumCallback callback, void* con
     return reinterpret_cast<EnumDevicesFn>(MethodsOf(object)[4])(object, type, callback, context, flags);
 }
 
+// CreateDevice, for the log: why a listed controller was not taken.
+long WINAPI ProxyCreateDevice(void*, const GUID* instance, void** device, void* outer)
+{
+    void* const object = directInput.load();
+    const long result = reinterpret_cast<long(WINAPI*)(void*, const GUID*, void**, void*)>(
+        MethodsOf(object)[3])(object, instance, device, outer);
+    ++opens;
+    if (result < 0) {
+        ++failedOpens;
+        lastOpenError = result;
+    }
+    return result;
+}
+
 using Arg = uintptr_t;
 void* const proxyMethods[] = { // IDirectInput8, A or W
     (void*)&PassOn<0, Arg, Arg>,                // QueryInterface
     (void*)&PassOn<1>,                          // AddRef
     (void*)&PassOn<2>,                          // Release
-    (void*)&PassOn<3, Arg, Arg, Arg>,           // CreateDevice
+    (void*)&ProxyCreateDevice,                  // CreateDevice
     (void*)&ProxyEnumDevices,                   // EnumDevices
     (void*)&PassOn<5, Arg>,                     // GetDeviceStatus
     (void*)&PassOn<6, Arg, Arg>,                // RunControlPanel
@@ -763,6 +785,7 @@ void SearchDirectInputAgain(uintptr_t pad, uint32_t slot, uint32_t& flags, ULONG
     const bool rescan = rescanRequested.exchange(false);
     if (!newPad && !lostPad && !rescan)
         return;
+    searchRetries = 0;
     if (newPad || lostPad)
         newPadUnsearched = true;
     if (rescan)
@@ -774,8 +797,11 @@ void SearchDirectInputAgain(uintptr_t pad, uint32_t slot, uint32_t& flags, ULONG
     static int logged = 0;
     if (logged < 16) {
         ++logged;
-        HookLog("Input: controller rescan; pad slot %u looks for "
-                "DirectInput pads again\n", slot);
+        HookLog("Input: controller rescan (%s); pad slot %u looks for DirectInput pads again; slots "
+                "hold kinds %u/%u/%u/%u, empty ones had %u/%u/%u/%u\n",
+                newPad ? "new pad" : lostPad ? "lost pad" : "lobby", slot, SlotKind(pad, 0),
+                SlotKind(pad, 1), SlotKind(pad, 2), SlotKind(pad, 3), lostKind[0], lostKind[1],
+                lostKind[2], lostKind[3]);
     }
 }
 
@@ -795,18 +821,33 @@ void AfterSearch(uintptr_t pad, uint32_t slot, uint32_t flags, double tookMs)
     const bool next = kind == DirectInputKind ? UnheldDirectInputPad(pad)
                                               : filledByXInput && newPadUnsearched;
     ownPasses = false;
+    // Not when Windows had to be asked about a controller: that freezes.
+    const bool again = kind == 0 && passesFromList && !checksFromWindows &&
+                       directInputControllers.load() >= 0 && UnheldDirectInputPad(pad) &&
+                       searchRetries < MaxSearchRetries;
+    if (kind == DirectInputKind) searchRetries = 0;
     if (!filledByXInput) {
         newPadUnsearched = false;
         lostInMatch = false;
         static int logged = 0;
-        if (logged < 16) {
+        if (logged < 32) {
             ++logged;
             HookLog("Input: the DirectInput search for pad slot %u took %.1f ms (controllers listed %s; "
-                    "%u checks answered from the pad list, %u by Windows in %.1f ms) and found %s\n",
+                    "%u checks answered from the pad list, %u by Windows in %.1f ms; %u opened, %u "
+                    "failed, last error 0x%08lX) and found %s%s\n",
                     slot, tookMs, passesFromList ? "in the background" : "by the search",
                     checksFromList, checksFromWindows, windowsCheckMs,
-                    kind == DirectInputKind ? "a pad" : "none");
+                    opens, failedOpens, static_cast<unsigned long>(lastOpenError) & 0xFFFFFFFFul,
+                    kind == DirectInputKind ? "a pad" : "none", again ? "; it is made again" : "");
         }
+    }
+    if (again) {
+        ++searchRetries;
+        newPadUnsearched = true;
+        *reinterpret_cast<uint32_t*>(pad + SlotFlagsOffset + slot * 0x2E0) |= SearchDirectInput;
+        listControllers.store(true); // a fresh list for it
+        RequestPadList(GetTickCount64());
+        return;
     }
     if (!next)
         return;
@@ -840,6 +881,8 @@ uint8_t __fastcall Redetect(uintptr_t pad, uint32_t slot, uint32_t flags)
     SearchDirectInputAgain(pad, slot, flags, now);
     checksFromList = checksFromWindows = passesFromList = 0;
     windowsCheckMs = 0.0;
+    opens = failedOpens = 0;
+    lastOpenError = 0;
     const auto status = workerStatus.load();
     uint8_t found;
     double start = 0.0;
@@ -878,6 +921,8 @@ void XInputDiscovery_RequestRescan()
 
 void XInputDiscovery_Init()
 {
+    HookLog("Input: controller search of commit %.7s%s\n", UMVC3HOOK_GIT_COMMIT,
+            UMVC3HOOK_GIT_DIRTY ? " with changes" : "");
     // All hooks are created before any are queued, so a create failure
     // cannot enable cached discovery without intercepting its API calls.
     const struct { uintptr_t address; void* hook; void** original; } hooks[] = {

@@ -134,11 +134,13 @@ CHECKS = r'''
 // only those with force feedback (none here) in the first.
 struct FakeInstance { DWORD size; uint8_t instance[16]; GUID product; uint8_t rest[544]; };
 int enumsOnWorker = 0, enumsOnGame = 0, references = 0, created = 0;
+int failOpens = 0;
 bool hideFromDirectInput = false, twoControllers = false;
 long FakeEnum(void* self, DWORD type, EnumCallback callback, void* context, DWORD flags);
 unsigned long FakeAddRef(void*) { return ++references; }
 uintptr_t FakeCreate(void* self, uintptr_t a, uintptr_t b, uintptr_t c) {
     assert(self != &DirectInputProxy && a == 1 && b == 2 && c == 3);
+    if (failOpens) { --failOpens; return 0x80040154; }
     ++created;
     return 0x55;
 }
@@ -227,7 +229,7 @@ void reset() {
     workerStatus = WorkerStatus::Ready;
     wakeEvent = (void*)1;
     padListRequested = false; padsChanged = false; lastPadListRequest = now;
-    rescanRequested = false; newPadUnsearched = false;
+    rescanRequested = false; newPadUnsearched = false; searchRetries = 0;
     directInputControllers = -1;
     ownPasses = lostPending = lostListing = lostInMatch = inMatch = viewing = false;
     std::memset(heldKind, 0, sizeof(heldKind));
@@ -567,7 +569,9 @@ int main() {
         for (DWORD pass : {0x101, 1})
             if (!offered) assert(enumerate(game, 4, callback, (void*)7, pass) == 0);
         if (offered) {
-            assert(((uintptr_t(*)(void*, uintptr_t, uintptr_t, uintptr_t))MethodsOf(game)[3])(game, 1, 2, 3) == 0x55);
+            const auto opened = (uint32_t)((uintptr_t(*)(void*, uintptr_t, uintptr_t, uintptr_t))
+                MethodsOf(game)[3])(game, 1, 2, 3);
+            if (opened != 0x55) { entry[0x10] = (uint8_t)(flags & ~0x10u); return 0; }
             entry[8] = 1; entry[0xB] = 2;
         } else flags &= ~0x10u;
         entry[0x10] = (uint8_t)flags;
@@ -628,6 +632,21 @@ int main() {
     }
     drop(1); drop(2); rawDevices.clear(); play();
     std::memset(lostKind, 0, sizeof(lostKind));
+    // A stick just put back cannot be opened yet: listed, but the search finds
+    // none (Josh's log of 2026-12-21, 17:59, two of four times). Looked for
+    // again without a new plug, and not for ever.
+    const int ownBefore = enumsOnGame;
+    failOpens = 2;
+    rawDevices = {{(void*)0xB8, RIM_TYPEHID, Desktop, Gamepad}};
+    play(); play();
+    assert(failOpens == 0 && kindOf(0) == 2 && kindOf(1) == 2 && enumsOnGame == ownBefore);
+    drop(0); drop(1); rawDevices.clear(); play();
+    std::memset(lostKind, 0, sizeof(lostKind));
+    failOpens = 100;
+    rawDevices = {{(void*)0xB9, RIM_TYPEHID, Desktop, Gamepad}};
+    for (int i = 0; i < 6; ++i) play();
+    assert(failOpens == 100 - 1 - (int)MaxSearchRetries && kindOf(0) == 0 && enumsOnGame == ownBefore);
+    failOpens = 0;
     twoControllers = false;
     rawDevices.clear(); drop(0); drop(1); play();
     rawDevices.push_back({(void*)0xA1, RIM_TYPEHID, Desktop, Gamepad});
@@ -693,7 +712,8 @@ class XInputDiscoveryTests(unittest.TestCase):
                 cpp = Path(tmp) / "test.cpp"
                 exe = Path(tmp) / "test"
                 cpp.write_text(MOCKS.replace("TIMING_VALUE", str(timing).lower()) + source + CHECKS)
-                subprocess.run(["g++", "-std=c++20", "-Wall", "-Wextra", str(cpp), "-o", str(exe)], check=True)
+                subprocess.run(["g++", "-std=c++20", "-Wall", "-Wextra", "-DUMVC3HOOK_GIT_DIRTY=0",
+                                '-DUMVC3HOOK_GIT_COMMIT="0000000000"', str(cpp), "-o", str(exe)], check=True)
                 subprocess.run([str(exe)], check=True)
 
     def test_single_hook_owner(self):
