@@ -1626,6 +1626,8 @@ LONG WINAPI UnhandledExceptionHandler(PEXCEPTION_POINTERS info)
 
 } // namespace
 
+bool Exception_IsAutoTestProcess() { return IsAutoTestProcess(); }
+
 __attribute__((noinline)) bool Exception_RunGuarded(void (*function)(void*), void* argument)
 {
     // Without the handler (or nested in another guarded call) a fault is an

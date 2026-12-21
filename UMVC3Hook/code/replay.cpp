@@ -538,10 +538,10 @@ DWORD WINAPI DesyncUploadThread(LPVOID parameter)
 {
     char* path = static_cast<char*>(parameter);
     if (LogUpload_Paused(LogUploadKind::Desync))
-        HookLog("Replay: desync replay uploads are paused by the developer; nothing sent\n");
+        HookLog("Replay: desync replay uploads are paused by the Timestone developers; nothing sent\n");
     else
         HookLog(LogUpload_SendReplay(LogUploadKind::Desync, path, false)
-                    ? "Replay: desync replay sent to the developer (AutoUploadLogs)\n"
+                    ? "Replay: desync replay sent to the Timestone developers (AutoUploadLogs)\n"
                     : "Replay: the desync replay could not be sent (AutoUploadLogs)\n");
     delete[] path;
     return 0;

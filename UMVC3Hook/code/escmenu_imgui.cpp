@@ -289,8 +289,8 @@ void EscMenuImGui_Draw()
         ? static_cast<int>((30000 - (now - lastSend) + 999) / 1000) : 0;
     char sendLabel[64];
     if (sendState == 1) snprintf(sendLabel, sizeof(sendLabel), "Sending Log...###SendLog");
-    else if (waitSeconds) snprintf(sendLabel, sizeof(sendLabel), "Send Log to Developer (%d s)###SendLog", waitSeconds);
-    else snprintf(sendLabel, sizeof(sendLabel), "Send Log to Developer###SendLog");
+    else if (waitSeconds) snprintf(sendLabel, sizeof(sendLabel), "Upload Log to Developers (%d s)###SendLog", waitSeconds);
+    else snprintf(sendLabel, sizeof(sendLabel), "Upload Log to Developers###SendLog");
     ImGui::BeginDisabled(sendState == 1 || waitSeconds > 0);
     if (ImGui::Button(sendLabel)) {
         lastSend = now;

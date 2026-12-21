@@ -304,7 +304,7 @@ bool HookLogOpenInViewer()
 	return HookLogOpenInViewerImpl(0);
 }
 
-// The Esc menu's "Send Log to Developer": the log is written out, a sanitized
+// The Esc menu's "Upload Log to Developers": the log is written out, a sanitized
 // copy made and that copy sent, on a thread of its own. 0 nothing sent yet,
 // 1 sending, 2 sent, 3 failed, 4 not sent: the developer has paused log
 // uploads (asked first, before anything is made or sent).
@@ -333,49 +333,123 @@ int HookLogSendState()
 // after the network has said goodbye. The upload runs on a thread of its own
 // and closing waits at most five seconds for it, so a dead connection cannot
 // hold the window open; the exit watchdog starts after that.
+//
+// The same send is made when the game stops itself with a fatal error
+// (Hook_MtDebugAbort), there also after a yes from a player who has
+// AutoUploadLogs off: `manual` says which.
 void HookLogTryWriteFatal(const char* text);
+struct HookLogExitUpload { char path[MAX_PATH]; bool manual; };
+enum : DWORD { kExitUploadFailed = 0, kExitUploadSent = 1, kExitUploadPaused = 2 };
 static DWORD WINAPI HookLogExitUploadThread(LPVOID parameter)
 {
-	char* path = static_cast<char*>(parameter);
+	HookLogExitUpload* upload = static_cast<HookLogExitUpload*>(parameter);
+	const bool manual = upload->manual;
 	// First, and small: the replay of a desynced game that closing ended.
 	char replay[MAX_PATH];
 	bool desynced = false;
 	if (Replay_TakeUnsent(replay, sizeof(replay), desynced) && desynced &&
 		!LogUpload_Paused(LogUploadKind::Desync))
-		HookLogTryWriteFatal(LogUpload_SendReplay(LogUploadKind::Desync, replay, false)
-			? "UMVC3Hook: desync replay sent to the developer (AutoUploadLogs)\n"
-			: "UMVC3Hook: the desync replay could not be sent (AutoUploadLogs)\n");
+		HookLogTryWriteFatal(LogUpload_SendReplay(LogUploadKind::Desync, replay, manual)
+			? "UMVC3Hook: desync replay sent to the Timestone developers\n"
+			: "UMVC3Hook: the desync replay could not be sent\n");
 	if (LogUpload_Paused(LogUploadKind::Log)) {
-		HookLogTryWriteFatal("UMVC3Hook: log uploads are paused by the developer; nothing sent (AutoUploadLogs)\n");
-		delete[] path;
-		return 0;
+		HookLogTryWriteFatal("UMVC3Hook: log uploads are paused by the Timestone developers; nothing sent\n");
+		delete upload;
+		return kExitUploadPaused;
 	}
-	const bool sent = SanitizeLog_Export(path, MAX_PATH) && LogUpload_SendFile(LogUploadKind::Log, path, false);
-	HookLogTryWriteFatal(sent ? "UMVC3Hook: sanitized log sent to the developer (AutoUploadLogs)\n"
-		: "UMVC3Hook: the sanitized log could not be sent (AutoUploadLogs)\n");
-	delete[] path;
-	return 0;
+	const bool sent = SanitizeLog_Export(upload->path, MAX_PATH) &&
+		LogUpload_SendFile(LogUploadKind::Log, upload->path, manual);
+	HookLogTryWriteFatal(sent
+		? (manual ? "UMVC3Hook: sanitized log sent to the Timestone developers (the player said yes)\n"
+		          : "UMVC3Hook: sanitized log sent to the Timestone developers (AutoUploadLogs)\n")
+		: "UMVC3Hook: the sanitized log could not be sent\n");
+	delete upload;
+	return sent ? kExitUploadSent : kExitUploadFailed;
+}
+
+// Sends the log as the process ends, once whatever ends it: one of the
+// kExitUpload results (failed when it was sent already or took over 5 s).
+static DWORD HookLogUploadAtEnd(bool manual)
+{
+	static volatile LONG done = 0;
+	if (InterlockedExchange(&done, 1) != 0) return kExitUploadFailed;
+	HookLogExitUpload* upload = new HookLogExitUpload{};
+	upload->manual = manual;
+	AcquireSRWLockExclusive(&g_hookLogLock);
+	const bool flushed = HookLogFlushLocked();
+	const DWORD length = g_hookLogFilename[0] && flushed
+		? GetFullPathNameA(g_hookLogFilename, MAX_PATH, upload->path, nullptr) : 0;
+	ReleaseSRWLockExclusive(&g_hookLogLock);
+	HANDLE thread = length && length < MAX_PATH
+		? CreateThread(nullptr, 0, HookLogExitUploadThread, upload, 0, nullptr) : nullptr;
+	if (!thread) {
+		delete upload;
+		return kExitUploadFailed;
+	}
+	DWORD result = kExitUploadFailed;
+	if (WaitForSingleObject(thread, 5000) == WAIT_TIMEOUT)
+		HookLogTryWriteFatal("UMVC3Hook: the sanitized log was not sent within 5 s; closing without it\n");
+	else
+		GetExitCodeThread(thread, &result);
+	CloseHandle(thread);
+	return result;
 }
 
 static void HookLogUploadOnExit()
 {
-	static volatile LONG done = 0;
-	if (!LogUpload_AutoEnabled() || InterlockedExchange(&done, 1) != 0) return;
-	char* path = new char[MAX_PATH]();
-	AcquireSRWLockExclusive(&g_hookLogLock);
-	const bool flushed = HookLogFlushLocked();
-	const DWORD length = g_hookLogFilename[0] && flushed
-		? GetFullPathNameA(g_hookLogFilename, MAX_PATH, path, nullptr) : 0;
-	ReleaseSRWLockExclusive(&g_hookLogLock);
-	HANDLE thread = length && length < MAX_PATH
-		? CreateThread(nullptr, 0, HookLogExitUploadThread, path, 0, nullptr) : nullptr;
-	if (!thread) {
-		delete[] path;
-		return;
+	if (LogUpload_AutoEnabled()) HookLogUploadAtEnd(false);
+}
+
+// MtDebug::abort (0x1404C50F0): where the game stops itself. It formats a
+// message, shows it in a box and calls exit(1); ERR09 and ERR08 (a Direct3D
+// call refused, out of memory), a file that could not be read and 20-odd
+// other places end here. exit() never closes the window, so the log of such
+// a session was not sent and nobody heard of it (2026-12-20: no ERR09 in
+// 5,729 uploaded logs, which showed nothing either way).
+//
+// Here the message goes into the log, the opponent is told goodbye, and the
+// log is sent: at once with AutoUploadLogs on, after a yes otherwise. Then
+// the game's own box and exit, as before.
+void HookLog(const char* fmt, ...);
+typedef void (*MtDebugAbortFn)(void* state, const char* format, ...);
+static MtDebugAbortFn oMtDebugAbort = nullptr;
+static void Hook_MtDebugAbort(void* state, const char* format, ...)
+{
+	char message[1024] = {};
+	va_list arguments;
+	va_start(arguments, format);
+	vsnprintf(message, sizeof(message) - 1, format ? format : "", arguments);
+	va_end(arguments);
+	static volatile LONG entered = 0; // a second thread failing meanwhile goes straight on
+	if (InterlockedExchange(&entered, 1) == 0) {
+		HookLog("UMVC3Hook: the game stopped itself with a fatal error: %s\n", message);
+		HookLogFlush();
+		SayGoodbyeOnExit();
+		if (!Exception_IsAutoTestProcess()) {
+			if (LogUpload_AutoEnabled()) {
+				HookLogUploadAtEnd(false);
+			} else {
+				char question[1024 + 256] = {};
+				snprintf(question, sizeof(question),
+					"The game stopped with an error:\n\n%s\n\n"
+					"Send the log to the Timestone developers? "
+					"(Player names, Steam IDs and folder names are taken out.)", message);
+				if (MessageBoxA(nullptr, question, "Timestone",
+						MB_YESNO | MB_ICONERROR | MB_SYSTEMMODAL) == IDYES) {
+					const DWORD result = HookLogUploadAtEnd(true);
+					MessageBoxA(nullptr,
+						result == kExitUploadSent ? "Log sent. Thank you!"
+						: result == kExitUploadPaused
+						? "Log uploads are paused for now, so nothing was sent. "
+						  "Please upload Timestone.log to the bug-report channel!!"
+						: "The log could not be sent. "
+						  "Please upload Timestone.log to the bug-report channel!!",
+						"Timestone", MB_OK | MB_ICONERROR | MB_SYSTEMMODAL);
+				}
+			}
+		}
 	}
-	if (WaitForSingleObject(thread, 5000) == WAIT_TIMEOUT)
-		HookLogTryWriteFatal("UMVC3Hook: the sanitized log was not sent within 5 s; closing without it (AutoUploadLogs)\n");
-	CloseHandle(thread);
+	oMtDebugAbort(state, "%s", message);
 }
 
 void HookLogSendToDeveloper()
@@ -2459,6 +2533,11 @@ void OnInitializeHook()
 		) == MH_OK && MH_EnableHook((LPVOID)_addr(0x140217700)) == MH_OK)) {
 			D3D9Reset_AbortStartup("Could not install the title/launcher readiness gate");
 		}
+		// Not needed to play: a failure here is said and nothing more.
+		if (MH_CreateHook((LPVOID)_addr(0x1404C50F0), (LPVOID)&Hook_MtDebugAbort,
+				(LPVOID*)&oMtDebugAbort) != MH_OK ||
+			MH_EnableHook((LPVOID)_addr(0x1404C50F0)) != MH_OK)
+			HookLog("UMVC3Hook: the game's fatal-error exit could not be hooked; a log is not sent from it\n");
 	}
 	// Install before sRender enumerates display modes. The mode-count hook protects
 	// its fixed 256-entry array. Keep CreateDevice serialization scoped to the two
