@@ -120,15 +120,32 @@ const char* NvLocationName(uint32_t location)
     }
 }
 
-// One setting as text. A setting the profile does not hold comes back from
-// the global or base profile, or as the driver's default; the location says
-// which.
-void NvDescribe(NvGetSettingFn getSetting, void* session, void* profile, uint32_t id,
+// The profiles a setting is looked for in, in the order the driver applies
+// them: the game's own if one names it, then the global one, then the base.
+// A profile only answers for what was set in it: anything else comes back as
+// "setting not found" (first seen 2026-12-20, every setting of a machine with
+// nothing changed), and then the driver's default applies.
+constexpr int kNvSettingNotFound = -160;
+struct NvProfile { void* handle; const char* name; };
+NvProfile g_nvProfiles[3] = {};
+int g_nvProfileCount = 0;
+
+// One setting as text, from the first profile that holds it.
+void NvDescribe(NvGetSettingFn getSetting, void* session, uint32_t id,
                 NvSetting* setting, char* out, size_t size)
 {
-    std::memset(setting, 0, sizeof(*setting));
-    setting->version = kNvSettingVersion;
-    const int status = getSetting(session, profile, id, setting);
+    int status = kNvSettingNotFound;
+    const char* holder = "";
+    for (int i = 0; i < g_nvProfileCount && status == kNvSettingNotFound; ++i) {
+        std::memset(setting, 0, sizeof(*setting));
+        setting->version = kNvSettingVersion;
+        status = getSetting(session, g_nvProfiles[i].handle, id, setting);
+        holder = g_nvProfiles[i].name;
+    }
+    if (status == kNvSettingNotFound) {
+        std::snprintf(out, size, "not set (the driver's default applies)");
+        return;
+    }
     if (status != 0) {
         std::snprintf(out, size, "not read (status %d)", status);
         return;
@@ -138,7 +155,10 @@ void NvDescribe(NvGetSettingFn getSetting, void* session, void* profile, uint32_
         return;
     }
     const uint32_t value = setting->u32CurrentValue;
-    const char* from = NvLocationName(setting->settingLocation);
+    // The profile asked says where its answer came from; when that is the
+    // profile itself, it is named.
+    const char* from = setting->settingLocation == 0 ? holder
+                                                     : NvLocationName(setting->settingLocation);
     if (id == kNvVsyncMode)
         std::snprintf(out, size, "%s (0x%08X, from %s)", NvVsyncName(value), value, from);
     else if (id == kNvFrameRateLimit && value)
@@ -202,44 +222,48 @@ bool LogNvidia()
     static NvApplication application; // too large for the stack
     static NvSetting setting;
     static NvUnicodeString path;
-    void* profile = nullptr;
-    const char* which = "the game's own profile";
     int findStatus = -1;
     wchar_t wide[MAX_PATH] = {};
     const DWORD length = GetModuleFileNameW(nullptr, wide, MAX_PATH);
+    g_nvProfileCount = 0;
+    bool named = false;
+    void* profile = nullptr;
     if (findApplication && length > 0 && length < MAX_PATH) {
         std::memset(path, 0, sizeof(path));
         for (DWORD i = 0; i < length; ++i) path[i] = static_cast<uint16_t>(wide[i]);
         std::memset(&application, 0, sizeof(application));
         application.version = kNvApplicationVersion;
         findStatus = findApplication(session, path, &profile, &application);
-        if (findStatus != 0) profile = nullptr;
+        if (findStatus == 0 && profile) {
+            g_nvProfiles[g_nvProfileCount++] = {profile, "the game's profile"};
+            named = true;
+        }
     }
-    if (!profile && globalProfile) {
-        which = "the global profile (none names the game)";
-        if (globalProfile(session, &profile) != 0) profile = nullptr;
-    }
-    if (!profile && baseProfile) {
-        which = "the base profile (none names the game)";
-        if (baseProfile(session, &profile) != 0) profile = nullptr;
-    }
-    if (!profile) {
+    profile = nullptr;
+    if (globalProfile && globalProfile(session, &profile) == 0 && profile)
+        g_nvProfiles[g_nvProfileCount++] = {profile, "the global profile"};
+    profile = nullptr;
+    if (baseProfile && baseProfile(session, &profile) == 0 && profile &&
+        (!g_nvProfileCount || g_nvProfiles[g_nvProfileCount - 1].handle != profile))
+        g_nvProfiles[g_nvProfileCount++] = {profile, "the base profile"};
+    if (!g_nvProfileCount) {
         HookLog("Driver settings: NVIDIA: no profile to read (looking for the game gave "
                 "status %d)\n", findStatus);
         destroySession(session);
         return true;
     }
+    const char* which = named ? "a profile names the game" : "no profile names the game";
 
     char vsync[96], limit[96], prerender[64], tear[64], vrrMode[64], vrrControl[64];
-    NvDescribe(getSetting, session, profile, kNvVsyncMode, &setting, vsync, sizeof(vsync));
-    NvDescribe(getSetting, session, profile, kNvFrameRateLimit, &setting, limit, sizeof(limit));
-    NvDescribe(getSetting, session, profile, kNvPrerenderLimit, &setting, prerender,
+    NvDescribe(getSetting, session, kNvVsyncMode, &setting, vsync, sizeof(vsync));
+    NvDescribe(getSetting, session, kNvFrameRateLimit, &setting, limit, sizeof(limit));
+    NvDescribe(getSetting, session, kNvPrerenderLimit, &setting, prerender,
                sizeof(prerender));
-    NvDescribe(getSetting, session, profile, kNvVsyncTearControl, &setting, tear, sizeof(tear));
-    NvDescribe(getSetting, session, profile, kNvVrrMode, &setting, vrrMode, sizeof(vrrMode));
-    NvDescribe(getSetting, session, profile, kNvVrrControl, &setting, vrrControl,
+    NvDescribe(getSetting, session, kNvVsyncTearControl, &setting, tear, sizeof(tear));
+    NvDescribe(getSetting, session, kNvVrrMode, &setting, vrrMode, sizeof(vrrMode));
+    NvDescribe(getSetting, session, kNvVrrControl, &setting, vrrControl,
                sizeof(vrrControl));
-    HookLog("Driver settings: NVIDIA, read from %s: vertical sync %s | max frame rate %s | "
+    HookLog("Driver settings: NVIDIA (%s): vertical sync %s | max frame rate %s | "
             "low latency / pre-rendered frames %s | vsync tear control %s | G-SYNC mode %s | "
             "variable refresh %s\n",
             which, vsync, limit, prerender, tear, vrrMode, vrrControl);

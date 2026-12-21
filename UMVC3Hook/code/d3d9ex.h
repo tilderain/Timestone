@@ -13,6 +13,9 @@ HRESULT D3D9Ex_Create(UINT adapter, D3DDEVTYPE type, HWND window, DWORD behavior
 bool D3D9Ex_IsDevice(IDirect3DDevice9* device);
 HRESULT D3D9Ex_Reset(IDirect3DDevice9* device, D3DPRESENT_PARAMETERS* parameters);
 HRESULT D3D9Ex_Check(IDirect3DDevice9* device);
+// The Ex device is in fullscreen as Windows presents it, not in the mod's
+// borderless window (see "Real fullscreen" in d3d9ex.cpp).
+bool D3D9Ex_Fullscreen();
 // What the device says of itself now (CheckDeviceState: occluded, the mode
 // changed, lost, hung), unmapped; D3D_OK for a device that is not the Ex one.
 HRESULT D3D9Ex_DeviceState(IDirect3DDevice9* device);

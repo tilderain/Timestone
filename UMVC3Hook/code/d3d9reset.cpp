@@ -319,8 +319,10 @@ void RememberActive(IDirect3DDevice9* device,
         }
     }
     g_deviceOperational = true;
+    // In a window the Ex device is only ever given a FLIPEX swapchain; in
+    // fullscreen (d3d9ex.cpp) it has the ordinary kind.
     if (D3D9Ex_IsDevice(device) && (!g_haveActive ||
-        g_effective.SwapEffect != D3DSWAPEFFECT_FLIPEX || !g_effective.Windowed))
+        (g_effective.Windowed && g_effective.SwapEffect != D3DSWAPEFFECT_FLIPEX)))
         D3D9Reset_AbortStartup("D3D9Ex device did not report a windowed FLIPEX swapchain");
     // Said when anything in it is new: a transition that changes nothing
     // (most of them, one at every game's start) remembers the same device.
@@ -950,6 +952,10 @@ void __fastcall HookApplyGraphics(void* render, uintptr_t a2, uintptr_t a3, uint
     ULONGLONG retryStart = start;
     HookLog("D3D9: native graphics transition dirty=0x%X requested=%ux%u\n",
         dirty, Field<uint32_t>(render, 0x8676E0), Field<uint32_t>(render, 0x8676E4));
+    // Written out now: a transition that hangs took its own lines with it
+    // (2026-12-20, a fullscreen toggle on a second monitor; the log sent
+    // ended before the toggle).
+    HookLogFlush();
     for (;;) {
         g_originalApplyGraphics(render, a2, a3, a4);
         if (Field<uint32_t>(render, dirtyOffset) == 0)
@@ -1627,7 +1633,10 @@ void D3D9ResetDiagnostics_LogAllThreads(const char* why)
     if (dumps.fetch_add(1) >= 4) return;
     HookLog("D3D9: thread listing (%s); game thread %lu, this thread %lu\n", why,
             g_gameThreadId.load(std::memory_order_relaxed), GetCurrentThreadId());
-    D3D9Ex_LogState();
+    // What has been injected since the last time it was said: an overlay's
+    // DLL can arrive long after start-up (2026-12-20: Discord's was on the
+    // stuck game thread's stack and in no list).
+    EnvironmentLog_Modules();
     HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
     if (snapshot != INVALID_HANDLE_VALUE) {
         // Ids first: nothing is held open while threads are stopped in turn.
@@ -1643,6 +1652,12 @@ void D3D9ResetDiagnostics_LogAllThreads(const char* why)
         for (int i = 0; i < count; ++i) LogThreadBacktrace(ids[i], "listed");
     }
     HookLog("D3D9: end of thread listing\n");
+    HookLogFlush();
+    // Last, and after the listing is on disk: this asks the device for its
+    // state, and a thread stuck inside Direct3D holds the device's lock, so
+    // the question may never be answered (2026-12-20: a listing that ended
+    // at its first line, which this was then).
+    D3D9Ex_LogState();
     HookLogFlush();
 }
 

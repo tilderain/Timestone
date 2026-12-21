@@ -1307,9 +1307,15 @@ void PrepareD3D9NativeCreate(HWND focusWindow, D3DPRESENT_PARAMETERS* parameters
 	PrepareD3D9PresentationParameters(parameters, "CreateDevice");
 }
 
+bool D3D9LogicalFullscreenRequested() { return g_borderlessPresentationRequested; }
+bool D3D9BorderlessOnly() { return g_serializeD3D9CreateDevice; }
+
 void ApplyD3D9BorderlessWindow()
 {
 	if (!g_borderlessPresentationRequested || !g_d3d9FocusWindow)
+		return;
+	// In fullscreen the window is Direct3D's to place.
+	if (D3D9Ex_Fullscreen())
 		return;
 
 	HMONITOR monitor = MonitorFromWindow(
