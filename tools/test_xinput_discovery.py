@@ -46,7 +46,6 @@ void QueryPerformanceFrequency(LARGE_INTEGER* value) { value->QuadPart = 1000; }
 void QueryPerformanceCounter(LARGE_INTEGER* value) { value->QuadPart = 0; }
 bool inMatch = false, viewing = false;
 bool Netplay_IsActive() { return inMatch; }
-bool FrameStepper_IsBattleSynchronized() { return inMatch; }
 bool Spectate_IsViewing() { return viewing; }
 bool active = true, failLibrary = false;
 uint64_t now = 100;
@@ -484,7 +483,7 @@ int main() {
     auto drop = [&](unsigned slot) { pad[0x63 + slot * 0x2E0] = 0; };
     directInputSearches = 0;
     inMatch = true;
-    press(0, true); play(); press(0, false);
+    press(0, true); press(1, true); play(); press(0, false); press(1, false);
     rawDevices.pop_back(); drop(1);
     play();
     assert(kindOf(1) == 0 && directInputSearches == 0);
@@ -496,7 +495,18 @@ int main() {
     drop(1);
     play();
     assert(kindOf(1) == 2 && directInputSearches == 2);
-    // An extra pad in a match waits until it is over. A pad that was never
+    // The other pad that was not played with since goes and comes back: with
+    // one in use it is an extra, and waits.
+    rawDevices.pop_back(); drop(1);
+    play();
+    rawDevices.push_back({(void*)0x87, RIM_TYPEHID, Desktop, Gamepad});
+    play();
+    assert(kindOf(1) == 0 && directInputSearches == 2 && padsChanged);
+    inMatch = false; play(); inMatch = true;
+    assert(kindOf(1) == 2 && !padsChanged);
+    directInputSearches = 2;
+    press(0, true); play(); press(0, false);
+    // An extra pad in an online session waits until it is over. A pad that was never
     // played with (a virtual one) does not make the new one an extra.
     rawDevices.push_back({(void*)0x83, RIM_TYPEHID, Desktop, Gamepad});
     play();

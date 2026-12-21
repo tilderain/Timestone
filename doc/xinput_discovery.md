@@ -178,11 +178,13 @@ cable. Three changes:
   after a DirectInput slot empties the worker is asked for a new list, and the
   slot searches if the list has a DirectInput pad that no slot holds. Without
   the worker the bit is left alone.
-- **An extra pad waits for the end of an online match.** While the battle is
-  synchronized (not as a spectator), a new DirectInput pad is left for later if
-  a held pad has had a button down in this match and no slot has lost its pad
+- **An extra pad waits until the player is back in the lobby.** For the whole
+  netplay session (loading, games, results and the character select between
+  them; not as a spectator) a new DirectInput pad is left for later if a held
+  pad has had a button down in the session and no pad that had one was lost
   since the last search. A player whose pad dropped out, or who has only an
-  idle virtual pad in a slot, gets the search at once.
+  idle virtual pad in a slot, gets the search at once. Until the evening of
+  2026-12-21 it waited only for the end of each game.
 - **The XInput check is answered from the list.** `0x140510220` is hooked. The
   worker's list has each pad's vendor and product id and whether its path has
   `IG_`; the product GUID's `Data1` holds the same two ids. The native WMI check

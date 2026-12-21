@@ -3,7 +3,6 @@
 #include "gameplay_hooks.h"
 #include "lag_diagnostics.h"
 #include "mk10utils.h"
-#include "framestepper.h"
 #include "netplay.h"
 #include "spectate.h"
 #include <XInput.h>
@@ -76,9 +75,9 @@ thread_local bool inDiscovery = false;
 // Nor must a DirectInput pad that is pulled. Its slot had the same bit left,
 // and that search was also what brought back a pad that only failed a read, so
 // a lost pad is looked for if the list still has it LostPadListDelayMs later
-// (a pulled one is gone from it by then, and its return is a new pad). In an
-// online match a new pad waits for the end while the player has one that
-// works: a freeze is the opponent's too.
+// (a pulled one is gone from it by then, and its return is a new pad). Online,
+// a new pad waits until the player is back in the lobby while they have one
+// that works: a freeze is the opponent's too.
 constexpr uint32_t SlotFlagsOffset = 0x68;
 constexpr uint32_t SearchDirectInput = 0x10;
 constexpr uint8_t DirectInputKind = 2;
@@ -124,8 +123,8 @@ ULONGLONG slotLostAt[XUSER_MAX_COUNT] = {}; // and when it went
 constexpr uint32_t MaxSearchRetries = 5;
 uint32_t searchRetries = 0; // since the last thing there was to look for
 uint32_t searchedSlot = 0;                  // the slot searches were last made for
-bool usedInMatch[XUSER_MAX_COUNT] = {}; // has had a button down in this online match
-bool lostInMatch = false;               // a slot lost its pad in it, and no search since
+bool usedInMatch[XUSER_MAX_COUNT] = {}; // has had a button down in this online session
+bool lostInMatch = false;               // a slot lost such a pad, and no search since
 bool lostPending = false;               // a DirectInput pad was lost at lostAt
 bool lostListing = false;               // and a listing asked for since lostListingFrom
 ULONGLONG lostAt = 0;
@@ -670,8 +669,9 @@ void RequestPadList(ULONGLONG now)
 // DirectInput pad keeps it: nothing else would look for that pad again.
 void WatchSlots(uintptr_t pad, ULONGLONG now)
 {
-    const bool match = Netplay_IsActive() && FrameStepper_IsBattleSynchronized() &&
-                       !Spectate_IsViewing();
+    // The netplay session: loading, every game, and the results and character
+    // select between them, until the player is on the way back to the lobby.
+    const bool match = Netplay_IsActive() && !Spectate_IsViewing();
     if (!match) lostInMatch = false;
     for (uint32_t slot = 0; slot < XUSER_MAX_COUNT; ++slot) {
         const uint8_t kind = SlotKind(pad, slot);
@@ -679,7 +679,7 @@ void WatchSlots(uintptr_t pad, ULONGLONG now)
         if (kind == 0 && heldKind[slot] != 0) {
             lostKind[slot] = heldKind[slot];
             slotLostAt[slot] = now;
-            lostInMatch = match;
+            if (match && usedInMatch[slot]) lostInMatch = true;
             if (heldKind[slot] == DirectInputKind && WorkerLists()) {
                 lostPending = true;
                 lostListing = false;
@@ -736,14 +736,14 @@ void ChooseSlot(uintptr_t pad, uint32_t slot)
     searchedSlot = slot;
 }
 
-// In an online match, with a pad that has been played with and none lost: a
+// In an online session, with a pad that has been played with and none lost: a
 // pad plugged in now is an extra one.
 bool NewPadCanWait()
 {
     if (lostInMatch) return false;
     for (const bool used : usedInMatch)
         if (used) return true;
-    return false; // no match, or no pad in use: it may be the one to play with
+    return false; // not online, or no pad in use: it may be the one to play with
 }
 
 // Whether a DirectInput pad that dropped out is still plugged in.
@@ -774,7 +774,7 @@ void SearchDirectInputAgain(uintptr_t pad, uint32_t slot, uint32_t& flags, ULONG
     if (padsChanged.load()) {
         if (!lostPad && NewPadCanWait()) {
             if (!waiting)
-                HookLog("Input: a DirectInput pad was plugged in; it is looked for after the match\n");
+                HookLog("Input: a DirectInput pad was plugged in; it is looked for back in the lobby\n");
             waiting = true;
         } else {
             waiting = false;
