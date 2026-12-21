@@ -1450,6 +1450,12 @@ void D3D9Ex_LogState()
             deferTextures ? 1 : 0, plainPresent ? 1 : 0);
 }
 
+HRESULT D3D9Ex_DeviceState(IDirect3DDevice9* device)
+{
+    if (!device || device != exDevice) return D3D_OK;
+    return exDevice->CheckDeviceState(deviceWindow);
+}
+
 bool D3D9Ex_IsDevice(IDirect3DDevice9* device)
 {
     return device && device == exDevice;

@@ -435,6 +435,37 @@ void EnvironmentLog_Memory(const char* when)
 
 const char* EnvironmentLog_ProcessorLine() { return g_processorLine; }
 
+void EnvironmentLog_ProcessorSpeed(char* out, size_t size)
+{
+    // PROCESSOR_POWER_INFORMATION, one per logical core (of this thread's
+    // processor group, where a machine has more than 64).
+    struct CoreSpeed { ULONG number, maxMhz, currentMhz, mhzLimit, maxIdleState, currentIdleState; };
+    using PowerInformation = LONG(WINAPI*)(int, void*, ULONG, void*, ULONG);
+    static const PowerInformation ask = [] {
+        const HMODULE module = LoadLibraryA("powrprof.dll");
+        return module ? reinterpret_cast<PowerInformation>(reinterpret_cast<void*>(
+                            GetProcAddress(module, "CallNtPowerInformation")))
+                      : nullptr;
+    }();
+    snprintf(out, size, "processor speed not known");
+    SYSTEM_INFO system = {};
+    GetSystemInfo(&system);
+    static CoreSpeed cores[256];
+    const ULONG count = system.dwNumberOfProcessors < 256 ? system.dwNumberOfProcessors : 256;
+    constexpr int kProcessorInformation = 11;
+    if (!ask || !count ||
+        ask(kProcessorInformation, nullptr, 0, cores, count * sizeof(CoreSpeed)) != 0)
+        return;
+    unsigned long long current = 0;
+    ULONG rated = 0, allowed = ~0ul;
+    for (ULONG i = 0; i < count; ++i) {
+        current += cores[i].currentMhz;
+        if (cores[i].maxMhz > rated) rated = cores[i].maxMhz;
+        if (cores[i].mhzLimit < allowed) allowed = cores[i].mhzLimit;
+    }
+    snprintf(out, size, "processor %llu of %lu MHz (allowed %lu)", current / count, rated, allowed);
+}
+
 void EnvironmentLog_Boot()
 {
     LogProcessor();

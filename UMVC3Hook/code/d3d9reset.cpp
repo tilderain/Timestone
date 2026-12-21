@@ -37,6 +37,7 @@ extern void PrepareD3D9PresentationParameters(D3DPRESENT_PARAMETERS*, const char
 extern void PrepareD3D9NativeCreate(HWND, D3DPRESENT_PARAMETERS*);
 extern void ApplyD3D9BorderlessWindow();
 #include "environment_log.h"
+#include "driver_vsync_check.h"
 
 namespace {
 
@@ -257,6 +258,7 @@ bool CreateRendererDevice(void* app)
     ApplyD3D9BorderlessWindow();
     LogDisplay(g_effective);
     EnvironmentLog_Modules();
+    DriverVsyncCheck_Log();
     // Publish completion ONLY after ownership and the Reset hook are ready.
     // The original dispatcher still handles its remaining window/cursor work.
     InterlockedExchange(&Field<LONG>(app, 0x2AC4), 0);

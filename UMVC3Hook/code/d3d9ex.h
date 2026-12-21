@@ -13,6 +13,9 @@ HRESULT D3D9Ex_Create(UINT adapter, D3DDEVTYPE type, HWND window, DWORD behavior
 bool D3D9Ex_IsDevice(IDirect3DDevice9* device);
 HRESULT D3D9Ex_Reset(IDirect3DDevice9* device, D3DPRESENT_PARAMETERS* parameters);
 HRESULT D3D9Ex_Check(IDirect3DDevice9* device);
+// What the device says of itself now (CheckDeviceState: occluded, the mode
+// changed, lost, hung), unmapped; D3D_OK for a device that is not the Ex one.
+HRESULT D3D9Ex_DeviceState(IDirect3DDevice9* device);
 // One log line of what the Ex backend was doing, written when a Direct3D call
 // has failed: the game treats any such failure as fatal.
 void D3D9Ex_LogState();

@@ -12,6 +12,12 @@ void EnvironmentLog_Boot();
 // memory), for the crash report. Only reads a buffer filled at start-up.
 const char* EnvironmentLog_ProcessorLine();
 
+// How fast the processor is running now, as "processor 2100 of 2300 MHz
+// (allowed 2300)": the mean over its cores, their rated speed, and the lowest
+// speed any core is being held to (below the rated one when the system is
+// throttling it for heat or power). One system call; not for every frame.
+void EnvironmentLog_ProcessorSpeed(char* out, size_t size);
+
 // The DLLs in the process that are neither Windows' own nor the game's:
 // overlays, injectors, other mods. Written only when the list differs from
 // the one last written, so it can be called wherever something may have been
