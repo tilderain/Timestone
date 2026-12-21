@@ -174,6 +174,10 @@ BufferStats bufferStats;
 std::atomic<bool> betweenPresentTries {false};
 std::atomic<unsigned> presentCalls {0}, presentsStillDrawing {0}, buffersStagedEver {0};
 std::atomic<HRESULT> lastPresentResult {D3D_OK};
+// Present found the device hung or lost and no ResetEx has succeeded since.
+// While it is set D3D9Ex_Check asks for a reset even if the device says it is
+// fine, so the rebuild Present asked for cannot skip its Reset.
+std::atomic<bool> resetOwed {false};
 // Switches back to what 0.6.3 did, for finding which change since then a
 // driver objects to (2026-11-21: a vertex buffer Lock failing with E_FAIL on
 // one NVIDIA machine from 0.6.4 on, 0.6.3 being fine there).
@@ -1289,6 +1293,53 @@ HRESULT WINAPI PresentFrame(IDirect3DDevice9* device, const RECT* src, const REC
             modeChangePresents = 0;
         }
     }
+    // A hung device (Windows reset the display driver under the game), or one
+    // Present calls lost or not reset: only a ResetEx brings it back, so the
+    // game is told the device is lost and rebuilds, as for a mode change
+    // (D3D9Ex_Check asks for the reset). Before this the game closed
+    // (2026-12-17 and 2026-12-19: two sessions hung, both in the first frames
+    // of a rematch; lost and not reset have not been seen). It still closes,
+    // through Check below, when the reset did not cure it, when the game has
+    // not rebuilt after 120 more presents, or when it happens again within
+    // ten seconds of the device working.
+    {
+        static double lostSince = 0.0;    // 0: the device is working
+        static double lastLossOver = 0.0; // 0: it always has
+        static unsigned lostPresents = 0;
+        const double tick = NowMs();
+        if (result == D3DERR_DEVICEHUNG || result == D3DERR_DEVICELOST ||
+            result == D3DERR_DEVICENOTRESET) {
+            bool recover;
+            if (lostSince == 0.0) {
+                recover = lastLossOver == 0.0 || tick - lastLossOver >= 10000.0;
+                if (recover)
+                    HookLog("D3D9Ex: Present reports a %s device (0x%08X); asking the game for a rebuild\n",
+                            result == D3DERR_DEVICEHUNG ? "hung" : "lost", (unsigned)result);
+                else
+                    HookLog("D3D9Ex: Present reports a %s device (0x%08X) again, %.0f ms after the last time ended\n",
+                            result == D3DERR_DEVICEHUNG ? "hung" : "lost", (unsigned)result,
+                            tick - lastLossOver);
+                D3D9Ex_LogState();
+                EnvironmentLog_Memory("device hung or lost");
+                lostSince = tick;
+                lostPresents = 0;
+                resetOwed.store(true);
+            } else {
+                const bool wasReset = !resetOwed.load();
+                recover = !wasReset && ++lostPresents <= 120;
+                if (!recover)
+                    HookLog("D3D9Ex: the device is still not working %.0f ms on (0x%08X, %s)\n",
+                            tick - lostSince, (unsigned)result,
+                            wasReset ? "after a reset that succeeded" : "the game has not rebuilt");
+            }
+            if (recover) return D3DERR_DEVICELOST;
+        } else if (lostSince != 0.0) {
+            HookLog("D3D9Ex: the device works again %.0f ms after Present first failed (0x%08X)\n",
+                    tick - lostSince, (unsigned)result);
+            lostSince = 0.0;
+            lastLossOver = tick;
+        }
+    }
     // A Present that fails for want of memory, or is refused, loses that
     // picture and nothing else: the game and the match go on, and the next
     // one may well be taken (2026-11-26: one out-of-memory failure closed the
@@ -1633,7 +1684,10 @@ HRESULT D3D9Ex_Reset(IDirect3DDevice9* device, D3DPRESENT_PARAMETERS* parameters
 {
     if (!D3D9Ex_IsDevice(device)) return D3DERR_INVALIDCALL;
     const HRESULT result = exDevice->ResetEx(parameters, nullptr);
-    if (result == D3D_OK) Check(exDevice->SetMaximumFrameLatency(1), "restore maximum frame latency");
+    if (result == D3D_OK) {
+        resetOwed.store(false);
+        Check(exDevice->SetMaximumFrameLatency(1), "restore maximum frame latency");
+    }
     return result;
 }
 
@@ -1643,5 +1697,10 @@ HRESULT D3D9Ex_Check(IDirect3DDevice9* device)
     const HRESULT result = exDevice->CheckDeviceState(deviceWindow);
     if (result == S_PRESENT_OCCLUDED) return D3D_OK;
     if (result == S_PRESENT_MODE_CHANGED) return D3DERR_DEVICENOTRESET;
+    // A hung device comes back with a reset, and so does one Present called
+    // lost or not reset whatever the device says of itself now (PresentFrame
+    // asks the game for the rebuild).
+    if (result == D3DERR_DEVICEHUNG) return D3DERR_DEVICENOTRESET;
+    if (result == D3D_OK && resetOwed.load()) return D3DERR_DEVICENOTRESET;
     return result;
 }
