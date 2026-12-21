@@ -42,6 +42,7 @@
 #include "code/d3d9reset.h"
 #include "code/shader_constants.h"
 #include "code/d3d9ex.h"
+#include "code/method_hook.h"
 #include "code/frame_pacing.h"
 #include "code/mod_heap.h"
 #include "code/exception.h"
@@ -1888,12 +1889,9 @@ static void InstallD3D9CreateDeviceHook(IDirect3D9* d3d9)
 		return;
 
 	if (!g_originalD3D9GetAdapterModeCount && vtable[6]) {
-		void* modeCountTarget = vtable[6];
-		MH_STATUS modeCountStatus = MH_CreateHook(
-			modeCountTarget, (LPVOID)&HookD3D9GetAdapterModeCount,
+		MH_STATUS modeCountStatus = MethodHook_Create(
+			vtable, 6, (LPVOID)&HookD3D9GetAdapterModeCount,
 			(LPVOID*)&g_originalD3D9GetAdapterModeCount);
-		if (modeCountStatus == MH_OK)
-			modeCountStatus = MH_EnableHook(modeCountTarget);
 		if (modeCountStatus != MH_OK && modeCountStatus != MH_ERROR_ENABLED) {
 			HookLog("D3D9: failed to hook IDirect3D9::GetAdapterModeCount (%d)\n",
 				modeCountStatus);
@@ -1903,18 +1901,11 @@ static void InstallD3D9CreateDeviceHook(IDirect3D9* d3d9)
 	if (g_originalD3D9CreateDevice || !vtable[16])
 		return;
 
-	void* target = vtable[16];
-	MH_STATUS status = MH_CreateHook(
-		target, (LPVOID)&HookD3D9CreateDevice,
+	MH_STATUS status = MethodHook_Create(
+		vtable, 16, (LPVOID)&HookD3D9CreateDevice,
 		(LPVOID*)&g_originalD3D9CreateDevice);
-	if (status != MH_OK) {
-		HookLog("D3D9: failed to hook IDirect3D9::CreateDevice (%d)\n", status);
-		return;
-	}
-
-	status = MH_EnableHook(target);
 	if (status != MH_OK && status != MH_ERROR_ENABLED) {
-		HookLog("D3D9: failed to enable IDirect3D9::CreateDevice (%d)\n", status);
+		HookLog("D3D9: failed to hook IDirect3D9::CreateDevice (%d)\n", status);
 		return;
 	}
 
@@ -1953,8 +1944,9 @@ static void InstallD3D9Hooks()
 	}
 	if (status != MH_OK && status != MH_ERROR_ALREADY_CREATED &&
 		status != MH_ERROR_ENABLED) {
+		// The probe below still reaches the interface's vtable, which is all
+		// the device hooks need (on ARM64EC the export can be Arm code).
 		HookLog("D3D9: failed to hook Direct3DCreate9 (%d)\n", status);
-		return;
 	}
 
 	// Install the COM method hook before the game creates its first device.

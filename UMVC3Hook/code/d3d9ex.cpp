@@ -9,6 +9,7 @@
 #include "sprite_write_patch.h"
 #include "../IniSafe.h"
 #include "../kiero/minhook/include/MinHook.h"
+#include "method_hook.h"
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
@@ -1371,12 +1372,21 @@ HRESULT WINAPI PresentFrame(IDirect3DDevice9* device, const RECT* src, const REC
     return result;
 }
 
-struct Hook { void* target; void* detour; void** original; };
+// A COM method gives its vtable and slot, so that it can be hooked there
+// where Direct3D is native Arm code (see method_hook.h).
+struct Hook { void* target; void* detour; void** original; void** vtable = nullptr; size_t slot = 0; };
 bool Install(const Hook* hooks, size_t count)
 {
     size_t created = 0;
     MH_STATUS status = MH_OK;
     for (size_t i = 0; i < count; ++i) {
+        if (hooks[i].vtable) {
+            status = MethodHook_Create(hooks[i].vtable, hooks[i].slot, hooks[i].detour,
+                                       hooks[i].original, true);
+            if (status != MH_OK) break;
+            ++created;
+            continue;
+        }
         status = MH_CreateHook(hooks[i].target, hooks[i].detour, hooks[i].original);
         if (status != MH_OK) break;
         ++created;
@@ -1385,10 +1395,8 @@ bool Install(const Hook* hooks, size_t count)
     }
     if (status == MH_OK) status = MH_ApplyQueued();
     if (status == MH_OK) return true;
-    for (size_t i = 0; i < created; ++i) {
-        MH_DisableHook(hooks[i].target);
-        MH_RemoveHook(hooks[i].target);
-    }
+    for (size_t i = 0; i < created; ++i)
+        MethodHook_Remove(hooks[i].target);
     HookLog("D3D9Ex: hook installation failed status=%d\n", (int)status);
     return false;
 }
@@ -1625,10 +1633,10 @@ HRESULT D3D9Ex_Create(UINT adapter, D3DDEVTYPE type, HWND window, DWORD behavior
     deviceWindow = parameters->hDeviceWindow ? parameters->hDeviceWindow : window;
     auto** vtable = *reinterpret_cast<void***>(device);
     const Hook hooks[] = {
-        {vtable[26], (void*)CreateVertex, (void**)&originalVertexCreate},
-        {vtable[27], (void*)CreateIndex, (void**)&originalIndexCreate},
-        {vtable[17], (void*)PresentFrame, (void**)&originalPresent},
-        {vtable[65], (void*)SetTexture, (void**)&originalSetTexture},
+        {vtable[26], (void*)CreateVertex, (void**)&originalVertexCreate, vtable, 26},
+        {vtable[27], (void*)CreateIndex, (void**)&originalIndexCreate, vtable, 27},
+        {vtable[17], (void*)PresentFrame, (void**)&originalPresent, vtable, 17},
+        {vtable[65], (void*)SetTexture, (void**)&originalSetTexture, vtable, 65},
     };
     if (!Install(hooks, sizeof(hooks) / sizeof(hooks[0]))) {
         exDevice = nullptr;
@@ -1654,14 +1662,21 @@ HRESULT D3D9Ex_Create(UINT adapter, D3DDEVTYPE type, HWND window, DWORD behavior
             // shared one is entered through the vertex hook for both.
             const bool oneLock = ib[11] == vb[11], oneUnlock = ib[12] == vb[12];
             Hook locks[4] = {
-                {vb[11], (void*)ShadowLock<0>::Lock, (void**)&ShadowLock<0>::originalLock},
-                {vb[12], (void*)ShadowLock<0>::Unlock, (void**)&ShadowLock<0>::originalUnlock},
+                {vb[11], (void*)ShadowLock<0>::Lock, (void**)&ShadowLock<0>::originalLock, vb, 11},
+                {vb[12], (void*)ShadowLock<0>::Unlock, (void**)&ShadowLock<0>::originalUnlock, vb, 12},
             };
             size_t count = 2;
+            // A vtable hook (Arm code) covers one vtable only, so a shared
+            // function is pointed at the vertex hook in the index vtable too.
+            const bool slots = MethodHook_IsArmCode(vb[11]);
             if (!oneLock)
-                locks[count++] = {ib[11], (void*)ShadowLock<1>::Lock, (void**)&ShadowLock<1>::originalLock};
+                locks[count++] = {ib[11], (void*)ShadowLock<1>::Lock, (void**)&ShadowLock<1>::originalLock, ib, 11};
+            else if (slots)
+                locks[count++] = {ib[11], (void*)ShadowLock<0>::Lock, (void**)&ShadowLock<0>::originalLock, ib, 11};
             if (!oneUnlock)
-                locks[count++] = {ib[12], (void*)ShadowLock<1>::Unlock, (void**)&ShadowLock<1>::originalUnlock};
+                locks[count++] = {ib[12], (void*)ShadowLock<1>::Unlock, (void**)&ShadowLock<1>::originalUnlock, ib, 12};
+            else if (slots)
+                locks[count++] = {ib[12], (void*)ShadowLock<0>::Unlock, (void**)&ShadowLock<0>::originalUnlock, ib, 12};
             hooked = Install(locks, count);
             // The copy up at unlock calls an index buffer's originals by kind.
             if (hooked && oneLock) ShadowLock<1>::originalLock = ShadowLock<0>::originalLock;
