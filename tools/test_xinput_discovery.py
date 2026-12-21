@@ -26,17 +26,26 @@ using LPCSTR = const char*;
 using SRWLOCK = bool;
 #define SRWLOCK_INIT false
 constexpr DWORD XUSER_MAX_COUNT = 4, XINPUT_FLAG_GAMEPAD = 1;
+struct GUID { uint32_t Data1; uint16_t Data2, Data3; uint8_t Data4[8]; };
+using std::memcmp;
+struct LARGE_INTEGER { int64_t QuadPart; };
 constexpr DWORD ERROR_SUCCESS = 0, ERROR_DEVICE_NOT_CONNECTED = 1167;
 constexpr DWORD WAIT_OBJECT_0 = 0, INFINITE = 0xffffffff;
 constexpr int FALSE = 0, MH_OK = 0;
 constexpr int GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS = 4, GET_MODULE_HANDLE_EX_FLAG_PIN = 1;
 struct XINPUT_STATE { DWORD dwPacketNumber; uint8_t Gamepad[12]; };
 struct XINPUT_CAPABILITIES { uint8_t Type, SubType; uint16_t Flags; uint8_t rest[16]; };
-enum class LagMetric { XInputState, PadDetect, XInputDiscoveryState, XInputDiscoveryCaps };
+enum class LagMetric { InputWmi, XInputState, PadDetect, XInputDiscoveryState, XInputDiscoveryCaps };
 constexpr bool LAG_BACKEND_TIMING_ENABLED = TIMING_VALUE;
 struct LagDiagnosticScope { explicit LagDiagnosticScope(LagMetric) {} };
 uint64_t LagDiagnostics_Begin(LagMetric) { return 1; }
 void LagDiagnostics_End(LagMetric, uint64_t) {}
+void QueryPerformanceFrequency(LARGE_INTEGER* value) { value->QuadPart = 1000; }
+void QueryPerformanceCounter(LARGE_INTEGER* value) { value->QuadPart = 0; }
+bool inMatch = false, viewing = false;
+bool Netplay_IsActive() { return inMatch; }
+bool FrameStepper_IsBattleSynchronized() { return inMatch; }
+bool Spectate_IsViewing() { return viewing; }
 bool active = true, failLibrary = false;
 uint64_t now = 100;
 int wakes = 0, waits = 0, nativeReads = 0, nativeCaps = 0, nativeDetects = 0;
@@ -79,7 +88,8 @@ struct RID_DEVICE_INFO {
 };
 constexpr const wchar_t* PlainName = L"\\\\?\\HID#VID_054C&PID_09CC&MI_03#8&1&0&0000#{guid}";
 constexpr const wchar_t* XInputName = L"\\\\?\\HID#VID_0C12&PID_08F1&IG_00#8&1&0&0000#{guid}";
-struct RawDevice { HANDLE handle; DWORD type; uint16_t page, usage; const wchar_t* name = PlainName; };
+struct RawDevice { HANDLE handle; DWORD type; uint16_t page, usage; const wchar_t* name = PlainName;
+                   DWORD vendor = 0x054C, product = 0x09CC; };
 constexpr uint16_t Desktop = 1, Joystick = 4, Gamepad = 5, Consumer = 12;
 // A mouse and a headset's volume keys: neither is a pad.
 std::vector<RawDevice> rawDevices{{(void*)0x10, RIM_TYPEMOUSE, Desktop, 2},
@@ -99,6 +109,7 @@ UINT GetRawInputDeviceInfoW(HANDLE handle, UINT command, void* data, UINT* size)
         if (device.handle != handle) continue;
         if (command == RIDI_DEVICENAME) { // Characters, not bytes.
             const UINT length = (UINT)std::wcslen(device.name) + 1;
+            if (!device.name[0]) return (UINT)-1; // a path that cannot be read
             if (*size < length) { *size = length; return (UINT)-1; }
             std::wmemcpy(static_cast<wchar_t*>(data), device.name, length);
             return length;
@@ -108,6 +119,8 @@ UINT GetRawInputDeviceInfoW(HANDLE handle, UINT command, void* data, UINT* size)
         info.dwType = device.type;
         info.hid.usUsagePage = device.page;
         info.hid.usUsage = device.usage;
+        info.hid.dwVendorId = device.vendor;
+        info.hid.dwProductId = device.product;
         return sizeof(RID_DEVICE_INFO);
     }
     return (UINT)-1;
@@ -185,6 +198,8 @@ void reset() {
     wakeEvent = (void*)1;
     padListRequested = false; padsChanged = false; lastPadListRequest = now;
     rescanRequested = false; newPadUnsearched = false;
+    lostPending = lostListing = lostInMatch = inMatch = viewing = false;
+    std::memset(heldKind, 0, sizeof(heldKind));
 }
 void runWorker() {
     workerStatus = WorkerStatus::Starting;
@@ -336,6 +351,7 @@ int main() {
     findDirectInputPad = false;
     assert(flagsOf(2) == 0x08);
     pad[0x63] = 0;
+    std::memset(heldKind, 0, sizeof(heldKind));
     // A pad pulled leaves nothing new to find.
     clearBits();
     rawDevices.pop_back();
@@ -411,8 +427,8 @@ int main() {
     pull(0);
     play();
     assert(kindOf(0) == 0 && directInputSearches == 0);
-    // An XInput pad and a DirectInput pad plugged together: both are found, with
-    // one more search after the DirectInput pad for another plugged with it.
+    // An XInput pad and a DirectInput pad plugged together: both are found with
+    // one search.
     connectedUsers = 1;
     directInputPadThere = true;
     rawDevices = {{(void*)0x80, RIM_TYPEHID, Desktop, Gamepad, XInputName},
@@ -426,7 +442,75 @@ int main() {
     directInputPadThere = false;
     assert(kindOf(0) == 4 && kindOf(1) == 2 && directInputSearches == 1);
     play();
-    assert(kindOf(2) == 0 && directInputSearches == 2);
+    assert(kindOf(2) == 0 && directInputSearches == 1);
+    // The DirectInput pad is pulled: nothing to search for. Plugged back in, in
+    // an online match, it is found with one search although the XInput pad of
+    // slot 0 has been played with: the player lost a pad.
+    auto press = [&](unsigned slot, bool down) { pad[0x1BC + slot * 0x2E0] = down; };
+    auto drop = [&](unsigned slot) { pad[0x63 + slot * 0x2E0] = 0; };
+    directInputSearches = 0;
+    inMatch = true;
+    press(0, true); play(); press(0, false);
+    rawDevices.pop_back(); drop(1);
+    play();
+    assert(kindOf(1) == 0 && directInputSearches == 0);
+    rawDevices.push_back({(void*)0x82, RIM_TYPEHID, Desktop, Gamepad});
+    directInputPadThere = true;
+    play();
+    assert(kindOf(1) == 2 && directInputSearches == 1);
+    // It fails a read and stays plugged in: one search brings it back.
+    drop(1);
+    play();
+    assert(kindOf(1) == 2 && directInputSearches == 2);
+    // An extra pad in a match waits until it is over. A pad that was never
+    // played with (a virtual one) does not make the new one an extra.
+    rawDevices.push_back({(void*)0x83, RIM_TYPEHID, Desktop, Gamepad});
+    play();
+    assert(kindOf(2) == 0 && directInputSearches == 2 && padsChanged);
+    inMatch = false;
+    play();
+    assert(kindOf(2) == 2 && directInputSearches == 3 && !padsChanged);
+    rawDevices.pop_back(); drop(2);
+    play();
+    inMatch = true;
+    play();
+    directInputSearches = 0;
+    lostInMatch = false;
+    rawDevices.push_back({(void*)0x84, RIM_TYPEHID, Desktop, Gamepad});
+    play();
+    assert(kindOf(2) == 2 && directInputSearches == 1);
+    inMatch = false;
+    // Two plugged at once: the search that finds the first asks for another.
+    rawDevices = {{(void*)0x80, RIM_TYPEHID, Desktop, Gamepad, XInputName}};
+    drop(1); drop(2);
+    play();
+    directInputSearches = 0;
+    rawDevices.push_back({(void*)0x85, RIM_TYPEHID, Desktop, Gamepad});
+    rawDevices.push_back({(void*)0x86, RIM_TYPEHID, Desktop, Gamepad});
+    play();
+    assert(kindOf(1) == 2 && kindOf(2) == 2 && kindOf(3) == 0 && directInputSearches == 2);
+    directInputPadThere = false;
+    // Which of them XInput has, from the list. The game's own check (WMI) is
+    // asked only when the list cannot say.
+    static int windowsChecks = 0;
+    originalXInputCheck = [](const GUID*) { ++windowsChecks; return 7; };
+    auto product = [](uint32_t vendor, uint32_t id) {
+        return GUID{vendor | id << 16, 0, 0, {0, 0, 'P', 'I', 'D', 'V', 'I', 'D'}};
+    };
+    rawDevices = {{(void*)0x90, RIM_TYPEHID, Desktop, Gamepad, XInputName, 0x0C12, 0x08F1},
+                  {(void*)0x91, RIM_TYPEHID, Desktop, Gamepad},
+                  {(void*)0x92, RIM_TYPEHID, Desktop, Gamepad, L"", 0x1234, 0x5678}};
+    padListRequested = true;
+    runWorker();
+    const GUID stick = product(0x0C12, 0x08F1), ps4 = product(0x054C, 0x09CC),
+               unread = product(0x1234, 0x5678), absent = product(0x1111, 0x2222);
+    GUID odd = ps4;
+    odd.Data4[7] = 0;
+    assert(XInputCheck(&stick) == 1 && XInputCheck(&ps4) == 0 && windowsChecks == 0);
+    assert(XInputCheck(&unread) == 7 && XInputCheck(&absent) == 7 && XInputCheck(&odd) == 7);
+    assert(windowsChecks == 3);
+    active = false;
+    assert(XInputCheck(&ps4) == 7 && windowsChecks == 4);
     originalDetect = NativeDetect;
     connectedUsers = 1;
     expectedFlags = 0x18;
@@ -457,6 +541,7 @@ class XInputDiscoveryTests(unittest.TestCase):
         self.assertIn("XInputDiscovery_Init();", hooks)
         self.assertNotIn("EnableHook(0x140514950", hooks)
         self.assertNotIn("EnableHook(0x1409981c1", hooks)
+        self.assertNotIn("EnableHook(0x140510220", hooks)
         self.assertIn("XInputDiscovery_Stop();", (ROOT / "UMVC3Hook/code/rollback.cpp").read_text())
         self.assertIn("XInputDiscovery_Stop();", (ROOT / "UMVC3Hook/dllmain.cpp").read_text())
 

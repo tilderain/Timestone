@@ -30,6 +30,7 @@ Metrics:
 - `dinput_find`: native DirectInput enumeration/setup, 0x140513F10.
 - `input_wmi`: WMI-based XInput exclusion during DirectInput enumeration,
   0x140510220. The native routine scans Win32_PNPEntity; it is not cached.
+  Checks answered from the pad list (`xinput_discovery.cpp`) are not counted.
 - `dinput_read`: active kind-2 slot polling, including Poll/Acquire/GetDeviceState.
   This is a branch-level timer, not yet a separate timer for each COM call.
 - `render_worker_wait`: sRender::sync in parallel-render mode, 0x140541030.

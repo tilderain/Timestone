@@ -27,7 +27,8 @@ Ghidra, `umvc3.exe.unpacked.exe`, port 8192, preferred base `0x140000000`:
 
 ## Behavior
 
-Three gameplay-owned detours wrap redetection and the two game import thunks.
+Four gameplay-owned detours wrap redetection, the two game import thunks and
+the XInput check of the DirectInput search.
 The existing redetection/state timing hooks moved into this module to avoid
 duplicate MinHook ownership. The existing capability-wrapper timing remains.
 
@@ -55,7 +56,7 @@ The underlying backend can still serialize queries across different users.
 ## Lifecycle And Failure
 
 The worker starts during hook installation, but makes no controller queries
-until mod gameplay requests discovery. All three hooks are created before any
+until mod gameplay requests discovery. All four hooks are created before any
 are queued. Backend/event/thread initialization failures retain native behavior.
 The ASI is pinned before worker creation. Stop only signals an atomic state and
 event; it never joins a possibly blocked driver call under the loader lock.
@@ -136,9 +137,9 @@ slot became the lowest empty one):
   the asking slot and into the call's own flags. Native searches DirectInput
   once and clears the bit again if nothing is found.
 - When a search with the bit ends with the slot holding a DirectInput device
-  (kind 2), the slot that is now the lowest empty one gets the bit as well, for
-  a second pad plugged at the same moment. That search finds nothing and ends
-  the chain.
+  (kind 2) and the list has another that no slot holds, the slot that is now
+  the lowest empty one gets the bit as well, for a second pad plugged at the
+  same moment.
 
 With the worker unavailable (XInput backend failed to load) nothing lists and
 the behaviour is the vanilla one. The log says `Input: controller rescan; pad
@@ -165,8 +166,37 @@ fills the slot that was to look for a new DirectInput pad, the next empty slot
 gets the bit. The lobby's `XInputDiscovery_RequestRescan` still asks for a
 search whatever the list says.
 
-A DirectInput pad still costs a search when it is plugged and when it is
-pulled, on the game thread.
+## DirectInput pads: fewer and cheaper searches (2026-12-21)
+
+A search stops the game, and in an online match the opponent with it: 0.3 s is
+about 18 frames, and rollback covers 8. Anyone could do that on purpose with a
+cable. Three changes:
+
+- **A pulled DirectInput pad costs none.** Its slot had the same leftover bit,
+  which is now cleared while the slot holds the pad. That search was also what
+  brought back a pad that failed a read without leaving the machine, so 300 ms
+  after a DirectInput slot empties the worker is asked for a new list, and the
+  slot searches if the list has a DirectInput pad that no slot holds. Without
+  the worker the bit is left alone.
+- **An extra pad waits for the end of an online match.** While the battle is
+  synchronized (not as a spectator), a new DirectInput pad is left for later if
+  a held pad has had a button down in this match and no slot has lost its pad
+  since the last search. A player whose pad dropped out, or who has only an
+  idle virtual pad in a slot, gets the search at once.
+- **The XInput check is answered from the list.** `0x140510220` is hooked. The
+  worker's list has each pad's vendor and product id and whether its path has
+  `IG_`; the product GUID's `Data1` holds the same two ids. The native WMI check
+  still runs when the GUID is not of the `PIDVID` form, the pad is not listed,
+  or its path could not be read.
+
+After a search that found a DirectInput pad, the next slot now searches only if
+the list has another one that no slot holds.
+
+What is left on the game thread is `EnumDevices` and opening the pad. The log
+gives the cost of each search (first 16): `Input: the DirectInput search for pad
+slot N took X ms (A checks answered from the pad list, B by Windows in Y ms) and
+found ...`. How the 0.3 s divides was not measured before this. Mock-tested; not
+run with a controller.
 
 ## Diagnostics And Validation
 

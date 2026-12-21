@@ -3,6 +3,9 @@
 #include "gameplay_hooks.h"
 #include "lag_diagnostics.h"
 #include "mk10utils.h"
+#include "framestepper.h"
+#include "netplay.h"
+#include "spectate.h"
 #include <XInput.h>
 #include <atomic>
 #include <cstdio>
@@ -14,9 +17,11 @@ namespace {
 using StateFn = DWORD(WINAPI*)(DWORD, XINPUT_STATE*);
 using CapsFn = DWORD(WINAPI*)(DWORD, DWORD, XINPUT_CAPABILITIES*);
 using DetectFn = uint8_t(__fastcall*)(uintptr_t, uint32_t, uint32_t);
+using XInputCheckFn = int(__fastcall*)(const GUID*);
 StateFn originalState = nullptr;
 CapsFn originalCaps = nullptr;
 DetectFn originalDetect = nullptr;
+XInputCheckFn originalXInputCheck = nullptr;
 
 enum class WorkerStatus { Starting, Ready, Failed, Stopped };
 std::atomic<WorkerStatus> workerStatus{WorkerStatus::Starting};
@@ -66,6 +71,13 @@ thread_local bool inDiscovery = false;
 // pull of one froze the game twice for 0.3 s, one second apart: once for the
 // bit its slot still had (a search that ends with an XInput pad leaves the bit
 // set, and it is spent when the pad goes), once for the change in the list.
+//
+// Nor must a DirectInput pad that is pulled. Its slot had the same bit left,
+// and that search was also what brought back a pad that only failed a read, so
+// a lost pad is looked for if the list still has it LostPadListDelayMs later
+// (a pulled one is gone from it by then, and its return is a new pad). In an
+// online match a new pad waits for the end while the player has one that
+// works: a freeze is the opponent's too.
 constexpr uint32_t SlotFlagsOffset = 0x68;
 constexpr uint32_t SearchDirectInput = 0x10;
 constexpr uint8_t DirectInputKind = 2;
@@ -77,20 +89,63 @@ std::atomic<bool> rescanRequested{false};  // the lobby asks for a search whatev
 ULONGLONG lastPadListRequest = 0;          // game thread only
 bool newPadUnsearched = false;             // game thread only: padsChanged taken, not yet looked for
 
+// The joysticks and gamepads of the last listing. The worker writes them, and
+// IsXInputProduct below reads them on the game thread.
+struct ListedPad {
+    HANDLE device;
+    uint32_t product; // vendor id, product id << 16: Data1 of a DirectInput product GUID
+    bool named;       // its device path could be read
+    bool xinput;      // and has the mark of an XInput pad
+};
+constexpr UINT MaxListed = 128;
+SRWLOCK listLock = SRWLOCK_INIT;
+ListedPad listedPads[MaxListed];
+UINT listedPadCount = 0;
+std::atomic<int> listedForDirectInput{-1}; // of those, not XInput's; -1: not known
+std::atomic<uint32_t> listings{0};         // how many listings are done
+
+// Game thread only: what the slots held when they were last looked at.
+constexpr uint32_t SlotButtonsOffset = 0x1BC;
+constexpr ULONGLONG LostPadListDelayMs = 300;
+uint8_t heldKind[XUSER_MAX_COUNT] = {};
+bool usedInMatch[XUSER_MAX_COUNT] = {}; // has had a button down in this online match
+bool lostInMatch = false;               // a slot lost its pad in it, and no search since
+bool lostPending = false;               // a DirectInput pad was lost at lostAt
+bool lostListing = false;               // and a listing asked for since lostListingFrom
+ULONGLONG lostAt = 0;
+uint32_t lostListingFrom = 0;
+
+// What the checks of one search cost, for the log.
+unsigned checksFromList = 0, checksFromWindows = 0;
+double windowsCheckMs = 0.0;
+
+double NowMs()
+{
+    static double toMs = 0.0;
+    LARGE_INTEGER value;
+    if (toMs == 0.0) {
+        QueryPerformanceFrequency(&value);
+        toMs = 1000.0 / static_cast<double>(value.QuadPart);
+    }
+    QueryPerformanceCounter(&value);
+    return static_cast<double>(value.QuadPart) * toMs;
+}
+
 // Worker only. XInput pads have "IG_" in their device path. The game's own
 // DirectInput search leaves those out (0x140510220 looks for the same mark).
 // A path that cannot be read counts as a pad DirectInput may have.
-bool IsXInputDevice(HANDLE device)
+void ReadPadPath(ListedPad& pad)
 {
     wchar_t path[512] = {};
     UINT size = static_cast<UINT>(std::size(path)); // characters for this query
-    const UINT got = GetRawInputDeviceInfoW(device, RIDI_DEVICENAME, path, &size);
-    if (got == 0 || got == static_cast<UINT>(-1)) return false;
+    const UINT got = GetRawInputDeviceInfoW(pad.device, RIDI_DEVICENAME, path, &size);
+    pad.named = got != 0 && got != static_cast<UINT>(-1);
+    pad.xinput = false;
+    if (!pad.named) return;
     path[std::size(path) - 1] = 0;
     for (const wchar_t* at = path; *at; ++at)
         if ((at[0] == L'I' || at[0] == L'i') && (at[1] == L'G' || at[1] == L'g') && at[2] == L'_')
-            return true;
-    return false;
+            pad.xinput = true;
 }
 
 // Worker only. True when there is a joystick or gamepad for DirectInput that
@@ -99,21 +154,21 @@ bool IsXInputDevice(HANDLE device)
 bool NewDirectInputPad()
 {
     static bool known = false;
-    static RAWINPUTDEVICELIST devices[128];
-    static HANDLE pads[std::size(devices)];
-    static HANDLE lastPads[std::size(devices)];
-    static UINT lastPadCount = 0;
+    static RAWINPUTDEVICELIST devices[MaxListed];
+    static ListedPad pads[MaxListed];
     static UINT lastOverflow = 0;
-    UINT count = static_cast<UINT>(std::size(devices));
+    UINT count = MaxListed;
     const UINT listed = GetRawInputDeviceList(devices, &count, sizeof(RAWINPUTDEVICELIST));
     bool found = false;
     if (listed == static_cast<UINT>(-1)) {
         // More than fit: count now holds how many there are, of any kind.
         found = count != lastOverflow;
         lastOverflow = count;
+        listedForDirectInput.store(-1);
     } else {
         lastOverflow = 0;
         UINT padCount = 0;
+        int forDirectInput = 0;
         for (UINT i = 0; i < listed; ++i) {
             if (devices[i].dwType != RIM_TYPEHID) continue;
             RID_DEVICE_INFO info{};
@@ -125,23 +180,85 @@ bool NewDirectInputPad()
             // mouse receiver is not something DirectInput would hand the game.
             if (info.hid.usUsagePage != 1 || (info.hid.usUsage != 4 && info.hid.usUsage != 5))
                 continue;
+            ListedPad& pad = pads[padCount++];
+            pad = {devices[i].hDevice,
+                   (info.hid.dwVendorId & 0xFFFF) | (info.hid.dwProductId << 16), false, false};
             // Handles are not reused at once, so a pad pulled and put back
-            // is a new one even when the count is the same.
-            const HANDLE pad = devices[i].hDevice;
+            // is a new one even when the count is the same. Only this thread
+            // writes the list, so it reads it without the lock.
             bool seen = false;
-            for (UINT last = 0; last < lastPadCount && !seen; ++last)
-                seen = lastPads[last] == pad;
-            if (!seen && !IsXInputDevice(pad))
-                found = true;
-            pads[padCount++] = pad;
+            for (UINT last = 0; last < listedPadCount && !seen; ++last)
+                if (listedPads[last].device == pad.device && listedPads[last].named) {
+                    pad = listedPads[last];
+                    seen = true;
+                }
+            if (!seen) {
+                ReadPadPath(pad);
+                for (UINT last = 0; last < listedPadCount && !seen; ++last)
+                    seen = listedPads[last].device == pad.device;
+                if (!seen && !pad.xinput) found = true;
+            }
+            if (!pad.xinput) ++forDirectInput;
         }
+        AcquireSRWLockExclusive(&listLock);
         for (UINT i = 0; i < padCount; ++i)
-            lastPads[i] = pads[i];
-        lastPadCount = padCount;
+            listedPads[i] = pads[i];
+        listedPadCount = padCount;
+        ReleaseSRWLockExclusive(&listLock);
+        listedForDirectInput.store(forDirectInput);
     }
     const bool first = !known;
     known = true;
     return found && !first;
+}
+
+// The game asks this of every controller a DirectInput search lists, and its
+// own answer (0x140510220) goes through every Plug and Play device of the
+// machine over WMI each time. The list has the same ids and the same mark.
+// 1 or 0 when it is sure, -1 when the game has to look for itself: a GUID that
+// is not made of the two ids, a controller not listed, or a path not read.
+int IsXInputProduct(const GUID* product)
+{
+    static constexpr uint8_t PidVid[8] = {0, 0, 'P', 'I', 'D', 'V', 'I', 'D'};
+    if (!product || product->Data2 != 0 || product->Data3 != 0 ||
+        memcmp(product->Data4, PidVid, sizeof(PidVid)) != 0)
+        return -1;
+    int answer = -1;
+    bool unread = false;
+    AcquireSRWLockExclusive(&listLock); // the worker only copies under it
+    for (UINT i = 0; i < listedPadCount; ++i) {
+        if (listedPads[i].product != product->Data1) continue;
+        if (listedPads[i].xinput) {
+            answer = 1;
+            break;
+        }
+        if (!listedPads[i].named) unread = true;
+        answer = 0;
+    }
+    ReleaseSRWLockExclusive(&listLock);
+    return answer == 0 && unread ? -1 : answer;
+}
+
+int __fastcall XInputCheck(const GUID* product)
+{
+    if (GameplayHooks_IsActive()) {
+        const int answer = IsXInputProduct(product);
+        if (answer >= 0) {
+            ++checksFromList;
+            return answer;
+        }
+    }
+    const double start = NowMs();
+    int answer;
+    if constexpr (LAG_BACKEND_TIMING_ENABLED) {
+        LagDiagnosticScope timing(LagMetric::InputWmi);
+        answer = originalXInputCheck(product);
+    } else {
+        answer = originalXInputCheck(product);
+    }
+    ++checksFromWindows;
+    windowsCheckMs += NowMs() - start;
+    return answer;
 }
 
 // No lock is held across a driver call. Only this worker performs discovery I/O.
@@ -158,8 +275,11 @@ DWORD WINAPI Worker(void*)
     while (workerStatus.load() == WorkerStatus::Ready) {
         if (WaitForSingleObject(wakeEvent, INFINITE) != WAIT_OBJECT_0)
             break;
-        if (padListRequested.exchange(false) && NewDirectInputPad())
-            padsChanged.store(true);
+        if (padListRequested.exchange(false)) {
+            if (NewDirectInputPad())
+                padsChanged.store(true);
+            ++listings;
+        }
         for (DWORD user = 0; user < XUSER_MAX_COUNT; ++user) {
             if (workerStatus.load() != WorkerStatus::Ready)
                 break;
@@ -306,21 +426,109 @@ uint8_t SlotKind(uintptr_t pad, uint32_t slot)
     return *reinterpret_cast<const uint8_t*>(pad + 0x63 + slot * 0x2E0);
 }
 
-// Game thread, for the empty slot that is asking (the lowest empty one).
-void SearchDirectInputAgain(uintptr_t pad, uint32_t slot, uint32_t& flags)
+bool WorkerLists()
 {
-    const ULONGLONG now = GetTickCount64();
-    if (now - lastPadListRequest >= PadListIntervalMs) {
-        lastPadListRequest = now;
-        padListRequested.store(true);
-        if (wakeEvent)
-            SetEvent(wakeEvent);
+    const auto status = workerStatus.load();
+    return status == WorkerStatus::Starting || status == WorkerStatus::Ready;
+}
+
+// Whether the list has a DirectInput pad no slot holds. True when not known.
+bool UnheldDirectInputPad(uintptr_t pad)
+{
+    const int listed = listedForDirectInput.load();
+    int held = 0;
+    for (uint32_t slot = 0; slot < XUSER_MAX_COUNT; ++slot)
+        held += SlotKind(pad, slot) == DirectInputKind;
+    return listed < 0 || listed > held;
+}
+
+void RequestPadList(ULONGLONG now)
+{
+    lastPadListRequest = now;
+    padListRequested.store(true);
+    if (wakeEvent)
+        SetEvent(wakeEvent);
+}
+
+// Whenever an empty slot asks, which with fewer than four pads is every frame.
+// A slot that holds a pad owes no search. The game leaves the bit set there
+// (from the start of the game, or from the search that filled it) and would
+// spend it in the frame the pad is pulled. Without the worker's list a
+// DirectInput pad keeps it: nothing else would look for that pad again.
+void WatchSlots(uintptr_t pad, ULONGLONG now)
+{
+    const bool match = Netplay_IsActive() && FrameStepper_IsBattleSynchronized() &&
+                       !Spectate_IsViewing();
+    if (!match) lostInMatch = false;
+    for (uint32_t slot = 0; slot < XUSER_MAX_COUNT; ++slot) {
+        const uint8_t kind = SlotKind(pad, slot);
+        if (kind == 0 && heldKind[slot] != 0) {
+            lostInMatch = match;
+            if (heldKind[slot] == DirectInputKind && WorkerLists()) {
+                lostPending = true;
+                lostListing = false;
+                lostAt = now;
+            }
+        }
+        if (!match || kind == 0)
+            usedInMatch[slot] = false;
+        else if (*reinterpret_cast<const uint32_t*>(pad + SlotButtonsOffset + slot * 0x2E0) != 0)
+            usedInMatch[slot] = true;
+        if (kind >= FirstXInputKind || (kind == DirectInputKind && WorkerLists()))
+            *reinterpret_cast<uint32_t*>(pad + SlotFlagsOffset + slot * 0x2E0) &= ~SearchDirectInput;
+        heldKind[slot] = kind;
     }
-    const bool newPad = padsChanged.exchange(false);
+}
+
+// In an online match, with a pad that has been played with and none lost: a
+// pad plugged in now is an extra one.
+bool NewPadCanWait()
+{
+    if (lostInMatch) return false;
+    for (const bool used : usedInMatch)
+        if (used) return true;
+    return false; // no match, or no pad in use: it may be the one to play with
+}
+
+// Whether a DirectInput pad that dropped out is still plugged in.
+bool LostPadStillListed(uintptr_t pad, ULONGLONG now)
+{
+    if (!lostPending) return false;
+    if (!lostListing) {
+        if (now - lostAt < LostPadListDelayMs) return false;
+        lostListing = true;
+        lostListingFrom = listings.load();
+        RequestPadList(now);
+        return false;
+    }
+    if (padListRequested.load() || listings.load() == lostListingFrom) return false;
+    lostPending = lostListing = false;
+    return UnheldDirectInputPad(pad);
+}
+
+// Game thread, for the empty slot that is asking (the lowest empty one).
+void SearchDirectInputAgain(uintptr_t pad, uint32_t slot, uint32_t& flags, ULONGLONG now)
+{
+    if (now - lastPadListRequest >= PadListIntervalMs)
+        RequestPadList(now);
+    const bool lostPad = LostPadStillListed(pad, now);
+    bool newPad = false;
+    static bool waiting = false;
+    if (padsChanged.load()) {
+        if (!lostPad && NewPadCanWait()) {
+            if (!waiting)
+                HookLog("Input: a DirectInput pad was plugged in; it is looked for after the match\n");
+            waiting = true;
+        } else {
+            waiting = false;
+            padsChanged.store(false);
+            newPad = true;
+        }
+    }
     const bool rescan = rescanRequested.exchange(false);
-    if (!newPad && !rescan)
+    if (!newPad && !lostPad && !rescan)
         return;
-    if (newPad)
+    if (newPad || lostPad)
         newPadUnsearched = true;
     // Stored as well as passed: this call can be inside the game's one second
     // between attempts, or waiting for the XInput snapshot.
@@ -334,30 +542,33 @@ void SearchDirectInputAgain(uintptr_t pad, uint32_t slot, uint32_t& flags)
     }
 }
 
-// A slot an XInput pad holds owes no search. The game leaves the bit set there
-// (from the start of the game, or from a search XInput answered) and would
-// spend it in the frame the pad is pulled. Slots 0..3 are looked at whenever an
-// empty one asks, which with fewer than four pads is every frame.
-void DropSearchesOfXInputSlots(uintptr_t pad)
-{
-    for (uint32_t slot = 0; slot < XUSER_MAX_COUNT; ++slot)
-        if (SlotKind(pad, slot) >= FirstXInputKind)
-            *reinterpret_cast<uint32_t*>(pad + SlotFlagsOffset + slot * 0x2E0) &= ~SearchDirectInput;
-}
-
 // A search that found a DirectInput pad says nothing about a second one that
-// was plugged with it (a hub): the slot that is now the lowest empty one gets
-// one search too, which ends the chain when it finds nothing. The same goes
-// for a new DirectInput pad when XInput filled the slot that was to find it.
-void SearchNextSlot(uintptr_t pad, uint32_t slot, uint32_t flags)
+// was plugged with it (a hub): when the list has one more, the slot that is
+// now the lowest empty one gets a search too. The same goes for a new
+// DirectInput pad when XInput filled the slot that was to find it.
+void AfterSearch(uintptr_t pad, uint32_t slot, uint32_t flags, double tookMs)
 {
     if (!(flags & SearchDirectInput))
         return;
     const uint8_t kind = SlotKind(pad, slot);
+    const uint32_t stored = *reinterpret_cast<const uint32_t*>(pad + SlotFlagsOffset + slot * 0x2E0);
+    if (kind == 0 && (stored & SearchDirectInput))
+        return; // the game has not looked yet: it does once a second
     const bool filledByXInput = kind >= FirstXInputKind;
-    const bool next = kind == DirectInputKind || (filledByXInput && newPadUnsearched);
-    if (!filledByXInput)
+    const bool next = kind == DirectInputKind ? UnheldDirectInputPad(pad)
+                                              : filledByXInput && newPadUnsearched;
+    if (!filledByXInput) {
         newPadUnsearched = false;
+        lostInMatch = false;
+        static int logged = 0;
+        if (logged < 16) {
+            ++logged;
+            HookLog("Input: the DirectInput search for pad slot %u took %.1f ms (%u checks answered "
+                    "from the pad list, %u by Windows in %.1f ms) and found %s\n", slot, tookMs,
+                    checksFromList, checksFromWindows, windowsCheckMs,
+                    kind == DirectInputKind ? "a pad" : "none");
+        }
+    }
     if (!next)
         return;
     for (uint32_t other = 0; other < XUSER_MAX_COUNT; ++other) {
@@ -372,10 +583,14 @@ uint8_t __fastcall Redetect(uintptr_t pad, uint32_t slot, uint32_t flags)
 {
     if (!GameplayHooks_IsActive() || slot >= XUSER_MAX_COUNT || SlotKind(pad, slot) != 0)
         return originalDetect(pad, slot, flags);
-    DropSearchesOfXInputSlots(pad);
-    SearchDirectInputAgain(pad, slot, flags);
+    const ULONGLONG now = GetTickCount64();
+    WatchSlots(pad, now);
+    SearchDirectInputAgain(pad, slot, flags, now);
+    checksFromList = checksFromWindows = 0;
+    windowsCheckMs = 0.0;
     const auto status = workerStatus.load();
     uint8_t found;
+    double start = 0.0;
     if (status == WorkerStatus::Starting || status == WorkerStatus::Ready) {
         if (status == WorkerStatus::Starting || !PrepareSnapshot(pad))
             return 0;
@@ -386,6 +601,7 @@ uint8_t __fastcall Redetect(uintptr_t pad, uint32_t slot, uint32_t flags)
             Scope() { inDiscovery = true; }
             ~Scope() { inDiscovery = previous; }
         } scope;
+        start = NowMs();
         if constexpr (LAG_BACKEND_TIMING_ENABLED) {
             LagDiagnosticScope timing(LagMetric::PadDetect);
             found = originalDetect(pad, slot, flags);
@@ -393,9 +609,10 @@ uint8_t __fastcall Redetect(uintptr_t pad, uint32_t slot, uint32_t flags)
             found = originalDetect(pad, slot, flags);
         }
     } else {
+        start = NowMs();
         found = originalDetect(pad, slot, flags);
     }
-    SearchNextSlot(pad, slot, flags);
+    AfterSearch(pad, slot, flags, NowMs() - start);
     return found;
 }
 }
@@ -408,12 +625,13 @@ void XInputDiscovery_RequestRescan()
 
 void XInputDiscovery_Init()
 {
-    // All three hooks are created before any are queued, so a create failure
+    // All hooks are created before any are queued, so a create failure
     // cannot enable cached discovery without intercepting its API calls.
     const struct { uintptr_t address; void* hook; void** original; } hooks[] = {
         {0x140514950, (void*)&Redetect, (void**)&originalDetect},
         {0x1409981C1, (void*)&ReadState, (void**)&originalState},
         {0x1409981E5, (void*)&ReadCaps, (void**)&originalCaps},
+        {0x140510220, (void*)&XInputCheck, (void**)&originalXInputCheck},
     };
     for (const auto& hook : hooks) {
         if (GameplayHooks_Create((void*)_addr(hook.address), hook.hook, hook.original) != MH_OK) {
