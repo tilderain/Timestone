@@ -104,6 +104,11 @@ SRWLOCK listLock = SRWLOCK_INIT;
 ListedPad listedPads[MaxListed];
 UINT listedPadCount = 0;
 std::atomic<int> listedForDirectInput{-1}; // of those, not XInput's; -1: not known
+// The same as DirectInput has it, from the worker's EnumDevices; -1: no list.
+// A stick can be more there than in the raw list: one of 2C22:2300 is two
+// controllers to DirectInput and takes two slots at startup, while only one of
+// its two collections is a joystick or gamepad (Josh's log of 2026-12-21).
+std::atomic<int> directInputControllers{-1};
 std::atomic<uint32_t> listings{0};         // how many listings are done
 
 // Game thread only: what the slots held when they were last looked at.
@@ -293,6 +298,16 @@ void ListControllers()
         }
         lists.valid = there;
     }
+    int controllers = 0;
+    for (uint32_t j = 0; j < lists.all.count; ++j) {
+        uint32_t product;
+        memcpy(&product, lists.all.instances[j] + 20, sizeof(product));
+        bool xinput = false;
+        for (UINT i = 0; i < listedPadCount && !xinput; ++i)
+            xinput = listedPads[i].xinput && listedPads[i].product == product;
+        controllers += !xinput;
+    }
+    directInputControllers.store(lists.valid ? controllers : -1);
     AcquireSRWLockExclusive(&listLock);
     controllerLists = lists;
     ReleaseSRWLockExclusive(&listLock);
@@ -607,7 +622,8 @@ bool WorkerLists()
 // Whether the list has a DirectInput pad no slot holds. True when not known.
 bool UnheldDirectInputPad(uintptr_t pad)
 {
-    const int listed = listedForDirectInput.load();
+    const int controllers = directInputControllers.load();
+    const int listed = controllers >= 0 ? controllers : listedForDirectInput.load();
     int held = 0;
     for (uint32_t slot = 0; slot < XUSER_MAX_COUNT; ++slot)
         held += SlotKind(pad, slot) == DirectInputKind;

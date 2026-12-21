@@ -134,7 +134,7 @@ CHECKS = r'''
 // only those with force feedback (none here) in the first.
 struct FakeInstance { DWORD size; uint8_t instance[16]; GUID product; uint8_t rest[544]; };
 int enumsOnWorker = 0, enumsOnGame = 0, references = 0, created = 0;
-bool hideFromDirectInput = false;
+bool hideFromDirectInput = false, twoControllers = false;
 long FakeEnum(void* self, DWORD type, EnumCallback callback, void* context, DWORD flags);
 unsigned long FakeAddRef(void*) { return ++references; }
 uintptr_t FakeCreate(void* self, uintptr_t a, uintptr_t b, uintptr_t c) {
@@ -154,6 +154,7 @@ long FakeEnum(void* self, DWORD type, EnumCallback callback, void* context, DWOR
         instance.size = sizeof(instance);
         instance.product.Data1 = device.vendor | device.product << 16;
         if (!callback(&instance, context)) break;
+        if (twoControllers && !callback(&instance, context)) break;
     }
     return 0;
 }
@@ -227,6 +228,7 @@ void reset() {
     wakeEvent = (void*)1;
     padListRequested = false; padsChanged = false; lastPadListRequest = now;
     rescanRequested = false; newPadUnsearched = false;
+    directInputControllers = -1;
     ownPasses = lostPending = lostListing = lostInMatch = inMatch = viewing = false;
     std::memset(heldKind, 0, sizeof(heldKind));
 }
@@ -594,6 +596,22 @@ int main() {
     play();
     assert(kindOf(0) == 0 && enumsOnGame == 2 && gameObject == &fakeDirectInput);
     hideFromDirectInput = false;
+    // A stick that is two controllers to DirectInput and one pad to raw input:
+    // put back, it takes two slots again, as at startup, and comes back when
+    // the slots fail a read.
+    rawDevices.clear(); play();
+    twoControllers = true;
+    rawDevices.push_back({(void*)0xA2, RIM_TYPEHID, Desktop, Gamepad});
+    play();
+    assert(kindOf(0) == 2 && kindOf(1) == 2 && kindOf(2) == 0);
+    drop(0);
+    play();
+    assert(kindOf(0) == 2 && kindOf(1) == 2);
+    twoControllers = false;
+    rawDevices.clear(); drop(0); drop(1); play();
+    rawDevices.push_back({(void*)0xA1, RIM_TYPEHID, Desktop, Gamepad});
+    hideFromDirectInput = true; play(); hideFromDirectInput = false;
+    enumsOnGame = 2;
     // The lobby's rescan does not trust the lists either.
     XInputDiscovery_RequestRescan();
     play();

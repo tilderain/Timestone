@@ -221,9 +221,15 @@ The game makes its own passes, as before, when:
 
 The log says `Input: DirectInput controllers listed in the background in X ms`
 for each listing, and each search says whether the controllers were listed `in
-the background` or `by the search`. Mock-tested; not run with a controller.
-Not known: whether `EnumDevices` on the worker holds up a device read on the
-game thread.
+the background` or `by the search`. 
+Run on 2026-12-21 (Josh, stick 2C22:2300, offline match): 0.7-0.8 ms a search
+for a stick put back, down from 55-57, with 53-79 ms listings on the worker and
+no search when an XInput pad came and went.
+
+That stick is two controllers to DirectInput (`mi_03&col01` and `col02`) and
+filled two slots at startup, but only one of the two is a joystick or gamepad in
+the raw list. Which controllers no slot holds is therefore counted from the
+worker's DirectInput list when it is complete.
 
 ## Diagnostics And Validation
 
