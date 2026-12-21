@@ -442,10 +442,14 @@ static bool RepairPendingMaterialCache(uint64_t model)
     // ability colours in place of the reset, Wright re-applies his weapon
     // textures. Calling the plain reset here left Firebrand in his normal
     // colours for the rest of the install after any reset in a replayed frame.
-    if (IsLiveCharacter(model) && HasVirtualMethod(model, 0x438))
-        ((void(__fastcall*)(uint64_t))(*(uint64_t**)model)[0x438 / 8])(model);
-    else
+    // Hsien-Ko's and Shuma-Gorath's walk the material entries and may not
+    // reset at all, so a cache that fails validation gets the plain reset
+    // first, which is the one that clears bad entries.
+    const bool character = IsLiveCharacter(model) && HasVirtualMethod(model, 0x438);
+    if (!character || !IsMaterialCacheReady(model))
         hkResetMaterials(model);
+    if (character)
+        ((void(__fastcall*)(uint64_t))(*(uint64_t**)model)[0x438 / 8])(model);
     if (!IsMaterialCacheReady(model))
         return false;
 
