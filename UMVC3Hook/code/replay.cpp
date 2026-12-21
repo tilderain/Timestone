@@ -1942,6 +1942,7 @@ struct CommandLineReplay {
     int32_t firstRollback = 0, lastRollback = INT32_MAX;
     int32_t dumpFrame = -1;
     int32_t endFrame = 0; // the replay is cut off here; 0: its own end
+    bool catchUp = false; // watched, sought to its end at once
     FILE* trace = nullptr;
     bool closed = false;
 };
@@ -1994,6 +1995,12 @@ void Replay_CommandLine(const char* commandLine)
         } else if (!strcmp(value, "watch")) {
             c.mode = ReplayMode::Watch;
             modeName = "watch";
+        } else if (!strcmp(value, "catchup")) {
+            // As a spectator who joined late: a drawn frame, then eight
+            // re-simulated from its snapshot, to the end.
+            c.mode = ReplayMode::Watch;
+            c.catchUp = true;
+            modeName = "catchup";
         }
     }
     if (c.mode == ReplayMode::AsPlayed && c.lastRollback >= 0 &&
@@ -2039,6 +2046,7 @@ void Replay_CommandLineOpen()
         return;
     }
     if (c.endFrame > 0) g_play.frames = std::min(g_play.frames, c.endFrame);
+    if (c.catchUp) BeginSeek(g_play.frames - 1);
     char tracePath[MAX_PATH + 64];
     snprintf(tracePath, sizeof(tracePath), "%s.%s.trace", c.path, c.name);
     c.trace = fopen(tracePath, "wb");

@@ -667,6 +667,32 @@ def same_game(a, b):
             and a.chars == b.chars and a.seed == b.seed)
 
 
+def command_catchup(args):
+    """Each replay watched as a late spectator catches up on it (a drawn frame,
+    then eight re-simulated from its snapshot), and what the game's log said."""
+    failed = 0
+    for path in collect(args.replays, args.game):
+        replay = Replay(path)
+        print(replay.title())
+        trace = run(args, path, "catchup", "catchup")
+        log = Path(args.game) / "Timestone_replay_catchup.log"
+        lines = log.read_text(errors="replace").splitlines() if log.exists() else []
+        found = [line for line in lines if line.startswith(("GeneratorTail:", "Spectate: check")) and
+                 ("GeneratorTail" in line or "DIFFERS" in line)]
+        for line in found[:12]:
+            print(f"      {line[:300]}")
+        if trace is None or not trace.ended or found:
+            failed += 1
+            kept = Path(f"{replay.path}.catchup.log")
+            if lines:
+                kept.write_text("\n".join(lines) + "\n")
+                print(f"  kept the game's log as {kept.name}")
+        else:
+            print("  played to its end, nothing reported")
+    print(f"{failed} replay(s) crashed, stopped early or reported something")
+    return 1 if failed else 0
+
+
 def command_auto(args):
     replays = [Replay(staged(path, args.game)) for path in args.replays]
     if args.jobs > 1:
@@ -799,9 +825,13 @@ def main():
     sub.add_argument("files", nargs="*", help="replays or folders (default: everything fetched)")
     sub.set_defaults(run=command_info)
 
+    sub = commands.add_parser("catchup", help="each replay as a late spectator catches up on it")
+    sub.add_argument("replays", nargs="*", help="replays or folders (default: everything fetched)")
+    sub.set_defaults(run=command_catchup)
+
     sub = commands.add_parser("run", help="one run of the game on a replay")
     sub.add_argument("replay")
-    sub.add_argument("--mode", default="asplayed", choices=["asplayed", "clean", "test", "watch"])
+    sub.add_argument("--mode", default="asplayed", choices=["asplayed", "clean", "test", "watch", "catchup"])
     sub.add_argument("--rollbacks", type=rollback_range, help="as played: only rollbacks FIRST-LAST")
     sub.add_argument("--dump", type=int, help="write a snapdump of the frames up to this one")
     sub.add_argument("--end", type=int, help="play no further than this frame")
