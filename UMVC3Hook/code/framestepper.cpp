@@ -984,14 +984,11 @@ static void __fastcall HookedMove(void* sMvc3Main)
             *(uint32_t*)(sReplay + 0x58) = g_restartRoundSeed;
         }
         if (sAction && !fullRosterTransition) {
-            // Follow the native rematch path. Phase 12 retires the previous
-            // camera, stage, shot, effect, and sUnit entries before returning
-            // to phase 2; jumping straight to phase 2 leaves stale unit nodes.
+            // Offline with the same roster (ChrSelImGui_ApplyRestart): the
+            // training mode's own reset, which leaves the mode, stage, teams
+            // and training settings alone.
             using SetRestartModeFn = void(__fastcall*)(uint64_t, int32_t);
-            using SetNextStepFn = void(__fastcall*)(uint64_t, int32_t);
-            ((SetRestartModeFn)_addr(0x14000AF90))(sAction, 1);
-            ((SetNextStepFn)_addr(0x14000AE00))(sAction, 12);
-            g_nativeRestartTransitionPending = restartNetplay;
+            ((SetRestartModeFn)_addr(0x14000AF90))(sAction, 3);
         }
         else if (fullRosterTransition) {
             g_nativeRestartTransitionPending = restartNetplay;
