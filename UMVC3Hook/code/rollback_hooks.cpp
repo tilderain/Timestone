@@ -636,7 +636,6 @@ struct TimedBackendCall {
 };
 using XCapsTiming = TimedBackendCall<LagMetric::XInputCaps, uint64_t, uint64_t, uint64_t>;
 using DInputFindTiming = TimedBackendCall<LagMetric::DirectInputFind, uint8_t, uint64_t, uint64_t>;
-using WmiTiming = TimedBackendCall<LagMetric::InputWmi, int, void*>;
 using PlaybackTiming = TimedNativeCall<LagMetric::RenderPlayback, uint64_t>;
 static void(__fastcall* oRenderGpuFence)(uint64_t) = nullptr;
 static void __fastcall hkRenderGpuFence(uint64_t render)
@@ -1461,8 +1460,6 @@ void Rollback_InitMainHooks(RollbackMainMoveFn* originalMove)
                    "Timing: XInput capabilities", "Timing: XInput capabilities failed (%d)\n");
         EnableHook(0x140513f10, (void*)&DInputFindTiming::Invoke, (void**)&DInputFindTiming::original,
                    "Timing: DirectInput discovery", "Timing: DirectInput discovery failed (%d)\n");
-        EnableHook(0x140510220, (void*)&WmiTiming::Invoke, (void**)&WmiTiming::original,
-                   "Timing: input WMI", "Timing: input WMI failed (%d)\n");
         EnableHook(0x140541030, (void*)&hkRenderSyncTiming, (void**)&oRenderSyncTiming,
                    "Timing: render sync", "Timing: render sync failed (%d)\n");
         EnableHook(0x14053a660, (void*)&PlaybackTiming::Invoke, (void**)&PlaybackTiming::original,

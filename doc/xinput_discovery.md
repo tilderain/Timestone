@@ -27,7 +27,8 @@ Ghidra, `umvc3.exe.unpacked.exe`, port 8192, preferred base `0x140000000`:
 
 ## Behavior
 
-Three gameplay-owned detours wrap redetection and the two game import thunks.
+Four gameplay-owned detours wrap redetection, the two game import thunks and
+the XInput check of the DirectInput search.
 The existing redetection/state timing hooks moved into this module to avoid
 duplicate MinHook ownership. The existing capability-wrapper timing remains.
 
@@ -55,7 +56,7 @@ The underlying backend can still serialize queries across different users.
 ## Lifecycle And Failure
 
 The worker starts during hook installation, but makes no controller queries
-until mod gameplay requests discovery. All three hooks are created before any
+until mod gameplay requests discovery. All four hooks are created before any
 are queued. Backend/event/thread initialization failures retain native behavior.
 The ASI is pinned before worker creation. Stop only signals an atomic state and
 event; it never joins a possibly blocked driver call under the loader lock.
@@ -114,18 +115,21 @@ when the first pass chose nothing), and the callback (`0x140510070`) runs the
 uncached WMI check of `0x140510220` for every controller each pass lists while
 `sPad.mXInput` is set, all on the game thread.
 
-So the bit is given back only when a joystick or gamepad was plugged or pulled,
-and only to the slot that searches (changed 2026-12-10; the first version
+So the bit is given back only when a joystick or gamepad that XInput does not
+serve was plugged in (until 2026-12-21: when any was plugged or pulled), and
+only to the slot that searches (changed 2026-12-10; the first version
 listed on the game thread, counted every HID device and set the bit on every
 empty slot, which left bits behind that fired a search later, when a higher
 slot became the lowest empty one):
 
 - The redetection hook, called for the lowest empty slot, asks the discovery
-  worker at most once a second to list the raw input devices. The worker hashes
+  worker at most once a second to list the raw input devices. The worker keeps
   the handles of the HID devices whose usage is generic desktop joystick (page
-  1, usage 4) or gamepad (usage 5) and raises a flag when the hash differs from
-  the last one. A headset, a mouse receiver or a keyboard changes nothing. The
-  listing is not on the game thread because Wine's `GetRawInputDeviceList`
+  1, usage 4) or gamepad (usage 5) and raises a flag when there is one that was
+  not there last time and whose device path lacks `IG_`, the mark of an XInput
+  pad. A headset, a mouse receiver or a keyboard changes nothing, and neither
+  does a pad that was pulled.
+  The listing is not on the game thread because Wine's `GetRawInputDeviceList`
   closes and reopens every mouse, keyboard and HID device when more than two
   seconds have passed (`win32u/rawinput.c`, `rawinput_update_device_list`, read
   in Proton 10).
@@ -133,16 +137,136 @@ slot became the lowest empty one):
   the asking slot and into the call's own flags. Native searches DirectInput
   once and clears the bit again if nothing is found.
 - When a search with the bit ends with the slot holding a DirectInput device
-  (kind 2), the slot that is now the lowest empty one gets the bit as well, for
-  a second pad plugged at the same moment. That search finds nothing and ends
-  the chain.
+  (kind 2) and the list has another that no slot holds, the slot that is now
+  the lowest empty one gets the bit as well, for a second pad plugged at the
+  same moment.
 
-An XInput controller is a gamepad to raw input too, so plugging one can cost a
-DirectInput search when the XInput snapshot does not show it yet. With the
-worker unavailable (XInput backend failed to load) nothing lists and the
-behaviour is the vanilla one. The log says `Input: a joystick or gamepad was
-plugged or pulled; pad slot N looks for DirectInput pads again` (first 16
-times). Mock-tested; not run with a controller.
+With the worker unavailable (XInput backend failed to load) nothing lists and
+the behaviour is the vanilla one. The log says `Input: controller rescan; pad
+slot N looks for DirectInput pads again` (first 16 times). Mock-tested; not run
+with a controller.
+
+## XInput pads and the DirectInput search (2026-12-21)
+
+Reported on 0.6.107: lag spikes when a second controller was plugged and pulled
+in a match. The log has two freezes of 288-384 ms per pull, the second starting
+one second after the first (the game's limit between attempts), none waiting for
+the opponent and none resimulating. Both were DirectInput searches:
+
+- The plug raised the list flag, so the empty slot got the bit. XInput filled
+  the slot, the search was never made, and the bit stayed in the slot's flags.
+  It was spent when the pad was pulled. A pad that is there from the start has
+  the same bit from the constructor or from `Native_EnsurePadSlotsActive`.
+- The pull changed the list, which gave the bit once more.
+
+Now the hook clears the bit in every slot an XInput pad holds, and only a new
+pad without `IG_` in its path raises the flag. The native search leaves `IG_`
+devices out itself (`0x140510220`), so it could not have found one. When XInput
+fills the slot that was to look for a new DirectInput pad, the next empty slot
+gets the bit. The lobby's `XInputDiscovery_RequestRescan` still asks for a
+search whatever the list says.
+
+## DirectInput pads: fewer and cheaper searches (2026-12-21)
+
+A search stops the game, and in an online match the opponent with it: 0.3 s is
+about 18 frames, and rollback covers 8. Anyone could do that on purpose with a
+cable. Three changes:
+
+- **A pulled DirectInput pad costs none.** Its slot had the same leftover bit,
+  which is now cleared while the slot holds the pad. That search was also what
+  brought back a pad that failed a read without leaving the machine, so 300 ms
+  after a DirectInput slot empties the worker is asked for a new list, and the
+  slot searches if the list has a DirectInput pad that no slot holds. Without
+  the worker the bit is left alone.
+- **An extra pad waits until the player is back in the lobby.** For the whole
+  netplay session (loading, games, results and the character select between
+  them; not as a spectator) a new DirectInput pad is left for later if a held
+  pad has had a button down in the session and no pad that had one was lost
+  since the last search. A player whose pad dropped out, or who has only an
+  idle virtual pad in a slot, gets the search at once. Until the evening of
+  2026-12-21 it waited only for the end of each game.
+- **The XInput check is answered from the list.** `0x140510220` is hooked. The
+  worker's list has each pad's vendor and product id and whether its path has
+  `IG_`; the product GUID's `Data1` holds the same two ids. The native WMI check
+  still runs when the GUID is not of the `PIDVID` form, the pad is not listed,
+  or its path could not be read.
+
+After a search that found a DirectInput pad, the next slot now searches only if
+the list has another one that no slot holds.
+
+Josh's log of 2026-12-21 with these (a stick put back three times in an offline
+match): 55-57 ms a search, no check by Windows, none on a pull. The searches at
+startup that found nothing, and so opened nothing, took 51-53 ms: what was left
+was `EnumDevices`.
+
+## Controllers listed in the background (2026-12-21)
+
+`initJoyPad` calls `EnumDevices` twice (`0x101`, then `1`) on the
+`IDirectInput8` at `sPad+0xBE8`. The worker now makes the same two passes on the
+same object when the set of pads in the raw input list has changed, before the
+game thread hears of the new pad, and keeps the instances (at most 16).
+
+For the length of a search the pointer at `sPad+0xBE8` is a stand-in object. Its
+`EnumDevices` gives the kept instances to the game's callback in the order they
+came, until it says stop; the other ten methods go to the real object. No code
+and no method table is patched. The game still chooses, opens and stores the
+device itself, on its own thread. The kept instances are plain copies of
+`dwSize` bytes, so it does not matter whether the game uses the A or W interface.
+
+The game makes its own passes, as before, when:
+
+- a DirectInput pad of the raw list is missing from the worker's list
+  (DirectInput can be behind for a moment);
+- there were more devices than either list holds, or a pass failed;
+- the search was asked for by the lobby (`XInputDiscovery_RequestRescan`), or
+  comes before the first list, as at startup.
+
+The log says `Input: DirectInput controllers listed in the background in X ms`
+for each listing, and each search says whether the controllers were listed `in
+the background` or `by the search`. 
+Run on 2026-12-21 (Josh, stick 2C22:2300, offline match): 0.7-0.8 ms a search
+for a stick put back, down from 55-57, with 53-79 ms listings on the worker and
+no search when an XInput pad came and went.
+
+That stick is two controllers to DirectInput (`mi_03&col01` and `col02`) and
+filled two slots at startup, but only one of the two is a joystick or gamepad in
+the raw list. Which controllers no slot holds is therefore counted from the
+worker's DirectInput list when it is complete.
+
+## A pad put back goes to the slot it had (2026-12-21)
+
+The game redetects the lowest empty slot. The lobby and online matches read
+every slot, but the menus and offline matches read a player from one
+(`sMvc3Manager+0x140`). Josh's log of 17:46: an XInput pad held slot 0 at
+startup, the stick got 1 and 2, the pad was pulled and player 1 moved to slot 1
+on the main menu. In the match the stick was pulled and put back, was found in
+0.7 ms, and went to slots 0 and 1, where player 1 got its unused second half.
+The vanilla game picks the slot the same way.
+
+`Redetect` now passes the game the slot that lost a pad instead of the one that
+asked: one that lost the same kind (XInput or DirectInput) if there is any, of
+those the ones lost last (within a second of each other), the lowest first. With
+none lost it is the lowest empty slot, as before. An owed DirectInput search
+moves along when the choice changes. The asking slot is told nothing was found.
+Two different pads of one kind pulled at the same moment are not told apart.
+Mock-tested; not run with a controller.
+
+## A search that misses a listed controller (2026-12-21)
+
+Josh's log of 17:59, stick put back four times: the first and third search had
+two controllers in the worker's list, checked both, and found none in 0.1-0.2
+ms. The search's bit was spent, so the stick stayed dead until it was put back
+once more. Why the game took neither is not known; that it could not open a
+stick just enumerated is a guess. (The two searches that did find it filled
+slots 0 and 1, which the build with the section above should not do, so this
+was probably the build before it.)
+
+A search that finds none is now made again a second later, at most five times,
+with a fresh list from the worker, while that list has a controller no slot
+holds. Not after a search that had to ask Windows about a controller (WMI).
+The search line has the `CreateDevice` calls, how many failed and the last
+error; the rescan line has what each slot holds and what the empty ones had;
+and the log says at startup which commit the search code is from.
 
 ## Diagnostics And Validation
 
