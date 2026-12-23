@@ -100,6 +100,28 @@ bool KeyboardInput_Initialize()
     return status == MH_OK;
 }
 
+namespace {
+bool ReadPublished(uint32_t (&held)[8], uint32_t& toggles)
+{
+    const uint32_t revision = g_revision.load(std::memory_order_acquire);
+    if (revision == 0 || (revision & 1)) return false;
+    for (unsigned i = 0; i < 8; ++i)
+        held[i] = g_held[i].load(std::memory_order_relaxed);
+    toggles = g_toggles.load(std::memory_order_relaxed);
+    std::atomic_thread_fence(std::memory_order_acquire);
+    return g_revision.load(std::memory_order_relaxed) == revision;
+}
+} // namespace
+
+bool KeyboardInput_Held(bool (&held)[256])
+{
+    uint32_t bits[8], toggles;
+    if (!ReadPublished(bits, toggles)) return false;
+    for (int key = 0; key < 256; ++key)
+        held[key] = (bits[key >> 5] & (1u << (key & 31))) != 0;
+    return true;
+}
+
 bool KeyboardInput_Read(BYTE (&state)[256], bool (&pressed)[256], bool frozen)
 {
     // Owned by the serialized render callback, shared by hotkeys and ImGui.
@@ -129,14 +151,8 @@ bool KeyboardInput_Read(BYTE (&state)[256], bool (&pressed)[256], bool frozen)
         state[VK_NUMLOCK] |= queueState[VK_NUMLOCK] & 1;
         state[VK_SCROLL] |= queueState[VK_SCROLL] & 1;
     } else {
-        const uint32_t revision = g_revision.load(std::memory_order_acquire);
-        if (revision == 0 || (revision & 1)) return false;
-        uint32_t held[8];
-        for (unsigned i = 0; i < 8; ++i)
-            held[i] = g_held[i].load(std::memory_order_relaxed);
-        const uint32_t toggles = g_toggles.load(std::memory_order_relaxed);
-        std::atomic_thread_fence(std::memory_order_acquire);
-        if (g_revision.load(std::memory_order_relaxed) != revision) return false;
+        uint32_t held[8], toggles;
+        if (!ReadPublished(held, toggles)) return false;
 
         for (int key = 0; key < 256; ++key)
             state[key] = (held[key >> 5] & (1u << (key & 31))) ? 0x80 : 0;

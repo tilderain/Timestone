@@ -300,7 +300,7 @@ void SteamRoomService::AnnounceAdvanced()
 {
     const RoomSettings& settings = room_.settings;
     static const char* const kNames[] = {
-        "Character select only", "No rematch timer", "Hotkeys (F11, F8, [ ])",
+        "Character select only", "No rematch timer", "Hotkeys (restart, character select, delay)",
         "Wacky teams (None, Galactus, same character)",
     };
     const uint32_t active = (settings.charSelectOnly ? 1u : 0) | (settings.noRematchTimer ? 2u : 0) |

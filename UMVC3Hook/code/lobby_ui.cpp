@@ -343,6 +343,7 @@ void LobbyUi::GoTo(Screen screen)
     musicOpen_ = false;
     advancedOpen_ = false;
     resolutionOpen_ = false;
+    hotkeysOpen_ = hotkeyPicking_ = false;
     charPickerOpen_ = false;
     colorPickerOpen_ = false;
     iconPickerOpen_ = false;
@@ -2402,8 +2403,14 @@ void LobbyUi::DrawFooter(Canvas& canvas, const char* help) const
     } else if (screen_ == Screen::Settings && resolutionOpen_) {
         add(BTN_CONFIRM, "Apply");
         add(BTN_CANCEL, "Close");
+    } else if (screen_ == Screen::Settings && hotkeyPicking_) {
+        // The keyboard's own way out is Esc, which the help line names.
+        if (!usingKeyboard_) add(BTN_CANCEL, "Cancel");
+    } else if (screen_ == Screen::Settings && hotkeysOpen_) {
+        add(BTN_CONFIRM, hotkeyCursor_ < kHotkeyCount ? "Change key" : "Reset");
+        add(BTN_CANCEL, "Back");
     } else if (screen_ == Screen::Settings) {
-        if (SettingsRowOpensList()) add(BTN_CONFIRM, "Resolutions");
+        if (const char* opens = SettingsRowOpens()) add(BTN_CONFIRM, opens);
         else add(BTN_DPAD, "Change");
         add(BTN_CANCEL, "Back");
     } else if (screen_ == Screen::Replays) {
@@ -2839,13 +2846,13 @@ const char* LobbyUi::DrawCreate(Canvas& canvas) const
         static const char* const kCreating[ADVANCED_ROWS] = {
             "Players cannot start with a saved team: every match goes through Character Select.",
             "Time to choose after a game. With 15 sec, a player who does not choose loses the seat.",
-            "Allow pressing F11 restart, F8 Character Select, [ ] for delay.",
+            "Allow the restart, Character Select and delay hotkeys in a match.",
             "Allow Galactus & None, and multiple same characters.",
         };
         static const char* const kEditing[ADVANCED_ROWS] = {
             "Every match goes through Character Select. Confirm APPLY CHANGES to keep it.",
             "15 sec to choose after a game, or no limit. Confirm APPLY CHANGES to keep it.",
-            "F11 restart, F8 Character Select, [ ] delay in a match. Confirm APPLY CHANGES to keep it.",
+            "Restart, Character Select and delay hotkeys in a match. Confirm APPLY CHANGES to keep it.",
             "NONE, Galactus and repeated characters on Character Select. Confirm APPLY CHANGES to keep it.",
         };
         const int row = advancedCursor_ >= 0 && advancedCursor_ < ADVANCED_ROWS ? advancedCursor_ : 0;

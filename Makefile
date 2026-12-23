@@ -78,6 +78,7 @@ CPP_SRC   := \
 	$(SRCDIR)/code/frame_pacing.cpp \
 	$(SRCDIR)/code/frame_schedule.cpp \
 	$(SRCDIR)/code/framestepper.cpp \
+	$(SRCDIR)/code/hotkeys.cpp \
 	$(SRCDIR)/code/dtieditor.cpp \
 	$(SRCDIR)/code/trainingboot.cpp \
 	$(SRCDIR)/code/chrsel_imgui.cpp \

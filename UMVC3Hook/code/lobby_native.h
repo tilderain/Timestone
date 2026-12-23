@@ -44,7 +44,8 @@ Tex Native_AvatarTex(uint64_t steamId);
 // Merged pad + keyboard menu input with edge detection and direction repeat.
 // textActive routes typed characters to Input::typed and suppresses the
 // letter-key shortcuts.
-void Native_ReadInput(Input& input, bool textActive);
+// `keyWanted`: the next key pressed is wanted as itself (Input::key).
+void Native_ReadInput(Input& input, bool textActive, bool keyWanted = false);
 // Window-procedure side of text entry: one UTF-16 code unit of what was
 // typed (see lobby_ime.h, which decodes WM_CHAR and input-method results).
 void Native_OnChar(uint32_t utf16);
