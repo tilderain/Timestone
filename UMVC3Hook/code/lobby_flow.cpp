@@ -15,6 +15,7 @@
 #include "d3d9reset.h"
 #include "LaunchMenu_settings.h"
 #include "framestepper.h"
+#include "hotkeys.h"
 #include "launchmenu_utils.h"
 #include "lobby_ime.h"
 #include "lobby_native.h"
@@ -967,7 +968,8 @@ constexpr lobby::ReplaySource kReplaySource = {ReplayRefresh, ReplayItemAt, Repl
 
 constexpr lobby::SettingsSource kSettingsSource = {SettingGet, SettingSet, ResolutionCount,
                                                    ResolutionAt, ResolutionSet, LevelGet,
-                                                   LevelSet, SettingAvailable, ValueText};
+                                                   LevelSet, SettingAvailable, ValueText,
+                                                   Hotkey_Name, Hotkey_Set, Hotkey_ResetAll};
 
 // ---------------------------------------------------------------------------
 // Native helpers
@@ -3397,7 +3399,9 @@ void RunLobbyFrame(uint64_t titleArea)
     g_service->Pump();
 
     Input input = {};
-    Native_ReadInput(input, g_ui->TextEntryActive());
+    const bool wantsKey = g_ui->WantsKey();
+    if (wantsKey) Hotkey_HoldOff();
+    Native_ReadInput(input, g_ui->TextEntryActive(), wantsKey);
     if (g_ui->TextEntryActive()) {
         // Where the field was drawn last frame, a line below its middle
         // (UI space is 1280x720).

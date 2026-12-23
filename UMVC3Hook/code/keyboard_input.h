@@ -9,5 +9,8 @@ bool KeyboardInput_Initialize();
 // thread, from the hook of sNetPad__processOnlineInput only: nothing else
 // calls the move (its one reference is the vtable slot sMvc3Main::move uses).
 void KeyboardInput_MoveEarly(void* keyboard);
+// The keys down at the keyboard's last move, by the key codes the hotkeys go
+// by (KeyPressed). Any thread. False: nothing read yet, or just being written.
+bool KeyboardInput_Held(bool (&held)[256]);
 // Called once by the serialized render callback, then shared with overlay consumers.
 bool KeyboardInput_Read(BYTE (&state)[256], bool (&pressed)[256], bool frozen);

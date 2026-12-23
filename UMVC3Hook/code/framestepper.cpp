@@ -4,6 +4,7 @@
 #include "../pch.h"
 #include "../IniSafe.h"
 #include "framestepper.h"
+#include "hotkeys.h"
 #include "rollback_unit.h"
 #include "lag_diagnostics.h"
 #include "escmenu_imgui.h"
@@ -1957,7 +1958,7 @@ void FrameStepper_Process()
 #endif
     }
 
-    if (IsPastIntroStep() && KeyPressed(VK_F11)) {
+    if (IsPastIntroStep() && Hotkey_Pressed(Hotkey::RestartMatch)) {
         // The desync screen's restart stays: it is the way out of a desync.
         const bool desyncWait = isPaused && g_desyncDetected;
         if ((desyncWait || FrameStepper_MidMatchChangesAllowed()) &&
@@ -1965,7 +1966,7 @@ void FrameStepper_Process()
             g_desyncDetected = false;
             g_desyncSeen = true;
             UnpauseFrameStepper();
-            HookLog("FrameStepper: F11 applied immediate restart from desync wait screen\n");
+            HookLog("FrameStepper: the restart key applied immediate restart from desync wait screen\n");
         }
     }
 
@@ -2006,28 +2007,28 @@ void FrameStepper_Process()
     // sides can adjust them mid-match. A spectator has no settings to adjust.
     if (Spectate_IsViewing())
     {
-        // F3 is the HUD key for players; watching, it steps the overlay down.
-        if (KeyPressed(VK_F3))
+        // The stats key is the HUD's for players; watching, it steps the overlay down.
+        if (Hotkey_Pressed(Hotkey::NetStats))
             LobbyFlow_CycleSpectatorOverlay();
     }
     if (Netplay_IsActive() && !Spectate_IsViewing())
     {
-        // F4 shows or hides the set score of a room match.
-        if (KeyPressed(VK_F4) && LobbyFlow_InRoomMatch())
+        // Shows or hides the set score of a room match.
+        if (Hotkey_Pressed(Hotkey::ScoreDisplay) && LobbyFlow_InRoomMatch())
             LobbyFlow_SetScoreDisplay(!LobbyFlow_GetScoreDisplay());
-        // (On the character select F3 is the pause menu's key.)
-        if (KeyPressed(VK_F3) && !LobbyFlow_PlayerInCharSelect())
+        // (On the character select this is the pause menu's key.)
+        if (Hotkey_Pressed(Hotkey::NetStats) && !LobbyFlow_PlayerInCharSelect())
         {
             g_statusHudMode = (g_statusHudMode + 2) % 3;
             SaveStatusHudMode();
         }
         const bool settingsHotkeysEnabled = g_hWnd &&
             GetForegroundWindow() == g_hWnd && !IsIconic(g_hWnd);
-        if (KeyPressed(VK_OEM_4) && settingsHotkeysEnabled)  // [ = decrease delay
+        if (Hotkey_Pressed(Hotkey::DelayDown) && settingsHotkeysEnabled)
         {
             AdjustNetplayDelay(-1);
         }
-        if (KeyPressed(VK_OEM_6) && settingsHotkeysEnabled)  // ] = increase delay
+        if (Hotkey_Pressed(Hotkey::DelayUp) && settingsHotkeysEnabled)
         {
             AdjustNetplayDelay(1);
         }
@@ -2080,10 +2081,10 @@ void FrameStepper_Process()
         Rollback_ProcessDesyncDelay(desyncProcessFrame);
 
     // --- Desync auto-pause (works in any mode). ---
-    // P always performs the complete frame-stepper unpause action. If a desync
+    // The unpause key always performs the complete frame-stepper unpause action. If a desync
     // alert exists, it also dismisses and synchronizes that alert.
     bool desyncActive = g_desyncDetected || g_desyncSeen;
-    const bool pPressed = KeyPressed('P');
+    const bool pPressed = Hotkey_Pressed(Hotkey::Unpause);
     if (pPressed)
     {
         UnpauseFrameStepper();
@@ -2490,7 +2491,8 @@ void FrameStepper_Draw()
                 "Autotest continuing without pause");
         } else if (g_desyncDetected) {
             ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.4f, 1.0f),
-                "Press P to unpause or F11 for match restart");
+                "Press %s to unpause or %s for match restart",
+                Hotkey_Name(Hotkey::Unpause).text, Hotkey_Name(Hotkey::RestartMatch).text);
         } else {
             ImGui::TextColored(ImVec4(0.6f, 0.6f, 0.6f, 1.0f),
                 ":(");

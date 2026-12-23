@@ -5,6 +5,7 @@
 #include "lag_diagnostics.h"
 #include "escmenu_imgui.h"
 #include "framestepper.h"
+#include "hotkeys.h"
 #include "netplay.h"
 #include "mk10utils.h"
 #include "d3d9reset.h"
@@ -607,7 +608,7 @@ void LiveBenchmark_Update()
 void LiveBenchmark_Draw()
 {
     LagDiagnosticScope diagnostic(LagMetric::BenchmarkDraw);
-    const bool requested = !ImGui::GetIO().WantTextInput && KeyPressed('0');
+    const bool requested = Hotkey_Pressed(Hotkey::PerformanceTest);
     const bool menu = EscMenuImGui_IsOpen();
     // Esc-menu state belongs to the render thread; sampling runs on the game thread.
     if (g_menuOpen.load(std::memory_order_relaxed) != menu)
@@ -654,15 +655,16 @@ void LiveBenchmark_Draw()
     if (ImGui::IsItemHovered()) {
         ImGui::BeginTooltip();
         ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + width);
-        ImGui::TextUnformatted(
-            "Press 0 to summon the performance chart midmatch. "
+        ImGui::Text(
+            "Press %s to summon the performance chart midmatch. "
             "The Game bar shows how long the regular game takes to run. "
             "If that's red, you can't even run Mahvel, What are you doing??\n\n"
             "The Rollback bar is how long the game takes to run, PLUS rollback. "
             "The more red it is, the fewer rollback frames your PC can handle across long distances! "
             "Expect it to turn red during projectile-heavy gameplay, but if it's red and your FPS is low, "
             "crank up the input delay.\n\n"
-            "Performance will be improved over time. Please check back later if it's low!!");
+            "Performance will be improved over time. Please check back later if it's low!!",
+            Hotkey_Name(Hotkey::PerformanceTest).text);
         ImGui::PopTextWrapPos();
         ImGui::EndTooltip();
     }
@@ -784,8 +786,9 @@ void LiveBenchmark_Draw()
             }
         }
         ImGui::Separator();
-        ImGui::TextDisabled("Samples %u / %u  |  0: show both for 8s",
-            Cost(local, LiveBenchmarkMetric::Live).count, Cost(peer, LiveBenchmarkMetric::Live).count);
+        ImGui::TextDisabled("Samples %u / %u  |  %s: show both for 8s",
+            Cost(local, LiveBenchmarkMetric::Live).count, Cost(peer, LiveBenchmarkMetric::Live).count,
+            Hotkey_Name(Hotkey::PerformanceTest).text);
     }
     ImGui::PopTextWrapPos();
     ImGui::End();

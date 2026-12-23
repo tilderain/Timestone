@@ -218,6 +218,7 @@
     <ClInclude Include="code\rollback_ndjson.h" />
     <ClInclude Include="code\autotest.h" />
     <ClInclude Include="code\live_benchmark.h" />
+    <ClInclude Include="code\hotkeys.h" />
     <ClInclude Include="code\keyboard_input.h" />
     <ClInclude Include="code\xinput_discovery.h" />
     <ClInclude Include="code\input_latch.h" />
@@ -235,6 +236,7 @@
     <ClCompile Include="code\LaunchMenu_settings.cpp" />
     <ClCompile Include="code\escmenu_imgui.cpp" />
     <ClCompile Include="code\live_benchmark.cpp" />
+    <ClCompile Include="code\hotkeys.cpp" />
     <ClCompile Include="code\keyboard_input.cpp" />
     <ClCompile Include="code\xinput_discovery.cpp" />
     <ClCompile Include="code\input_latch.cpp" />

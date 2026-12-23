@@ -13,17 +13,17 @@ enum SettingsRow {
     SETTINGS_RESOLUTION, SETTINGS_FULLSCREEN, SETTINGS_VSYNC, SETTINGS_ROUTING, SETTINGS_DELAY,
     SETTINGS_NET_STATS,
     SETTINGS_SPECTATOR, SETTINGS_SCORE, SETTINGS_TEXT_FILTER, SETTINGS_DISCORD,
-    SETTINGS_PAIN_VOICE, SETTINGS_AUTO_UPLOAD,
+    SETTINGS_PAIN_VOICE, SETTINGS_AUTO_UPLOAD, SETTINGS_HOTKEYS,
     SETTINGS_ROWS
 };
 constexpr Setting kSettingsRowSource[SETTINGS_ROWS] = {
     Setting::Count, Setting::Fullscreen, Setting::Vsync, Setting::RelayOnly, Setting::Count,
     Setting::Count, Setting::Count, Setting::ScoreDisplay, Setting::TextFilter, Setting::DiscordPresence,
-    Setting::PainVoiceFix, Setting::AutoUploadLogs};
+    Setting::PainVoiceFix, Setting::AutoUploadLogs, Setting::Count};
 // The rows that are a Level, and what each calls its values (0, 1, 2).
 constexpr Level kSettingsRowLevel[SETTINGS_ROWS] = {
     Level::Count, Level::Count, Level::Count, Level::Count, Level::Count, Level::NetStats,
-    Level::SpectatorOverlay, Level::Count, Level::Count, Level::Count, Level::Count, Level::Count};
+    Level::SpectatorOverlay, Level::Count, Level::Count, Level::Count, Level::Count, Level::Count, Level::Count};
 // Rows on screen at once: the rest are scrolled to, and a bar on the panel's
 // right edge shows where the window is in the list.
 constexpr int kSettingsVisible = SETTINGS_ROWS < 8 ? SETTINGS_ROWS : 8;
@@ -31,6 +31,23 @@ constexpr float kSettingsRowH = 46.0f;
 constexpr const char* kLevelNames[static_cast<int>(Level::Count)][3] = {
     {"OFF", "COMPACT", "FULL"}, {"NONE", "COMPACT", "FULL"}};
 constexpr int kResolutionRows = 9; // modes visible at once in the resolution list
+
+// The KEYBOARD SHORTCUTS list, by Hotkey.
+struct HotkeyRow {
+    const char* label;
+    const char* help;
+};
+constexpr HotkeyRow kHotkeyRows[kHotkeyCount] = {
+    {"PERFORMANCE TEST", "Shows how well both players' PCs are keeping up."},
+    {"NETWORK STATS", "Changes the match stats. Offline, opens the pause menu."},
+    {"SCORE DISPLAY", "Shows or hides the set score in a lobby match."},
+    {"RESTART MATCH", "Restarts the match. In a lobby, only if its host allows hotkeys."},
+    {"CHARACTER SELECT", "Goes back to pick characters. In a lobby, only if its host allows hotkeys."},
+    {"RANDOM TEAMS", "Restarts with random teams. Does nothing in a lobby match."},
+    {"DELAY DOWN", "Lowers your input delay. In a lobby, only if its host allows hotkeys."},
+    {"DELAY UP", "Raises your input delay. In a lobby, only if its host allows hotkeys."},
+    {"UNPAUSE", "Continues the match after a desync warning."},
+};
 
 // What NETWORK STATS shows in a match, with made-up numbers: the readout
 // framestepper.cpp draws (FrameStepper_Draw) in the match's top-left corner,
@@ -127,8 +144,20 @@ int LobbyUi::SettingLevel(Level setting) const
     return level >= 0 && level <= 2 ? level : 1;
 }
 
-// RESOLUTION has too many values to step through: confirm lists them.
-bool LobbyUi::SettingsRowOpensList() const { return settingsCursor_ == SETTINGS_RESOLUTION; }
+// RESOLUTION has too many values to step through, and KEYBOARD SHORTCUTS is many
+// settings: confirm lists them.
+const char* LobbyUi::SettingsRowOpens() const
+{
+    return settingsCursor_ == SETTINGS_RESOLUTION ? "Resolutions"
+         : settingsCursor_ == SETTINGS_HOTKEYS ? "Open" : nullptr;
+}
+
+// Not under a message or question: that takes the input, keyboard and all.
+bool LobbyUi::WantsKey() const
+{
+    return hotkeysOpen_ && hotkeyPicking_ && !notice_[0] && !busy_[0] && !updateActive_ &&
+           confirm_ == Confirm::None;
+}
 
 bool LobbyUi::SettingOn(Setting setting) const
 {
@@ -157,7 +186,59 @@ void LobbyUi::UpdateResolutionList(const Input& input)
     Play(SFX_CONFIRM);
 }
 
-// RESOLUTION opens a list. DEFAULT DELAY and the levels step through their
+// Confirm on a hotkey waits for its new key. A key another hotkey has is
+// taken from it, and that one gets the old key: none is ever without.
+void LobbyUi::UpdateHotkeys(const Input& input)
+{
+    if (hotkeyPicking_) {
+        constexpr int kEscape = 0x1B;
+        if (input.key == kEscape || (!input.key && (input.cancel || input.menu))) {
+            hotkeyPicking_ = false;
+            hotkeyNote_[0] = '\0';
+            Play(SFX_CANCEL);
+            return;
+        }
+        if (!input.key) return;
+        Hotkey swapped = Hotkey::Count;
+        const Hotkey hotkey = static_cast<Hotkey>(hotkeyCursor_);
+        const HotkeyChange change = settings_.setHotkey(hotkey, input.key, &swapped);
+        if (change == HotkeyChange::Reserved) {
+            snprintf(hotkeyNote_, sizeof(hotkeyNote_),
+                     "That key can't be used. Press another one, or Esc to cancel.");
+            Play(SFX_CANCEL);
+            return;
+        }
+        hotkeyPicking_ = false;
+        hotkeyNote_[0] = '\0';
+        if (change == HotkeyChange::NotSaved)
+            snprintf(hotkeyNote_, sizeof(hotkeyNote_),
+                     "Changed, but it could not be saved: it lasts until you close the game.");
+        else if (change == HotkeyChange::Swapped)
+            snprintf(hotkeyNote_, sizeof(hotkeyNote_), "%s had that key. It is now on %s.",
+                     kHotkeyRows[static_cast<int>(swapped)].label,
+                     settings_.hotkeyName(swapped).text);
+        Play(SFX_CONFIRM);
+        return;
+    }
+    if (MoveCursor(hotkeyCursor_, kHotkeyCount + 1, input)) hotkeyNote_[0] = '\0';
+    if (input.cancel || input.menu) {
+        hotkeysOpen_ = false;
+        Play(SFX_CANCEL);
+        return;
+    }
+    if (!input.confirm) return;
+    hotkeyNote_[0] = '\0';
+    if (hotkeyCursor_ < kHotkeyCount) {
+        hotkeyPicking_ = true;
+    } else {
+        snprintf(hotkeyNote_, sizeof(hotkeyNote_), "%s", settings_.resetHotkeys()
+                     ? "Every shortcut is back on its default key."
+                     : "Reset, but it could not be saved: it lasts until you close the game.");
+    }
+    Play(SFX_CONFIRM);
+}
+
+// RESOLUTION and KEYBOARD SHORTCUTS open a list. DEFAULT DELAY and the levels step through their
 // values. Every other row is one of two: left, right and confirm all flip
 // it, and it takes effect at once.
 void LobbyUi::UpdateSettings(const Input& input)
@@ -166,6 +247,10 @@ void LobbyUi::UpdateSettings(const Input& input)
     settingsScrollShown_ += (settingsScroll_ - settingsScrollShown_) * 0.35f;
     if (resolutionOpen_) {
         UpdateResolutionList(input);
+        return;
+    }
+    if (hotkeysOpen_) {
+        UpdateHotkeys(input);
         return;
     }
     MoveCursor(settingsCursor_, SETTINGS_ROWS, input);
@@ -200,6 +285,18 @@ void LobbyUi::UpdateSettings(const Input& input)
             }
         }
         resolutionOpen_ = true;
+        Play(SFX_CONFIRM);
+        return;
+    }
+    if (settingsCursor_ == SETTINGS_HOTKEYS) {
+        if (!input.confirm) return;
+        if (!settings_.hotkeyName || !settings_.setHotkey || !settings_.resetHotkeys) {
+            Play(SFX_CANCEL);
+            return;
+        }
+        hotkeyCursor_ = 0;
+        hotkeyNote_[0] = '\0';
+        hotkeysOpen_ = true;
         Play(SFX_CONFIRM);
         return;
     }
@@ -241,6 +338,7 @@ void LobbyUi::UpdateSettings(const Input& input)
 
 const char* LobbyUi::DrawSettings(Canvas& canvas) const
 {
+    if (hotkeysOpen_) return DrawHotkeys(canvas);
     const float t = EaseOut(screenFrame_ / static_cast<float>(kTransitionFrames));
     const Painter p(canvas, t, (1.0f - t) * 36.0f);
 
@@ -281,7 +379,8 @@ const char* LobbyUi::DrawSettings(Canvas& canvas) const
                                                "NETWORK STATS",
                                                "SPECTATOR OVERLAY", "SCORE DISPLAY",
                                                "CHAT FILTER", "DISCORD RICH PRESENCE",
-                                               "PAIN VOICE FIX", "AUTO UPLOAD LOGS"};
+                                               "PAIN VOICE FIX", "AUTO UPLOAD LOGS",
+                                               "KEYBOARD SHORTCUTS"};
     char resolution[32] = "-", delay[8] = "AUTO";
     if (prefs_.delayPick > kDelayPickAuto && prefs_.delayPick <= kMaxDelayPick)
         snprintf(delay, sizeof(delay), "%d", prefs_.delayPick - 1);
@@ -303,6 +402,7 @@ const char* LobbyUi::DrawSettings(Canvas& canvas) const
         else if (row == SETTINGS_ROUTING)
             value = SettingOn(Setting::RelayOnly) ? "RELAY ONLY" : "AUTOMATIC";
         else if (row == SETTINGS_DELAY) value = delay;
+        else if (row == SETTINGS_HOTKEYS) value = "CHANGE KEYS";
         else if (const Level level = kSettingsRowLevel[row]; level != Level::Count)
             value = kLevelNames[static_cast<int>(level)][SettingLevel(level)];
         else {
@@ -314,9 +414,9 @@ const char* LobbyUi::DrawSettings(Canvas& canvas) const
         }
         const float valueX = panelX + 660.0f;
         p.TextFit(value, valueX, y, 0.86f, kValueTextWidth, A_MC, available ? kText : kFaint);
-        // The resolution has too many values for arrows: confirm lists them,
+        // The resolution and the hotkeys have a list instead of arrows,
         // and a grayed-out row has nothing to change to.
-        if (selected && available && row != SETTINGS_RESOLUTION)
+        if (selected && available && row != SETTINGS_RESOLUTION && row != SETTINGS_HOTKEYS)
             DrawValueArrows(p, frame_, valueX, y, kValueArrowSpan);
     }
 
@@ -324,23 +424,70 @@ const char* LobbyUi::DrawSettings(Canvas& canvas) const
         DrawResolutionList(canvas);
         return nullptr;
     }
+    // Three of them name the key that does the same in a match.
+    static char statsHelp[128], spectatorHelp[128], scoreHelp[128];
+    if (settings_.hotkeyName) {
+        const HotkeyName stats = settings_.hotkeyName(Hotkey::NetStats);
+        const HotkeyName score = settings_.hotkeyName(Hotkey::ScoreDisplay);
+        snprintf(statsHelp, sizeof(statsHelp),
+                 "Ping, delay and rollback shown during a match. %s changes it in a match too.",
+                 stats.text);
+        snprintf(spectatorHelp, sizeof(spectatorHelp),
+                 "What is drawn over a match you are watching. %s changes it while watching too.",
+                 stats.text);
+        snprintf(scoreHelp, sizeof(scoreHelp),
+                 "The set score shown at the top while you play. %s changes it in a match too.",
+                 score.text);
+    }
     const char* const help[SETTINGS_ROWS] = {
         "Choose the game's resolution from the ones your display offers.",
         "Fill the screen, or play in a window.",
         "On makes frame pacing consistent in exchange for adding input lag.",
         "Relay only hides your IP from your opponent. Automatic can be faster.",
         "Set the default delay offered to you before a match.",
-        "Ping, delay and rollback shown during a match. F3 changes it in a match too.",
-        "What is drawn over a match you are watching. F3 changes it while watching too.",
-        "The set score shown at the top while you play. F4 changes it in a match too.",
+        statsHelp, spectatorHelp, scoreHelp,
         "Go to Steam settings->Friends & Chat->Chat Filtering to change.",
         "Displays joinable lobby, and match stats on Discord profile.",
         "Restores the pain sounds from the Xbox 360 version. Ah, ah, DAMMIT.",
         "Sends the game log on exit and the crash log on a crash. Names and Steam IDs are removed.",
+        "Choose the keys for Timestone's shortcuts.",
     };
     if (!SettingAvailable(kSettingsRowSource[settingsCursor_]))
         return "Disabled on Wine: the Discord app cannot be reached from Wine or Proton.";
     return help[settingsCursor_];
+}
+
+const char* LobbyUi::DrawHotkeys(Canvas& canvas) const
+{
+    const Painter p(canvas, 1.0f, 0.0f);
+    p.Text("KEYBOARD SHORTCUTS", 76.0f, 70.0f, 0.62f, A_ML, kText, FONT_HEADING);
+
+    constexpr float kRowH = 44.0f, kPanelPad = 20.0f;
+    constexpr int kRows = kHotkeyCount + 1;
+    const float panelX = 170.0f, panelY = 160.0f, panelW = 940.0f;
+    p.Box(TEX_PANEL_DARK, panelX, panelY, panelW, 2.0f * kPanelPad + kRows * kRowH);
+    for (int row = 0; row < kRows; ++row) {
+        const float y = panelY + kPanelPad + (row + 0.5f) * kRowH;
+        const bool selected = row == hotkeyCursor_;
+        if (selected)
+            p.Box(TEX_ROW_SEL, panelX + 26.0f, y - 22.0f, panelW - 52.0f, 44.0f,
+                  WithAlpha(kWhite, SelectionPulse(frame_)));
+        p.Text(row < kHotkeyCount ? kHotkeyRows[row].label : "RESET TO DEFAULTS",
+               panelX + 64.0f, y, 0.82f, A_ML, selected ? kText : kDim);
+        if (row == kHotkeyCount) continue;
+        const float valueX = panelX + 660.0f;
+        if (selected && hotkeyPicking_) {
+            p.Text("PRESS A KEY", valueX, y, 0.82f, A_MC, kYellow);
+        } else {
+            const HotkeyName name = settings_.hotkeyName(static_cast<Hotkey>(row));
+            p.TextFit(name.text, valueX, y, 0.82f, kValueTextWidth, A_MC, kText);
+        }
+    }
+
+    if (hotkeyNote_[0]) return hotkeyNote_;
+    if (hotkeyPicking_) return "Press the new key on your keyboard. Esc cancels.";
+    return hotkeyCursor_ < kHotkeyCount ? kHotkeyRows[hotkeyCursor_].help
+                                        : "Put every shortcut back on its default key.";
 }
 
 void LobbyUi::DrawResolutionList(Canvas& canvas) const

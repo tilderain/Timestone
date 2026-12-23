@@ -66,7 +66,7 @@ pinned for the worker's process lifetime to prevent execution after DLL unloadin
 
 1. Reproduce with the same opponents, delay, rollback and stage settings.
 2. Keep Esc and the performance chart closed for at least 15 seconds.
-3. Press 0 to show just the chart, then test Esc separately.
+3. Press 0 (PERFORMANCE TEST in SETTINGS > KEYBOARD SHORTCUTS) to show just the chart, then test Esc separately.
 4. Retain the reports around visible skipping, noting which display was open.
 5. Compare a run with diagnostics disabled to check observer effects.
 

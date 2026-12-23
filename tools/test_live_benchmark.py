@@ -100,6 +100,7 @@ int main() {
 #include <thread>
 #include <vector>
 #include "live_benchmark.h"
+#include "hotkeys.h"
 #include "lag_diagnostics.h"
 std::atomic<bool> g_lagDiagnosticsMayBeEnabled{false};
 uint64_t LagDiagnostics_BeginSlow(LagMetric, int32_t) { return 0; }
@@ -143,7 +144,8 @@ bool EscMenuImGui_IsOpen() { return menu; }
 bool SteamTransport_IsActive() { return steam; }
 int connectionQueries = 0;
 const char* SteamLobby_GetConnectionType() { ++connectionQueries; return "Direct"; }
-bool KeyPressed(int vk) { assert(vk == '0'); const bool pressed = key; key = false; return pressed; }
+bool Hotkey_Pressed(Hotkey hotkey) { assert(hotkey == Hotkey::PerformanceTest); const bool pressed = key; key = false; return pressed; }
+HotkeyName Hotkey_Name(Hotkey) { return {"0"}; }
 std::deque<std::vector<uint8_t>> inbound;
 std::vector<std::vector<uint8_t>> outbound;
 bool Netplay_GetExtensionPacket(void* data, size_t capacity, size_t& size) {
