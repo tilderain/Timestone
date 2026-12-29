@@ -74,6 +74,7 @@ CPP_SRC   := \
 	$(SRCDIR)/code/d3d9ex.cpp \
 	$(SRCDIR)/code/method_hook.cpp \
 	$(SRCDIR)/code/environment_log.cpp \
+	$(SRCDIR)/code/driver_vsync_check.cpp \
 	$(SRCDIR)/code/mod_heap.cpp \
 	$(SRCDIR)/code/frame_pacing.cpp \
 	$(SRCDIR)/code/frame_schedule.cpp \
@@ -86,6 +87,7 @@ CPP_SRC   := \
 	$(SRCDIR)/code/chardata_check.cpp \
 	$(SRCDIR)/code/keyboard_input.cpp \
 	$(SRCDIR)/code/xinput_discovery.cpp \
+	$(SRCDIR)/code/dinput_hid_stringfix.cpp \
 	$(SRCDIR)/code/input_latch.cpp \
 	$(SRCDIR)/code/input_drop_check.cpp \
 	$(SRCDIR)/code/sanitize_log.cpp \
@@ -153,8 +155,7 @@ CPP_SRC   := \
 	$(SRCDIR)/imgui/imgui_impl_dx9.cpp \
 	$(SRCDIR)/imgui/imgui_impl_dx11.cpp \
 	$(SRCDIR)/imgui/imgui_impl_win32.cpp \
-	$(SRCDIR)/kiero/kiero.cpp \
-	$(SRCDIR)/utils/Patterns.cpp
+	$(SRCDIR)/kiero/kiero.cpp
 
 C_SRC     := \
 	$(SRCDIR)/third_party/stb_vorbis.c \

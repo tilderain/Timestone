@@ -201,6 +201,11 @@ async function view(request, url, env) {
   }
   const object = await env.LOGS.get(key);
   if (!object) return missing;
+  // ?raw=1: the bytes as stored, still gzip, for synclogs to unpack itself.
+  if (url.searchParams.get("raw") === "1")
+    return new Response(object.body, {
+      headers: { "content-type": "application/octet-stream", "cache-control": "private, no-store" },
+    });
   const body = key.endsWith(".gz")
     ? object.body.pipeThrough(new DecompressionStream("gzip"))
     : object.body;

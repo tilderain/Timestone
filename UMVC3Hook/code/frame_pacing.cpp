@@ -6,8 +6,12 @@
 #include "load_diag.h"
 #include "mk10utils.h"
 
+#include "environment_log.h"
+
 #include <Windows.h>
 #include <d3d9.h>
+#include <dwmapi.h>
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdio>
@@ -64,7 +68,15 @@ float g_holdWork[kHoldWindow] = {};
 int g_holdWorkCount = 0, g_holdWorkNext = 0;
 constexpr float kHoldLimitMs = 10.0f;  // never held further into the frame than this
 constexpr float kHoldEaseMs = 0.03f;   // most the hold comes down by in one frame
+// The hold and the Present after it end this long before the next frame's
+// deadline, where that frame's input decision begins (frame_schedule.cpp).
+// Before this the hold looked at the work alone (2026-12-20: on one laptop
+// Present went from under 1 ms to 4 to 8 ms in the middle of a game; held to
+// 8 to 10 ms first, a quarter of the frames ran past 16.7 ms and the game
+// fell up to nine frames behind the opponent's for the rest of the session).
+constexpr float kPresentRoomMs = 3.0f;
 float g_holdMs = 0.0f;                 // the hold in use, for display
+float g_lastWorkMs = -1.0f;            // the frame now in Present: its work, -1 if not seen
 
 // TEMPORARY (2026-11-19): one summary line every two seconds while even
 // pacing is being tuned. A line costs about 0.3 ms in the frame it is written
@@ -249,6 +261,118 @@ void LogStall(LONGLONG previousPresent, LONGLONG frameStart, LONGLONG beforePres
             frontProcess == GetCurrentProcessId() ? "in front" : "not in front", GetTickCount());
 }
 
+// ---------------------------------------------------------------------------
+// Slow frames, in any mode. Ten seconds of frames at a time (600): when a
+// tenth of them came more than a millisecond late, or Present took 4 ms or
+// more on half of them with VSync off, one line says where the time went and
+// what the machine was doing. Written when that starts, once a minute while
+// it lasts, and when it ends. The "Frame: slow" lines (slow_section.h) are
+// only written during a netplay game: a report of training mode slowing down
+// left nothing in the log (2026-12-19), and a netplay one could not say why
+// Present had slowed (2026-12-20).
+//
+// Not here: how long the graphics card took over a frame. Measuring that
+// needs a query object kept across frames, which has to be released for
+// every device reset.
+// ---------------------------------------------------------------------------
+constexpr int kSlowWindow = 600;
+constexpr float kSlowPresentMs = 4.0f;
+struct SlowWindow {
+    float interval[kSlowWindow], work[kSlowWindow], present[kSlowWindow];
+    int frames = 0, worked = 0, late = 0, presentSlow = 0;
+    float holdMin = 0.0f, holdMax = 0.0f;
+    bool loading = false;
+} g_slow; // the presenting thread's own
+
+// The value `share` of the way up the sorted values; sorts them.
+float Percentile(float* values, int count, double share)
+{
+    if (count <= 0) return 0.0f;
+    std::sort(values, values + count);
+    return values[static_cast<int>((count - 1) * share)];
+}
+
+// The display's rate as the desktop compositor has it now, 0 if not known.
+double CompositorRefreshHz()
+{
+    using GetTiming = HRESULT(WINAPI*)(HWND, DWM_TIMING_INFO*);
+    static const GetTiming get = [] {
+        const HMODULE module = LoadLibraryW(L"dwmapi.dll");
+        return module ? reinterpret_cast<GetTiming>(reinterpret_cast<void*>(
+                            GetProcAddress(module, "DwmGetCompositionTimingInfo")))
+                      : nullptr;
+    }();
+    DWM_TIMING_INFO info = {};
+    info.cbSize = sizeof(info);
+    if (!get || FAILED(get(nullptr, &info)) || !info.rateRefresh.uiDenominator) return 0.0;
+    return static_cast<double>(info.rateRefresh.uiNumerator) / info.rateRefresh.uiDenominator;
+}
+
+// After every Present of the game's device, from the presenting thread.
+// workMs is negative for a Present with no frame start of its own.
+void NoteSlowFrames(IDirect3DDevice9* device, float intervalMs, float workMs, float holdMs,
+                    float presentMs)
+{
+    SlowWindow& w = g_slow;
+    if (LoadDiag_Loading()) w.loading = true;
+    w.interval[w.frames] = intervalMs;
+    w.present[w.frames] = presentMs;
+    if (workMs >= 0.0f) w.work[w.worked++] = workMs;
+    if (intervalMs > kLateMs) ++w.late;
+    if (presentMs >= kSlowPresentMs) ++w.presentSlow;
+    if (!w.frames || holdMs < w.holdMin) w.holdMin = holdMs;
+    if (holdMs > w.holdMax) w.holdMax = holdMs;
+    if (++w.frames < kSlowWindow) return;
+
+    static bool slow = false;
+    static ULONGLONG slowSince = 0, lastLine = 0;
+    const ULONGLONG tick = GetTickCount64();
+    // The window is only sorted through when a line is written: an ordinary
+    // one costs the counting above and nothing more.
+    const int frames = w.frames, worked = w.worked, late = w.late;
+    const float holdMin = w.holdMin, holdMax = w.holdMax;
+    const bool now = !w.loading && // long frames are ordinary then
+        (late * 10 >= frames || (!IsLaunchVsyncEnabled() && w.presentSlow * 2 >= frames));
+    const bool loading = w.loading;
+    w.frames = w.worked = w.late = w.presentSlow = 0;
+    w.holdMax = 0.0f;
+    w.loading = false;
+    if (loading) return; // says nothing either way
+    if (!now) {
+        if (slow)
+            HookLog("FramePacing: frames are on time again, %.0f s after they began to run "
+                    "slow\n", (tick - slowSince) / 1000.0);
+        slow = false;
+        return;
+    }
+    if (slow && tick - lastLine < 60000) return;
+    if (!slow) slowSince = tick;
+    slow = true;
+    lastLine = tick;
+    double sum = 0.0;
+    for (int i = 0; i < frames; ++i) sum += w.interval[i];
+    const float presentTypical = Percentile(w.present, frames, 0.5);
+    const float presentHigh = w.present[static_cast<int>((frames - 1) * 0.99)];
+    const float presentMost = w.present[frames - 1];
+    const float workTypical = Percentile(w.work, worked, 0.5);
+    const float workHigh = worked ? w.work[static_cast<int>((worked - 1) * 0.99)] : 0.0f;
+    char processor[96];
+    EnvironmentLog_ProcessorSpeed(processor, sizeof(processor));
+    const HWND front = GetForegroundWindow();
+    DWORD frontProcess = 0;
+    if (front) GetWindowThreadProcessId(front, &frontProcess);
+    HookLog("FramePacing: slow frames: %d of %d came over %.1f ms after the one before (%.2f ms "
+            "on average) | work %.1f ms typically, %.1f at the 99th in a hundred | held to %.1f "
+            "to %.1f ms | Present %.1f ms typically, %.1f at the 99th, %.1f at most | %s | "
+            "display %.0f Hz | device state 0x%08X, vsync=%d | window %s | net frame %d "
+            "t=%lu\n",
+            late, frames, kLateMs, sum / frames, workTypical, workHigh, holdMin, holdMax,
+            presentTypical, presentHigh, presentMost, processor, CompositorRefreshHz(),
+            static_cast<unsigned>(D3D9Ex_DeviceState(device)), IsLaunchVsyncEnabled() ? 1 : 0,
+            frontProcess == GetCurrentProcessId() ? "in front" : "not in front",
+            Controller_GetNetFrameCount(), GetTickCount());
+}
+
 } // namespace
 
 void FramePacing_OnFrameStart()
@@ -349,8 +473,10 @@ int64_t FramePacing_BeforePresent(IDirect3DDevice9* device)
     LONGLONG target = 0;
     g_holdMs = 0.0f;
     g_displayHeldMs = 0.0f;
+    g_lastWorkMs = -1.0f;
     if (start && counter.QuadPart >= start) {
         const float work = static_cast<float>((counter.QuadPart - start) * g_qpcToMs);
+        g_lastWorkMs = work;
         // VSync paces the frame itself; with it on there is nothing to even out.
         if (!IsLaunchVsyncEnabled() && g_holdWorkCount >= 30) {
             float top[3] = {}; // the three longest, longest first
@@ -373,6 +499,30 @@ int64_t FramePacing_BeforePresent(IDirect3DDevice9* device)
             if (hold >= eased) eased = hold;
             else eased = eased - hold > kHoldEaseMs ? eased - kHoldEaseMs : hold;
             hold = eased;
+            // Then room for Present itself: the third longest of the last two
+            // seconds, as for the work. What Present is taken to need rises
+            // at once and comes down as gradually as the hold does, so the
+            // hold gives way the moment Present slows and comes back evenly.
+            {
+                float longest[3] = {};
+                for (int i = 0; i < g_presentTime.count; ++i) {
+                    const float value = g_presentTime.values[i];
+                    if (value > longest[0]) { longest[2] = longest[1]; longest[1] = longest[0]; longest[0] = value; }
+                    else if (value > longest[1]) { longest[2] = longest[1]; longest[1] = value; }
+                    else if (value > longest[2]) longest[2] = value;
+                }
+                // No more than leaves no hold at all: three long Presents (a
+                // load, a switch away from the game) would otherwise keep the
+                // hold off for as long as their length took to ease away.
+                const float most = static_cast<float>(kTargetMs) - kPresentRoomMs;
+                if (longest[2] > most) longest[2] = most;
+                static float presentNeeds = 0.0f;
+                if (longest[2] >= presentNeeds) presentNeeds = longest[2];
+                else presentNeeds = presentNeeds - longest[2] > kHoldEaseMs
+                    ? presentNeeds - kHoldEaseMs : longest[2];
+                const float room = static_cast<float>(kTargetMs) - kPresentRoomMs - presentNeeds;
+                if (hold > room) hold = room;
+            }
             if (kPacingLog) {
                 if (!g_log.held || hold < g_log.holdMin) g_log.holdMin = hold;
                 if (hold > g_log.holdMax) g_log.holdMax = hold;
@@ -459,6 +609,7 @@ void FramePacing_OnPresent(IDirect3DDevice9* device, int64_t beforeToken)
     if (beforeToken)
         g_presentTime.Add(static_cast<float>((counter.QuadPart - beforeToken) * g_qpcToMs));
     const LONGLONG previousPresent = g_lastPresent, frameStart = g_presentedStart;
+    const float workMs = g_lastWorkMs, holdMs = g_holdMs;
     if (g_lastPresent)
         g_intervals.Add(static_cast<float>((counter.QuadPart - g_lastPresent) * g_qpcToMs));
     g_lastPresent = counter.QuadPart;
@@ -471,6 +622,10 @@ void FramePacing_OnPresent(IDirect3DDevice9* device, int64_t beforeToken)
     ReleaseSRWLockExclusive(&g_lock);
     if (state >= 0) LogDisplayState(state, hz, latchAfter, latchBefore, bandLo, bandHi);
     LogStall(previousPresent, frameStart, beforeToken, counter.QuadPart);
+    if (previousPresent && beforeToken)
+        NoteSlowFrames(device, static_cast<float>((counter.QuadPart - previousPresent) * g_qpcToMs),
+                       workMs, holdMs,
+                       static_cast<float>((counter.QuadPart - beforeToken) * g_qpcToMs));
 
     if (report) {
         // early/late: frames more than 1 ms short of / over 16.67 ms.

@@ -257,7 +257,7 @@ motion, bindings, or the game's command and cancel rules.
 
 ## Sanitized text log
 
-**Send Log to Developer** in the Esc menu writes `Timestone.sanitized.log`
+**Upload Log to Developers** in the Esc menu writes `Timestone.sanitized.log`
 beside the log and sends that copy; **Open Timestone Log** opens the log
 itself. The crash dialog asks before it sends the sanitized crash report.
 

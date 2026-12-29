@@ -20,7 +20,13 @@
 #include <vector>
 
 extern void HookLog(const char*, ...);
+extern void HookLogFlush();
 extern "C" bool FrameStepper_IsBattleSynchronized();
+// dllmain.cpp: the game's last request was for fullscreen (shown as the mod's
+// borderless window unless D3D9Ex_Prepare decides otherwise); and whether this
+// run may only ever use that window.
+extern bool D3D9LogicalFullscreenRequested();
+extern bool D3D9BorderlessOnly();
 
 namespace {
 bool enabled = false;
@@ -175,6 +181,213 @@ BufferStats bufferStats;
 std::atomic<bool> betweenPresentTries {false};
 std::atomic<unsigned> presentCalls {0}, presentsStillDrawing {0}, buffersStagedEver {0};
 std::atomic<HRESULT> lastPresentResult {D3D_OK};
+// Present found the device hung or lost and no ResetEx has succeeded since.
+// While it is set D3D9Ex_Check asks for a reset even if the device says it is
+// fine, so the rebuild Present asked for cannot skip its Reset.
+std::atomic<bool> resetOwed {false};
+
+// ---------------------------------------------------------------------------
+// Real fullscreen (2026-12-20). A fullscreen request has always been turned
+// into a borderless window of the mod's own. In the uploaded logs only about
+// a fifth of installs had their frames shown without first going through the
+// desktop compositor, which costs about a refresh of delay; a borderless
+// window at the monitor's own size managed it on 24 installs of 64. Windows
+// 10 and 11 turn a fullscreen request into a borderless flip window of their
+// own ("fullscreen optimizations"), kept above the desktop, which may do
+// better. Whether it does is what this is here to find out: the game summary
+// line (frame_pacing.cpp) gives the latch either way.
+//
+// The device is still created windowed, and the game window is hidden behind
+// the launcher then. Once the window has been up and in front for two
+// seconds, outside a netplay game, the game is asked for one rebuild
+// (PresentFrame), and the Reset of that rebuild asks for fullscreen at the
+// picture's own size, in the display mode of that size nearest the desktop's
+// refresh rate (FullscreenModeFor). With a picture smaller than the monitor
+// Windows scales it, or the monitor changes mode, as the game unmodified
+// would have it. A Reset that fails is made again windowed at once, and
+// fullscreen is not asked for again in that run.
+//
+// Not used, the mod's borderless window as before: on Wine or
+// before Windows 10, for the two windows of local dual training, on a
+// monitor that is not the main one, and when the monitor lists no mode of
+// the picture's size.
+//
+// Only when the player picks it over borderless, and hidden from the menus for
+// now (kFullscreenOffered). With fullscreen optimizations turned off the game
+// owns the screen: slow to leave, and the display can change mode.
+// ---------------------------------------------------------------------------
+double NowMs();
+std::atomic<bool> fullscreenAllowed {false};   // [Graphics] D3D9ExFullscreen
+std::atomic<bool> fullscreenArmed {false};     // the next Reset may ask for it
+std::atomic<bool> fullscreenFailed {false};    // a Reset to it failed in this run
+std::atomic<bool> fullscreenActive {false};    // the device is fullscreen now
+std::atomic<UINT> activeWidth {0}, activeHeight {0}; // the back buffer in use
+D3DDISPLAYMODEEX fullscreenMode = {};          // the display mode for that Reset
+
+// Why real fullscreen is not used on this machine at all, or nullptr. Asked once.
+const char* FullscreenRuledOut()
+{
+    static const char* const reason = []() -> const char* {
+        if (D3D9BorderlessOnly()) return "local dual training shows two windows";
+        const HMODULE ntdll = GetModuleHandleA("ntdll.dll");
+        if (ntdll && GetProcAddress(ntdll, "wine_get_version")) return "running on Wine";
+        RTL_OSVERSIONINFOW version = {};
+        version.dwOSVersionInfoSize = sizeof(version);
+        using GetVersion = LONG(WINAPI*)(RTL_OSVERSIONINFOW*);
+        const auto getVersion = ntdll ? reinterpret_cast<GetVersion>(
+            reinterpret_cast<void*>(GetProcAddress(ntdll, "RtlGetVersion"))) : nullptr;
+        if (!getVersion || getVersion(&version) != 0 || version.dwMajorVersion < 10)
+            return "Windows older than 10";
+        return nullptr;
+    }();
+    return reason;
+}
+
+// How fullscreen optimizations are turned off, or nullptr. Asked once.
+const char* FullscreenOptimizationsOff()
+{
+    static const char* const reason = []() -> const char* {
+        // The "Disable fullscreen optimizations" box of the game's
+        // Compatibility tab, for this user or for everybody.
+        wchar_t exe[MAX_PATH] = {};
+        const DWORD exeLength = GetModuleFileNameW(nullptr, exe, MAX_PATH);
+        for (HKEY root : {HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE}) {
+            HKEY key = nullptr;
+            if (!exeLength || exeLength >= MAX_PATH ||
+                RegOpenKeyExW(root, L"Software\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Layers",
+                              0, KEY_QUERY_VALUE, &key) != ERROR_SUCCESS)
+                continue;
+            wchar_t layers[512] = {};
+            DWORD size = sizeof(layers) - sizeof(wchar_t), type = 0;
+            const bool found = RegQueryValueExW(key, exe, nullptr, &type,
+                reinterpret_cast<BYTE*>(layers), &size) == ERROR_SUCCESS && type == REG_SZ;
+            RegCloseKey(key);
+            if (found && wcsstr(layers, L"DISABLEDXMAXIMIZEDWINDOWEDMODE"))
+                return "off for the game";
+        }
+        // The switch for everything; 2 is off. Not documented by Microsoft,
+        // so only that one value is taken to mean anything.
+        HKEY key = nullptr;
+        if (RegOpenKeyExW(HKEY_CURRENT_USER, L"System\\GameConfigStore", 0, KEY_QUERY_VALUE, &key)
+            == ERROR_SUCCESS) {
+            DWORD mode = 0, size = sizeof(mode), type = 0;
+            const bool found = RegQueryValueExW(key, L"GameDVR_FSEBehaviorMode", nullptr, &type,
+                reinterpret_cast<BYTE*>(&mode), &size) == ERROR_SUCCESS && type == REG_DWORD;
+            RegCloseKey(key);
+            if (found && mode == 2) return "off for all games";
+        }
+        return nullptr;
+    }();
+    return reason;
+}
+
+// Whether the game's window is on the main monitor, the one fullscreen goes
+// to (the device is made on adapter 0).
+bool FullscreenOnMainMonitor()
+{
+    MONITORINFO info = {};
+    info.cbSize = sizeof(info);
+    const HMONITOR monitor = deviceWindow ? MonitorFromWindow(deviceWindow, MONITOR_DEFAULTTONULL) : nullptr;
+    return monitor && GetMonitorInfoA(monitor, &info) && (info.dwFlags & MONITORINFOF_PRIMARY);
+}
+
+// The main monitor's display mode for a picture of this size: the desktop's
+// own when that is the size, otherwise the listed mode of that size whose
+// refresh rate is nearest the desktop's. False when there is none.
+bool FullscreenModeFor(UINT width, UINT height, D3DDISPLAYMODEEX& out)
+{
+    if (!exDevice || !width || !height) return false;
+    D3DDISPLAYMODEEX desktop = {};
+    desktop.Size = sizeof(desktop);
+    if (FAILED(exDevice->GetDisplayModeEx(0, &desktop, nullptr)) || !desktop.RefreshRate) return false;
+    if (desktop.Width == width && desktop.Height == height) {
+        out = desktop;
+        return true;
+    }
+    IDirect3D9* plain = nullptr;
+    IDirect3D9Ex* core = nullptr;
+    if (FAILED(exDevice->GetDirect3D(&plain)) || !plain) return false;
+    const HRESULT asked = plain->QueryInterface(__uuidof(IDirect3D9Ex), reinterpret_cast<void**>(&core));
+    plain->Release();
+    if (FAILED(asked) || !core) return false;
+    D3DDISPLAYMODEFILTER filter = {};
+    filter.Size = sizeof(filter);
+    filter.Format = desktop.Format;
+    filter.ScanLineOrdering = D3DSCANLINEORDERING_PROGRESSIVE;
+    bool found = false;
+    UINT nearest = 0;
+    const UINT count = core->GetAdapterModeCountEx(D3DADAPTER_DEFAULT, &filter);
+    for (UINT i = 0; i < count; ++i) {
+        D3DDISPLAYMODEEX mode = {};
+        mode.Size = sizeof(mode);
+        if (FAILED(core->EnumAdapterModesEx(D3DADAPTER_DEFAULT, &filter, i, &mode)) ||
+            mode.Width != width || mode.Height != height || !mode.RefreshRate)
+            continue;
+        const UINT off = mode.RefreshRate > desktop.RefreshRate ? mode.RefreshRate - desktop.RefreshRate
+                                                                : desktop.RefreshRate - mode.RefreshRate;
+        if (!found || off < nearest) {
+            found = true;
+            nearest = off;
+            out = mode;
+        }
+    }
+    core->Release();
+    return found;
+}
+
+// Game thread, before a Present: whether to ask the game for the rebuild
+// that goes to fullscreen. Looked at every half second; decided once for a
+// size of picture, and said in the log either way.
+bool FullscreenSwitchDue()
+{
+    static unsigned presents = 0;
+    static UINT decidedWidth = 0, decidedHeight = 0;
+    static double inFrontSince = 0.0;
+    if (!fullscreenAllowed.load()) {
+        // Borderless picked: out of fullscreen if in it, and decided anew next time.
+        decidedWidth = 0;
+        inFrontSince = 0.0;
+        return fullscreenActive.load() && D3D9LogicalFullscreenRequested();
+    }
+    if (fullscreenActive.load(std::memory_order_relaxed) ||
+        fullscreenFailed.load(std::memory_order_relaxed) || ++presents % 30)
+        return false;
+    const UINT width = activeWidth.load(), height = activeHeight.load();
+    if (width == decidedWidth && height == decidedHeight) return false;
+    const HWND window = deviceWindow;
+    if (!D3D9LogicalFullscreenRequested() || FrameStepper_IsBattleSynchronized() || !window ||
+        !IsWindowVisible(window) || IsIconic(window) || GetForegroundWindow() != window) {
+        inFrontSince = 0.0;
+        return false;
+    }
+    const double now = NowMs();
+    if (inFrontSince == 0.0) inFrontSince = now;
+    if (now - inFrontSince < 2000.0) return false;
+    decidedWidth = width;
+    decidedHeight = height;
+    if (const char* reason = FullscreenRuledOut()) {
+        HookLog("D3D9Ex: fullscreen: the mod's borderless window is used (%s)\n", reason);
+        return false;
+    }
+    if (!FullscreenOnMainMonitor()) {
+        HookLog("D3D9Ex: fullscreen: the mod's borderless window is used (the window is not on "
+                "the main monitor)\n");
+        return false;
+    }
+    D3DDISPLAYMODEEX mode = {};
+    if (!FullscreenModeFor(width, height, mode)) {
+        HookLog("D3D9Ex: fullscreen: the mod's borderless window is used (the main monitor lists "
+                "no %ux%u mode)\n", width, height);
+        return false;
+    }
+    HookLog("D3D9Ex: fullscreen: asking the game for one rebuild, to go from the mod's borderless "
+            "window to a fullscreen request at %ux%u, %u Hz (fullscreen optimizations: %s)\n",
+            width, height, mode.RefreshRate,
+            FullscreenOptimizationsOff() ? FullscreenOptimizationsOff() : "on");
+    HookLogFlush(); // on disk before the rebuild, in case that never ends
+    fullscreenArmed.store(true);
+    return true;
+}
 // Switches back to what 0.6.3 did, for finding which change since then a
 // driver objects to (2026-11-21: a vertex buffer Lock failing with E_FAIL on
 // one NVIDIA machine from 0.6.4 on, 0.6.3 being fine there).
@@ -1156,12 +1369,166 @@ using RedrawFn = void(__fastcall*)(void*);
 RedrawFn originalRedraw = nullptr;
 thread_local bool inWindowRedraw = false;
 
+// Marking the thread (inWindowRedraw, PresentFrame below) only keeps the
+// repaint from presenting when this mod's Present hook is the first one
+// reached. An overlay that hooked Present later is reached before it, and
+// does its own Direct3D work on the window thread while the game thread is
+// in the middle of a frame (2026-12-20: after a switch to the borderless
+// window the window thread was inside DiscordHook64.dll from here, waiting
+// for the device, the game thread was waiting inside the NVIDIA driver, and
+// the driver's own thread never answered; three hangs in four runs on that
+// machine). So with the Ex device the game's redraw is not called at all.
+// What else it does, the game thread does every frame in
+// sRender::endFrameAndPresent (0x14053A250): present the other swapchains
+// and detach the draw nodes of retired textures.
 void __fastcall WindowRedraw(void* render)
 {
+    if (exDevice) {
+        static bool reported = false;
+        if (!reported) {
+            reported = true;
+            HookLog("D3D9Ex: the window's own repaint is left to the game thread's next frame\n");
+        }
+        return;
+    }
     inWindowRedraw = true;
     originalRedraw(render);
     inWindowRedraw = false;
 }
+
+// ---------------------------------------------------------------------------
+// The borderless window's picture at the monitor's size (2026-12-28).
+// Windows shows a window's frames without its compositor only when they are
+// the monitor's own size: in the uploaded logs 6 of 111 installs with a
+// borderless picture of another size had that, against 146 of 272 at the
+// monitor's. So the swapchain is made the monitor's size, and the game is
+// given a surface of its own size for its back buffer, which is stretched
+// onto the real one just before each Present (the compositor did it before,
+// to the same shape).
+//
+// Everything outside this file goes on seeing the game's size. An overlay
+// drawing in Present sees the game's surface if its hook runs before
+// PresentFrame, and the real back buffer if it runs inside it.
+// ---------------------------------------------------------------------------
+bool scalePicture = true;              // [Graphics] D3D9ExScalePicture
+IDirect3DSurface9* picture = nullptr;  // null while the two are the same size
+UINT chainWidth = 0, chainHeight = 0;  // the real back buffer
+thread_local bool presentingPicture = false;
+
+using GetBackBufferFn = HRESULT(WINAPI*)(IDirect3DDevice9*, UINT, UINT, D3DBACKBUFFER_TYPE,
+                                         IDirect3DSurface9**);
+GetBackBufferFn originalGetBackBuffer = nullptr;
+HRESULT WINAPI GetBackBuffer(IDirect3DDevice9* device, UINT chain, UINT index,
+                             D3DBACKBUFFER_TYPE type, IDirect3DSurface9** out)
+{
+    if (device != exDevice || !picture || presentingPicture || chain || index || !out)
+        return originalGetBackBuffer(device, chain, index, type, out);
+    picture->AddRef();
+    *out = picture;
+    return D3D_OK;
+}
+
+// The back buffer a request is to have: the monitor's size for a borderless
+// window, the request's own otherwise.
+void ChainSize(const D3DPRESENT_PARAMETERS& p, HWND window, UINT& width, UINT& height)
+{
+    width = p.BackBufferWidth;
+    height = p.BackBufferHeight;
+    if (!scalePicture || !p.Windowed || !width || !height || !D3D9LogicalFullscreenRequested() ||
+        D3D9BorderlessOnly())
+        return;
+    // The monitor ApplyD3D9BorderlessWindow puts the window on.
+    MONITORINFO info = {};
+    info.cbSize = sizeof(info);
+    if (!GetMonitorInfoA(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &info)) return;
+    width = info.rcMonitor.right - info.rcMonitor.left;
+    height = info.rcMonitor.bottom - info.rcMonitor.top;
+}
+
+// After the device was made or reset with a back buffer of ChainSize: the
+// game's own surface, when that is another size. False if it cannot be had.
+bool MakePicture(IDirect3DDevice9* device, const D3DPRESENT_PARAMETERS& asked, UINT width, UINT height)
+{
+    if (width != asked.BackBufferWidth || height != asked.BackBufferHeight) {
+        IDirect3DSurface9* surface = nullptr;
+        const HRESULT made = device->CreateRenderTarget(asked.BackBufferWidth, asked.BackBufferHeight,
+            asked.BackBufferFormat, D3DMULTISAMPLE_NONE, 0, FALSE, &surface, nullptr);
+        if (FAILED(made)) {
+            HookLog("D3D9Ex: no surface for the %ux%u picture (0x%08X); the back buffer keeps its "
+                    "size in this run\n", asked.BackBufferWidth, asked.BackBufferHeight, (unsigned)made);
+            scalePicture = false;
+            return false;
+        }
+        device->ColorFill(surface, nullptr, D3DCOLOR_XRGB(0, 0, 0));
+        picture = surface;
+        HookLog("D3D9Ex: the %ux%u picture is stretched onto a %ux%u back buffer, the monitor's size\n",
+                asked.BackBufferWidth, asked.BackBufferHeight, width, height);
+    }
+    chainWidth = width;
+    chainHeight = height;
+    return true;
+}
+
+void DropPicture()
+{
+    if (picture) picture->Release();
+    picture = nullptr;
+    chainWidth = chainHeight = 0;
+}
+
+// A ResetEx to a window. `parameters` has the game's size before and after.
+HRESULT ResetToWindow(D3DPRESENT_PARAMETERS* parameters)
+{
+    const D3DPRESENT_PARAMETERS asked = *parameters;
+    UINT width = 0, height = 0;
+    ChainSize(asked, deviceWindow, width, height);
+    parameters->BackBufferWidth = width;
+    parameters->BackBufferHeight = height;
+    HRESULT result = exDevice->ResetEx(parameters, nullptr);
+    if (result == D3D_OK && !MakePicture(exDevice, asked, width, height)) {
+        *parameters = asked;
+        result = exDevice->ResetEx(parameters, nullptr);
+        if (result == D3D_OK) MakePicture(exDevice, asked, asked.BackBufferWidth, asked.BackBufferHeight);
+    }
+    parameters->BackBufferWidth = asked.BackBufferWidth;
+    parameters->BackBufferHeight = asked.BackBufferHeight;
+    return result;
+}
+
+// Around a Present: the picture onto the real back buffer, which is the render
+// target meanwhile for the overlays that draw there. The game's state is put
+// back after, as its renderer remembers what it has set.
+struct PicturePresent {
+    IDirect3DSurface9 *back = nullptr, *target = nullptr, *depth = nullptr;
+    D3DVIEWPORT9 viewport = {};
+    RECT scissor = {};
+    explicit PicturePresent(IDirect3DDevice9* device)
+    {
+        if (device != exDevice || !picture ||
+            FAILED(originalGetBackBuffer(device, 0, 0, D3DBACKBUFFER_TYPE_MONO, &back)) || !back)
+            return;
+        device->StretchRect(picture, nullptr, back, nullptr, D3DTEXF_LINEAR);
+        device->GetRenderTarget(0, &target);
+        device->GetDepthStencilSurface(&depth);
+        device->GetViewport(&viewport);
+        device->GetScissorRect(&scissor);
+        device->SetDepthStencilSurface(nullptr);
+        device->SetRenderTarget(0, back);
+        presentingPicture = true;
+    }
+    ~PicturePresent()
+    {
+        if (!back) return;
+        presentingPicture = false;
+        if (target) exDevice->SetRenderTarget(0, target);
+        exDevice->SetDepthStencilSurface(depth);
+        exDevice->SetViewport(&viewport);
+        exDevice->SetScissorRect(&scissor);
+        if (depth) depth->Release();
+        if (target) target->Release();
+        back->Release();
+    }
+};
 
 HRESULT WINAPI PresentFrame(IDirect3DDevice9* device, const RECT* src, const RECT* dst,
     HWND window, const RGNDATA* dirty)
@@ -1189,12 +1556,19 @@ HRESULT WINAPI PresentFrame(IDirect3DDevice9* device, const RECT* src, const REC
         }
         return D3D_OK;
     }
+    if (device == exDevice && FullscreenSwitchDue()) {
+        // Told to the game as a lost device, as a display mode change is
+        // below: it rebuilds, and D3D9Ex_Check asks for the Reset.
+        resetOwed.store(true);
+        return D3DERR_DEVICELOST;
+    }
     if (device == exDevice) {
         // Before the pacing hold, so the hold absorbs the time this takes.
         WarmBuffers();
         WarmTextures();
         LogTextureStats();
     }
+    const PicturePresent shown(device); // before the hold, which allows for the work
     const int64_t pacing = FramePacing_BeforePresent(device);
     {
         // This hook owns Present on an Ex device, so the backend timing that
@@ -1288,6 +1662,53 @@ HRESULT WINAPI PresentFrame(IDirect3DDevice9* device, const RECT* src, const REC
                     modeChangePresents);
             lastModeChange = 0.0;
             modeChangePresents = 0;
+        }
+    }
+    // A hung device (Windows reset the display driver under the game), or one
+    // Present calls lost or not reset: only a ResetEx brings it back, so the
+    // game is told the device is lost and rebuilds, as for a mode change
+    // (D3D9Ex_Check asks for the reset). Before this the game closed
+    // (2026-12-17 and 2026-12-19: two sessions hung, both in the first frames
+    // of a rematch; lost and not reset have not been seen). It still closes,
+    // through Check below, when the reset did not cure it, when the game has
+    // not rebuilt after 120 more presents, or when it happens again within
+    // ten seconds of the device working.
+    {
+        static double lostSince = 0.0;    // 0: the device is working
+        static double lastLossOver = 0.0; // 0: it always has
+        static unsigned lostPresents = 0;
+        const double tick = NowMs();
+        if (result == D3DERR_DEVICEHUNG || result == D3DERR_DEVICELOST ||
+            result == D3DERR_DEVICENOTRESET) {
+            bool recover;
+            if (lostSince == 0.0) {
+                recover = lastLossOver == 0.0 || tick - lastLossOver >= 10000.0;
+                if (recover)
+                    HookLog("D3D9Ex: Present reports a %s device (0x%08X); asking the game for a rebuild\n",
+                            result == D3DERR_DEVICEHUNG ? "hung" : "lost", (unsigned)result);
+                else
+                    HookLog("D3D9Ex: Present reports a %s device (0x%08X) again, %.0f ms after the last time ended\n",
+                            result == D3DERR_DEVICEHUNG ? "hung" : "lost", (unsigned)result,
+                            tick - lastLossOver);
+                D3D9Ex_LogState();
+                EnvironmentLog_Memory("device hung or lost");
+                lostSince = tick;
+                lostPresents = 0;
+                resetOwed.store(true);
+            } else {
+                const bool wasReset = !resetOwed.load();
+                recover = !wasReset && ++lostPresents <= 120;
+                if (!recover)
+                    HookLog("D3D9Ex: the device is still not working %.0f ms on (0x%08X, %s)\n",
+                            tick - lostSince, (unsigned)result,
+                            wasReset ? "after a reset that succeeded" : "the game has not rebuilt");
+            }
+            if (recover) return D3DERR_DEVICELOST;
+        } else if (lostSince != 0.0) {
+            HookLog("D3D9Ex: the device works again %.0f ms after Present first failed (0x%08X)\n",
+                    tick - lostSince, (unsigned)result);
+            lostSince = 0.0;
+            lastLossOver = tick;
         }
     }
     // A Present that fails for want of memory, or is refused, loses that
@@ -1399,6 +1820,9 @@ bool D3D9Ex_Initialize()
     HookLog("D3D9Ex: backend enabled; set [Graphics] ExperimentalD3D9Ex=0 to revert\n");
     if (!stageBuffers) HookLog("D3D9Ex: static buffers are created on the GPU directly\n");
     plainPresent = !path[0] || GetPrivateProfileIntA("Graphics", "D3D9ExPlainPresent", 1, path) != 0;
+    fullscreenAllowed = kFullscreenOffered && path[0] &&
+        GetPrivateProfileIntA("Graphics", "D3D9ExFullscreen", 0, path) != 0;
+    scalePicture = !path[0] || GetPrivateProfileIntA("Graphics", "D3D9ExScalePicture", 1, path) != 0;
     deferTextures = !path[0] || GetPrivateProfileIntA("Graphics", "D3D9ExDeferTextures", 1, path) != 0;
     const int shadowSetting = path[0] ? GetPrivateProfileIntA("Graphics", "D3D9ExShadowBuffers", 1, path) : 1;
     shadowBuffers = shadowSetting != 0;
@@ -1415,6 +1839,15 @@ bool D3D9Ex_Initialize()
 
 bool D3D9Ex_Enabled() { return enabled; }
 
+bool D3D9Ex_Fullscreen() { return fullscreenActive.load(std::memory_order_relaxed); }
+bool D3D9Ex_FullscreenAvailable() { return kFullscreenOffered && exDevice && !FullscreenRuledOut(); }
+bool D3D9Ex_FullscreenAllowed() { return fullscreenAllowed.load(); }
+void D3D9Ex_AllowFullscreen(bool allowed)
+{
+    fullscreenAllowed.store(allowed);
+    if (!allowed) fullscreenArmed.store(false);
+}
+
 void D3D9Ex_FallBack()
 {
     // The texture hooks stay installed: without an Ex device they pass
@@ -1425,7 +1858,10 @@ void D3D9Ex_FallBack()
 
 const char* D3D9Ex_BackendName()
 {
-    if (exDevice) return "Direct3D 9Ex (flip)";
+    if (exDevice) {
+        if (fullscreenActive.load()) return "Direct3D 9Ex (fullscreen)";
+        return D3D9LogicalFullscreenRequested() ? "Direct3D 9Ex (flip, borderless)" : "Direct3D 9Ex (flip)";
+    }
     return fellBack ? "Direct3D 9 (9Ex unavailable)" : "Direct3D 9";
 }
 unsigned D3D9Ex_StagedTextures()
@@ -1458,6 +1894,12 @@ void D3D9Ex_LogState()
             deferTextures ? 1 : 0, plainPresent ? 1 : 0);
 }
 
+HRESULT D3D9Ex_DeviceState(IDirect3DDevice9* device)
+{
+    if (!device || device != exDevice) return D3D_OK;
+    return exDevice->CheckDeviceState(deviceWindow);
+}
+
 bool D3D9Ex_IsDevice(IDirect3DDevice9* device)
 {
     return device && device == exDevice;
@@ -1466,10 +1908,37 @@ bool D3D9Ex_IsDevice(IDirect3DDevice9* device)
 void D3D9Ex_Prepare(D3DPRESENT_PARAMETERS& p)
 {
     if (!enabled) return;
-    p.Windowed = TRUE;
-    p.FullScreen_RefreshRateInHz = 0;
-    p.SwapEffect = D3DSWAPEFFECT_FLIPEX;
-    p.BackBufferCount = 2;
+    // Fullscreen only for a Reset of the device there is, once armed
+    // (FullscreenSwitchDue), and in a display mode of the picture's size.
+    bool fullscreen = false;
+    if (exDevice && fullscreenArmed.load() && !fullscreenFailed.load() &&
+        D3D9LogicalFullscreenRequested() && !FullscreenRuledOut() && FullscreenOnMainMonitor()) {
+        D3DDISPLAYMODEEX mode = {};
+        if (FullscreenModeFor(p.BackBufferWidth, p.BackBufferHeight, mode)) {
+            fullscreenMode = mode;
+            fullscreen = true;
+        }
+    }
+    if (!fullscreen && exDevice && fullscreenArmed.load() && !fullscreenFailed.load() &&
+        D3D9LogicalFullscreenRequested()) {
+        static bool said = false; // armed, and still not asked for: say so once
+        if (!said) {
+            said = true;
+            HookLog("D3D9Ex: fullscreen: not asked for after all; the window is off the main "
+                    "monitor now, or it lists no %ux%u mode\n", p.BackBufferWidth, p.BackBufferHeight);
+        }
+    }
+    if (fullscreen) {
+        p.Windowed = FALSE;
+        p.FullScreen_RefreshRateInHz = fullscreenMode.RefreshRate;
+        p.SwapEffect = D3DSWAPEFFECT_DISCARD; // FLIPEX is for a window only
+        p.BackBufferCount = 1;
+    } else {
+        p.Windowed = TRUE;
+        p.FullScreen_RefreshRateInHz = 0;
+        p.SwapEffect = D3DSWAPEFFECT_FLIPEX;
+        p.BackBufferCount = 2;
+    }
     p.MultiSampleType = D3DMULTISAMPLE_NONE;
     p.MultiSampleQuality = 0;
     p.Flags &= ~D3DPRESENTFLAG_LOCKABLE_BACKBUFFER;
@@ -1543,6 +2012,11 @@ HRESULT D3D9Ex_Create(UINT adapter, D3DDEVTYPE type, HWND window, DWORD behavior
     // not have the flag gets the device without it.
     constexpr DWORD kEnablePresentStats = 0x00004000; // D3DCREATE_ENABLE_PRESENTSTATS
     IDirect3DDevice9Ex* device = nullptr;
+    const D3DPRESENT_PARAMETERS game = *parameters;
+    UINT width = 0, height = 0;
+    ChainSize(game, game.hDeviceWindow ? game.hDeviceWindow : window, width, height);
+    parameters->BackBufferWidth = width;
+    parameters->BackBufferHeight = height;
     const D3DPRESENT_PARAMETERS asked = *parameters;
     result = core->CreateDeviceEx(adapter, type, window, behavior | kEnablePresentStats,
                                   parameters, nullptr, &device);
@@ -1572,6 +2046,12 @@ HRESULT D3D9Ex_Create(UINT adapter, D3DDEVTYPE type, HWND window, DWORD behavior
         device->Release();
         return result;
     }
+    if (!MakePicture(device, game, width, height)) {
+        device->Release();
+        return E_FAIL;
+    }
+    parameters->BackBufferWidth = game.BackBufferWidth;
+    parameters->BackBufferHeight = game.BackBufferHeight;
     exDevice = device;
     deviceWindow = parameters->hDeviceWindow ? parameters->hDeviceWindow : window;
     auto** vtable = *reinterpret_cast<void***>(device);
@@ -1579,11 +2059,13 @@ HRESULT D3D9Ex_Create(UINT adapter, D3DDEVTYPE type, HWND window, DWORD behavior
         {vtable[26], (void*)CreateVertex, (void**)&originalVertexCreate, vtable, 26},
         {vtable[27], (void*)CreateIndex, (void**)&originalIndexCreate, vtable, 27},
         {vtable[17], (void*)PresentFrame, (void**)&originalPresent, vtable, 17},
+        {vtable[18], (void*)GetBackBuffer, (void**)&originalGetBackBuffer, vtable, 18},
         {vtable[65], (void*)SetTexture, (void**)&originalSetTexture, vtable, 65},
     };
     if (!Install(hooks, sizeof(hooks) / sizeof(hooks[0]))) {
         exDevice = nullptr;
         deviceWindow = nullptr;
+        DropPicture();
         device->Release();
         return E_FAIL;
     }
@@ -1634,15 +2116,76 @@ HRESULT D3D9Ex_Create(UINT adapter, D3DDEVTYPE type, HWND window, DWORD behavior
         else HookLog("D3D9Ex: buffer locks could not be hooked; buffers are locked on the GPU\n");
     }
     *output = device;
+    activeWidth.store(parameters->BackBufferWidth);
+    activeHeight.store(parameters->BackBufferHeight);
     HookLog("D3D9Ex: active FLIPEX device=%p maximumFrameLatency=1\n", device);
     return D3D_OK;
+}
+
+void D3D9Ex_PictureSize(IDirect3DDevice9* device, D3DPRESENT_PARAMETERS& effective)
+{
+    D3DSURFACE_DESC desc = {};
+    if (!D3D9Ex_IsDevice(device) || !picture || FAILED(picture->GetDesc(&desc))) return;
+    effective.BackBufferWidth = desc.Width;
+    effective.BackBufferHeight = desc.Height;
+}
+
+bool D3D9Ex_ChainSizeOwed(const D3DPRESENT_PARAMETERS& request)
+{
+    if (!exDevice || !chainWidth) return false;
+    UINT width = 0, height = 0;
+    ChainSize(request, deviceWindow, width, height);
+    return width != chainWidth || height != chainHeight;
 }
 
 HRESULT D3D9Ex_Reset(IDirect3DDevice9* device, D3DPRESENT_PARAMETERS* parameters)
 {
     if (!D3D9Ex_IsDevice(device)) return D3DERR_INVALIDCALL;
-    const HRESULT result = exDevice->ResetEx(parameters, nullptr);
-    if (result == D3D_OK) Check(exDevice->SetMaximumFrameLatency(1), "restore maximum frame latency");
+    DropPicture();
+    HRESULT result;
+    if (!parameters->Windowed) {
+        // Fullscreen in the mode D3D9Ex_Prepare chose. The mode's
+        // format is the display's; if that is refused, the back buffer's is
+        // tried, which is what some programs pass.
+        const D3DPRESENT_PARAMETERS asked = *parameters;
+        D3DDISPLAYMODEEX mode = fullscreenMode;
+        result = exDevice->ResetEx(parameters, &mode);
+        if (result == D3DERR_INVALIDCALL && mode.Format != asked.BackBufferFormat) {
+            *parameters = asked;
+            mode = fullscreenMode;
+            mode.Format = asked.BackBufferFormat;
+            result = exDevice->ResetEx(parameters, &mode);
+        }
+        if (SUCCEEDED(result)) {
+            if (result != D3D_OK)
+                HookLog("D3D9Ex: fullscreen: the Reset answered 0x%08X, taken as done\n", (unsigned)result);
+            result = D3D_OK; // the callers ask for exactly this
+            HookLog("D3D9Ex: fullscreen: in use at %ux%u, %u Hz (Windows presents it; "
+                    "the mod's borderless window is not)\n", asked.BackBufferWidth,
+                    asked.BackBufferHeight, mode.RefreshRate);
+        } else {
+            // Not again in this run, and the same Reset once more as the
+            // window it would have been without any of this.
+            HookLog("D3D9Ex: fullscreen: the Reset failed (0x%08X); back to the mod's borderless "
+                    "window for this run\n", (unsigned)result);
+            fullscreenFailed.store(true);
+            *parameters = asked;
+            parameters->Windowed = TRUE;
+            parameters->FullScreen_RefreshRateInHz = 0;
+            parameters->SwapEffect = D3DSWAPEFFECT_FLIPEX;
+            parameters->BackBufferCount = 2;
+            result = ResetToWindow(parameters);
+        }
+    } else {
+        result = ResetToWindow(parameters);
+    }
+    if (result == D3D_OK) {
+        fullscreenActive.store(!parameters->Windowed);
+        activeWidth.store(parameters->BackBufferWidth);
+        activeHeight.store(parameters->BackBufferHeight);
+        resetOwed.store(false);
+        Check(exDevice->SetMaximumFrameLatency(1), "restore maximum frame latency");
+    }
     return result;
 }
 
@@ -1652,5 +2195,10 @@ HRESULT D3D9Ex_Check(IDirect3DDevice9* device)
     const HRESULT result = exDevice->CheckDeviceState(deviceWindow);
     if (result == S_PRESENT_OCCLUDED) return D3D_OK;
     if (result == S_PRESENT_MODE_CHANGED) return D3DERR_DEVICENOTRESET;
+    // A hung device comes back with a reset, and so does one Present called
+    // lost or not reset whatever the device says of itself now (PresentFrame
+    // asks the game for the rebuild).
+    if (result == D3DERR_DEVICEHUNG) return D3DERR_DEVICENOTRESET;
+    if (result == D3D_OK && resetOwed.load()) return D3DERR_DEVICENOTRESET;
     return result;
 }

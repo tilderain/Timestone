@@ -279,7 +279,10 @@ void Replay_DrawOverlay();
 // -replay=<file> on the command line: the replay is opened from the lobby's
 // top menu as soon as that is up, and every frame's state is written next to
 // the file as text (<file>.<name>.trace) to be compared with another run's.
-//   -replay-mode=asplayed|clean|test|watch   (asplayed)
+//   -replay-mode=asplayed|clean|test|watch|catchup   (asplayed)
+//                                             catchup: watched as a spectator
+//                                             catching up, eight undrawn
+//                                             frames to each drawn one
 //   -replay-rollbacks=<first>-<last>          as played: only these
 //   -replay-name=<name>                       of the trace; the mode's otherwise
 //   -replay-dump=<frame>                      a snapdump of the frames up to it

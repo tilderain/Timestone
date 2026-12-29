@@ -12,6 +12,12 @@ void EnvironmentLog_Boot();
 // memory), for the crash report. Only reads a buffer filled at start-up.
 const char* EnvironmentLog_ProcessorLine();
 
+// How fast the processor is running now, as "processor 2100 of 2300 MHz
+// (allowed 2300)": the mean over its cores, their rated speed, and the lowest
+// speed any core is being held to (below the rated one when the system is
+// throttling it for heat or power). One system call; not for every frame.
+void EnvironmentLog_ProcessorSpeed(char* out, size_t size);
+
 // The DLLs in the process that are neither Windows' own nor the game's:
 // overlays, injectors, other mods. Written only when the list differs from
 // the one last written, so it can be called wherever something may have been
@@ -27,6 +33,12 @@ void EnvironmentLog_Controllers();
 // mode of the monitor the window is on. Written only when it changes.
 void EnvironmentLog_Display(HWND window, unsigned width, unsigned height, bool windowed,
                             bool vsync);
+
+// What could keep Windows from showing the game's frames directly: every
+// monitor with its mode and whether HDR is on, and the windows of other
+// programs over the game's. Written only when it changes, from a thread of its
+// own; called as a netplay game ends.
+void EnvironmentLog_Screens();
 
 // How much memory the process and its picture are using, in one line: asked
 // for wherever a long session might be growing (each game's boot, each return

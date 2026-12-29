@@ -107,10 +107,11 @@ Project Slippi - Inspiration and keeping Ganondorf alive
 Those random guys who played with me in an ingame lobby one day
 
 
-# Third-Party Licenses
+# License
 
-Licenses for code used in this project are available in [THIRDPARTYNOTICES](THIRDPARTYNOTICES).
-These licenses cover only their projects, not all of Timestone. Timestone licensing is undecided.
+Timestone's own code is under the [BSD 3-Clause License](LICENSE). The parts listed below keep their own terms, which are in [THIRDPARTYNOTICES](THIRDPARTYNOTICES).
+
+# Third-Party Licenses
 
 | Component | License / notices |
 | --- | --- |
@@ -123,7 +124,7 @@ These licenses cover only their projects, not all of Timestone. Timestone licens
 | Hacker Disassembler Engine inside MinHook | BSD-2-Clause, Vyacheslav Patkov; full HDE32/HDE64 notices included |
 | [stb_vorbis and ImGui's three imstb headers](https://github.com/nothings/stb) | MIT OR Unlicense, Sean Barrett, MIT used |
 | [ProggyClean embedded font](https://github.com/bluescan/proggyfonts) | MIT, Tristan Grimmer, separate from ImGui's notice |
-| [ModUtils helpers](https://github.com/CookiePLMonster/ModUtils) | MIT, Adrian Zdanowicz (Silent), (CitizenFX scanner needs a license check) |
+| [ModUtils helpers](https://github.com/CookiePLMonster/ModUtils) | MIT, Adrian Zdanowicz (Silent) |
 | Archer's framestepper | MIT, Archer; see [the repo](https://github.com/ArcherOfLegend/FrameStepper) |
 | [Ultimate ASI Loader 9.7.2 x64](https://github.com/ThirteenAG/Ultimate-ASI-Loader) | MIT, ThirteenAG; bundled as dinput8.dll |
 | miniz inside Ultimate ASI Loader | MIT, RAD Game Tools/Valve and Rich Geldreich/Tenacious Software |

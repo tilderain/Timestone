@@ -1045,11 +1045,18 @@ void Native_EnsurePadSlotsActive()
     if (!pad) return;
     using Redetect = uint32_t(__fastcall*)(void*, uint32_t, uint32_t);
     static bool logged[4] = {};
+    // A DirectInput search (flag 0x10) is dear, and one that found nothing
+    // finds nothing for the slots above either: they look for XInput only, as
+    // in the game itself, where only the lowest empty slot searches. A pad
+    // plugged in later gets its search from xinput_discovery.cpp.
+    bool emptyBelow = false;
     for (uint32_t slot = 0; slot < 4; ++slot) {
         uint8_t* slotObject = static_cast<uint8_t*>(pad) + SPAD_SLOT_BASE + slot * SPAD_SLOT_STRIDE;
-        if (slotObject[SPAD_SLOT_ACTIVE]) continue;
-        Native<Redetect>(SPAD_REDETECT_SLOT)(pad, slot, 0x18);
-        if (slotObject[SPAD_SLOT_ACTIVE] && !logged[slot]) {
+        const bool wasActive = slotObject[SPAD_SLOT_ACTIVE];
+        if (!wasActive)
+            Native<Redetect>(SPAD_REDETECT_SLOT)(pad, slot, emptyBelow ? 0x08 : 0x18);
+        emptyBelow |= slotObject[SPAD_SLOT_ACTIVE] && !slotObject[SPAD_SLOT_KIND];
+        if (!wasActive && slotObject[SPAD_SLOT_ACTIVE] && !logged[slot]) {
             logged[slot] = true;
             HookLog("LobbyNative: pad slot %u activated (kind=%u)\n", slot, slotObject[SPAD_SLOT_KIND]);
         }

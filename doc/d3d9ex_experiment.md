@@ -97,6 +97,15 @@ time fell from 845 ms to 56 ms for a similar batch. The `DwmFlush` version has
 not run on Windows: the checks are `late=0` in the `PACING` lines again and the
 `fill` figure in the `D3D9Ex: textures created=` lines staying low.
 
+## Back buffer at the monitor's size
+
+In a borderless window the swapchain is the monitor's size whatever resolution
+is chosen (2026-12-28), as Windows only skips its compositor for frames of the
+monitor's size. `GetBackBuffer` gives the game a surface of its own size
+instead, and `PicturePresent` stretches it onto the real back buffer before
+each Present. The rest of the mod sees the game's size. `[Graphics]
+D3D9ExScalePicture=0` turns it off. Built; not run in the game.
+
 ## Managed resource adaptation
 
 The native game cannot run on a bare Ex device because it uses MANAGED resources.

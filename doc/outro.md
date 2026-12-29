@@ -88,3 +88,18 @@ input timeline as the intro's is (`doc/intro.md`): while `oStepResult8` runs,
 the raw pad read returns the confirm mask (`sPad+0xBD8`) on a face button
 newly pressed by either player, else 0. A spectator runs the same path.
 Netplay outside a room keeps the behaviour described above.
+
+## 2026-12-28: skipping with a button held (built, not run)
+
+Reported 2026-12-26: the win screen could not be skipped while a button was
+held for a charge. The timeline's skip bit was set for as long as any attack
+was held, and the skip is taken where the bit goes from clear to set in either
+player's input. One held attack therefore blocked every later press, the
+opponent's included. The bit is now sent on the frame an attack goes down
+(`skip_press.h`, `CaptureLocalSkipInput`; `tools/test_skip_press.py`), for the
+intro, the outro and the result screen. A button already down when the phase
+begins is not a press; before, it could be taken as one.
+
+How the bit is read is unchanged, so old replays play back as they did and a
+peer on an older version leaves on the same frame. An older peer that holds a
+button still blocks the skip for both.

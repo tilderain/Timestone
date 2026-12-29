@@ -1086,6 +1086,10 @@ bool ChrSelImGui_ApplyRestart(int32_t targetFrame)
         HookLog("ChrSelImGui: spectator restart queued at frame %d\n", targetFrame);
         return true;
     }
+    // Offline with no new roster: the training mode's reset (FrameStepper),
+    // which leaves the mode, stage, teams and training settings alone.
+    if (!g_pendingRoster && !Netplay_IsActive())
+        return true;
     RosterConfig restartRoster = {};
     if (g_pendingRoster) {
         if (targetFrame != g_pendingTargetFrame ||

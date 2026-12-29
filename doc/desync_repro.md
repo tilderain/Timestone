@@ -47,7 +47,7 @@ of characters, so a difference usually shows here long before it does there.
 
 ## Command line
 
-    umvc3.exe -replay=<file> [-replay-mode=asplayed|clean|test|watch]
+    umvc3.exe -replay=<file> [-replay-mode=asplayed|clean|test|watch|catchup]
               [-replay-rollbacks=A-B] [-replay-name=<trace name>]
               [-replay-end=<frame>] [-replay-dump=<frame>] [-replay-exit]
 
@@ -76,6 +76,12 @@ is over when its trace is, so a launcher that returns at once is fine):
                                      snapdumps of both runs, through
                                      compare_desync_dumps.py
     run / compare                    one run; two traces
+    catchup [<files>]                each replay watched as a late spectator
+                                     catches up on it (`-replay-mode=catchup`:
+                                     a drawn frame, then eight re-simulated
+                                     from its snapshot, to the end); says which
+                                     crashed, stopped early, or logged a
+                                     `GeneratorTail:` line or a differing check
 
 A run takes the game's own time (a frame is a drawn frame): the match's length
 plus the boot. Traces are reused unless `--rerun`.

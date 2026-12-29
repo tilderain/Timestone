@@ -277,7 +277,7 @@ LRESULT CALLBACK SettingsWndProc(HWND window, UINT message,
         if (SendMessageA(resolution, CB_GETCOUNT, 0, 0) == 0)
             HookLog("LaunchMenu: no D3D9 resolution choices available; custom entry remains enabled\n");
         SendMessageA(resolution, CB_LIMITTEXT, 63, 0);
-        HWND fullscreen = CreateWindowA("BUTTON", "Fullscreen",
+        HWND fullscreen = CreateWindowA("BUTTON", "Borderless",
             WS_VISIBLE | WS_CHILD | WS_TABSTOP | BS_AUTOCHECKBOX,
             282, 74, 110, 24, window,
             reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_FULLSCREEN)), nullptr, nullptr);

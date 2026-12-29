@@ -29,14 +29,17 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 (umask 077; printf 'authorization: Bearer %s\n' "$key" > "$work/header")
 
-cursor=
+# With no prefix, only the three kinds: the bucket holds other things too.
 : > "$work/keys"
-while :; do
-  curl -sS -f -G -H @"$work/header" --data-urlencode "prefix=$prefix" \
-    ${cursor:+--data-urlencode "cursor=$cursor"} "$host/list" > "$work/page"
-  grep -v '^cursor=' "$work/page" >> "$work/keys" || true
-  cursor=$(sed -n 's/^cursor=//p' "$work/page")
-  [ -n "$cursor" ] || break
+for part in ${prefix:-crash/ log/ desync/}; do
+  cursor=
+  while :; do
+    curl -sS -f -G -H @"$work/header" --data-urlencode "prefix=$part" \
+      ${cursor:+--data-urlencode "cursor=$cursor"} "$host/list" > "$work/page"
+    grep -v '^cursor=' "$work/page" >> "$work/keys" || true
+    cursor=$(sed -n 's/^cursor=//p' "$work/page")
+    [ -n "$cursor" ] || break
+  done
 done
 
 # One "url / output file" pair for each key not on disk yet.
@@ -46,19 +49,35 @@ while read -r name; do
   file="$out/${name%.gz}"
   [ -s "$file" ] && continue
   mkdir -p "$(dirname "$file")"
-  printf 'url = "%s/view/%s"\noutput = "%s"\n' "$host" "$name" "$file" >> "$work/todo"
+  # A .gz comes as stored (?raw=1), far smaller, and is unpacked below.
+  case "$name" in
+    *.gz) printf 'url = "%s/view/%s?raw=1"\noutput = "%s.part"\n' "$host" "$name" "$file" ;;
+    *) printf 'url = "%s/view/%s"\noutput = "%s"\n' "$host" "$name" "$file" ;;
+  esac >> "$work/todo"
 done < "$work/keys"
 
 new=$(grep -c '^url' "$work/todo" || true)
 if [ "$new" -gt 0 ]; then
   # curl's exit code is only the last transfer's; what failed is counted below.
-  curl -sS -f -Z --parallel-max 8 -H @"$work/header" -K "$work/todo" || true
+  curl -sS -f -Z --parallel-max 24 -H @"$work/header" -K "$work/todo" || true
 fi
 missing=0
 while read -r name; do
   case "$name" in crash/*.log|crash/*.log.gz|crash/*.tsr|crash/*.tsr.gz|log/*.log|log/*.log.gz|desync/*.tsr|desync/*.tsr.gz) ;; *) continue ;; esac
-  [ -s "$out/${name%.gz}" ] && continue
-  rm -f "$out/${name%.gz}"
+  file="$out/${name%.gz}"
+  if [ -f "$file.part" ]; then
+    # Cut short, it fails to unpack and is fetched again next time. A worker
+    # from before ?raw=1 sends it unpacked already: no gzip header, kept as is.
+    if [ "$(head -c 2 "$file.part" | od -An -tx1 | tr -d ' \n')" != 1f8b ]; then
+      mv "$file.part" "$file"
+    elif gzip -dc "$file.part" > "$file" 2>/dev/null; then
+      rm -f "$file.part"
+    else
+      rm -f "$file" "$file.part"
+    fi
+  fi
+  [ -s "$file" ] && continue
+  rm -f "$file"
   missing=$((missing + 1))
   echo "not fetched: $name" >&2
 done < "$work/keys"
