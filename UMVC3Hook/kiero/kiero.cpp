@@ -32,6 +32,7 @@
 
 #if KIERO_USE_MINHOOK
 # include "minhook/include/MinHook.h"
+# include "../code/method_hook.h"
 #endif
 
 #ifdef _UNICODE
@@ -44,6 +45,8 @@
 
 static kiero::RenderType::Enum g_renderType = kiero::RenderType::None;
 static uint150_t* g_methodsTable = NULL;
+// The engine device's own vtable (initFromD3D9Device), for MethodHook_Create.
+static void** g_d3d9Vtable = NULL;
 
 kiero::Status::Enum kiero::initFromD3D9Device(void* device)
 {
@@ -57,6 +60,7 @@ kiero::Status::Enum kiero::initFromD3D9Device(void* device)
 		return Status::UnknownError;
 
 	::memcpy(g_methodsTable, *(uint150_t**)device, 119 * sizeof(uint150_t));
+	g_d3d9Vtable = *(void***)device;
 #if KIERO_USE_MINHOOK
 	MH_STATUS status = MH_Initialize();
 	if (status != MH_OK && status != MH_ERROR_ALREADY_INITIALIZED)
@@ -692,10 +696,12 @@ void kiero::shutdown()
 	{
 #if KIERO_USE_MINHOOK
 		MH_DisableHook(MH_ALL_HOOKS);
+		MethodHook_RestoreSlots();
 #endif
 
 		::free(g_methodsTable);
 		g_methodsTable = NULL;
+		g_d3d9Vtable = NULL;
 		g_renderType = RenderType::None;
 	}
 }
@@ -710,7 +716,12 @@ kiero::Status::Enum kiero::bind(uint16_t _index, void** _original, void* _functi
 	{
 #if KIERO_USE_MINHOOK
 		void* target = (void*)g_methodsTable[_index];
-		if (MH_CreateHook(target, _function, _original) != MH_OK || MH_EnableHook(target) != MH_OK)
+		if (g_d3d9Vtable != NULL)
+		{
+			if (MethodHook_Create(g_d3d9Vtable, _index, _function, _original) != MH_OK)
+				return Status::UnknownError;
+		}
+		else if (MH_CreateHook(target, _function, _original) != MH_OK || MH_EnableHook(target) != MH_OK)
 		{
 			return Status::UnknownError;
 		}
@@ -729,7 +740,10 @@ void kiero::unbind(uint16_t _index)
 	if (g_renderType != RenderType::None)
 	{
 #if KIERO_USE_MINHOOK
-		MH_DisableHook((void*)g_methodsTable[_index]);
+		if (g_d3d9Vtable != NULL)
+			MethodHook_Remove((void*)g_methodsTable[_index]);
+		else
+			MH_DisableHook((void*)g_methodsTable[_index]);
 #endif
 	}
 }
