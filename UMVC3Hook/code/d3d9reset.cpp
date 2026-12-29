@@ -1567,6 +1567,28 @@ bool D3D9Reset_SetFullscreen(bool enabled)
     return true;
 }
 
+DisplayMode D3D9Reset_GetDisplayMode()
+{
+    if (!D3D9Reset_IsFullscreen()) return DisplayMode::Windowed;
+    return D3D9Ex_FullscreenAvailable() && D3D9Ex_FullscreenAllowed()
+        ? DisplayMode::Fullscreen : DisplayMode::Borderless;
+}
+
+bool D3D9Reset_SetDisplayMode(DisplayMode mode)
+{
+    const bool filled = mode != DisplayMode::Windowed, fullscreen = mode == DisplayMode::Fullscreen;
+    if (filled && D3D9Ex_FullscreenAvailable()) {
+        char path[MAX_PATH] = {};
+        LaunchMenuUtils::GetSettingsPath(path, sizeof(path));
+        if (!IniSafe_WriteString("Graphics", "D3D9ExFullscreen", fullscreen ? "1" : "0", path))
+            return false;
+        D3D9Ex_AllowFullscreen(fullscreen);
+    } else if (fullscreen) {
+        return false;
+    }
+    return filled == D3D9Reset_IsFullscreen() || D3D9Reset_SetFullscreen(filled);
+}
+
 bool D3D9Reset_SetVsync(bool enabled)
 {
     void* render = *reinterpret_cast<void**>(_addr(0x140E179A8));

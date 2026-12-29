@@ -516,12 +516,14 @@ void EscMenuImGui_DrawDisplaySettings()
     if (resolutionSaveFailed)
         ImGui::TextUnformatted("Could not save/apply resolution");
 
-    bool fullscreen = D3D9Reset_IsFullscreen();
-    static bool fullscreenSaveFailed = false;
-    if (ImGui::Checkbox("Fullscreen", &fullscreen))
-        fullscreenSaveFailed = !D3D9Reset_SetFullscreen(fullscreen);
-    if (fullscreenSaveFailed)
-        ImGui::TextUnformatted("Could not save/apply fullscreen.");
+    static const char* const displayModes[] = {"Windowed", "Borderless", "Fullscreen"};
+    int displayMode = static_cast<int>(D3D9Reset_GetDisplayMode());
+    static bool displayModeFailed = false;
+    ImGui::SetNextItemWidth(180.0f);
+    if (ImGui::Combo("Display mode", &displayMode, displayModes, D3D9Ex_FullscreenAvailable() ? 3 : 2))
+        displayModeFailed = !D3D9Reset_SetDisplayMode(static_cast<DisplayMode>(displayMode));
+    if (displayModeFailed)
+        ImGui::TextUnformatted("Could not save/apply the display mode.");
 
     bool vsync = IsLaunchVsyncEnabled();
     static bool vsyncSaveFailed = false;

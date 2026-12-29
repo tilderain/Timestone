@@ -16,6 +16,13 @@ HRESULT D3D9Ex_Check(IDirect3DDevice9* device);
 // The Ex device is in fullscreen as Windows presents it, not in the mod's
 // borderless window (see "Real fullscreen" in d3d9ex.cpp).
 bool D3D9Ex_Fullscreen();
+// Whether the menus list it. Hidden (2026-12-28): on the first PC it was tried
+// on, borderless had the same latency and does not minimize on alt-tab.
+inline constexpr bool kFullscreenOffered = false;
+bool D3D9Ex_FullscreenAvailable(); // offered, and this machine can have it
+// The player's pick of it over borderless ([Graphics] D3D9ExFullscreen).
+bool D3D9Ex_FullscreenAllowed();
+void D3D9Ex_AllowFullscreen(bool allowed);
 // What the device says of itself now (CheckDeviceState: occluded, the mode
 // changed, lost, hung), unmapped; D3D_OK for a device that is not the Ex one.
 HRESULT D3D9Ex_DeviceState(IDirect3DDevice9* device);

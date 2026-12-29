@@ -206,15 +206,17 @@ std::atomic<bool> resetOwed {false};
 // would have it. A Reset that fails is made again windowed at once, and
 // fullscreen is not asked for again in that run.
 //
-// Not used, the mod's borderless window as before: with fullscreen
-// optimizations turned off for the game or for everything (the game would
-// own the screen: slow to leave, and the display changes mode), on Wine or
+// Not used, the mod's borderless window as before: on Wine or
 // before Windows 10, for the two windows of local dual training, on a
 // monitor that is not the main one, and when the monitor lists no mode of
 // the picture's size.
+//
+// Only when the player picks it over borderless, and hidden from the menus for
+// now (kFullscreenOffered). With fullscreen optimizations turned off the game
+// owns the screen: slow to leave, and the display can change mode.
 // ---------------------------------------------------------------------------
 double NowMs();
-bool fullscreenAllowed = true;                 // [Graphics] D3D9ExFullscreen
+std::atomic<bool> fullscreenAllowed {false};   // [Graphics] D3D9ExFullscreen
 std::atomic<bool> fullscreenArmed {false};     // the next Reset may ask for it
 std::atomic<bool> fullscreenFailed {false};    // a Reset to it failed in this run
 std::atomic<bool> fullscreenActive {false};    // the device is fullscreen now
@@ -225,7 +227,6 @@ D3DDISPLAYMODEEX fullscreenMode = {};          // the display mode for that Rese
 const char* FullscreenRuledOut()
 {
     static const char* const reason = []() -> const char* {
-        if (!fullscreenAllowed) return "turned off in Timestone.ini";
         if (D3D9BorderlessOnly()) return "local dual training shows two windows";
         const HMODULE ntdll = GetModuleHandleA("ntdll.dll");
         if (ntdll && GetProcAddress(ntdll, "wine_get_version")) return "running on Wine";
@@ -236,6 +237,15 @@ const char* FullscreenRuledOut()
             reinterpret_cast<void*>(GetProcAddress(ntdll, "RtlGetVersion"))) : nullptr;
         if (!getVersion || getVersion(&version) != 0 || version.dwMajorVersion < 10)
             return "Windows older than 10";
+        return nullptr;
+    }();
+    return reason;
+}
+
+// How fullscreen optimizations are turned off, or nullptr. Asked once.
+const char* FullscreenOptimizationsOff()
+{
+    static const char* const reason = []() -> const char* {
         // The "Disable fullscreen optimizations" box of the game's
         // Compatibility tab, for this user or for everybody.
         wchar_t exe[MAX_PATH] = {};
@@ -252,7 +262,7 @@ const char* FullscreenRuledOut()
                 reinterpret_cast<BYTE*>(layers), &size) == ERROR_SUCCESS && type == REG_SZ;
             RegCloseKey(key);
             if (found && wcsstr(layers, L"DISABLEDXMAXIMIZEDWINDOWEDMODE"))
-                return "fullscreen optimizations are turned off for the game";
+                return "off for the game";
         }
         // The switch for everything; 2 is off. Not documented by Microsoft,
         // so only that one value is taken to mean anything.
@@ -263,7 +273,7 @@ const char* FullscreenRuledOut()
             const bool found = RegQueryValueExW(key, L"GameDVR_FSEBehaviorMode", nullptr, &type,
                 reinterpret_cast<BYTE*>(&mode), &size) == ERROR_SUCCESS && type == REG_DWORD;
             RegCloseKey(key);
-            if (found && mode == 2) return "fullscreen optimizations are turned off for all games";
+            if (found && mode == 2) return "off for all games";
         }
         return nullptr;
     }();
@@ -332,6 +342,12 @@ bool FullscreenSwitchDue()
     static unsigned presents = 0;
     static UINT decidedWidth = 0, decidedHeight = 0;
     static double inFrontSince = 0.0;
+    if (!fullscreenAllowed.load()) {
+        // Borderless picked: out of fullscreen if in it, and decided anew next time.
+        decidedWidth = 0;
+        inFrontSince = 0.0;
+        return fullscreenActive.load() && D3D9LogicalFullscreenRequested();
+    }
     if (fullscreenActive.load(std::memory_order_relaxed) ||
         fullscreenFailed.load(std::memory_order_relaxed) || ++presents % 30)
         return false;
@@ -364,7 +380,9 @@ bool FullscreenSwitchDue()
         return false;
     }
     HookLog("D3D9Ex: fullscreen: asking the game for one rebuild, to go from the mod's borderless "
-            "window to a fullscreen request at %ux%u, %u Hz\n", width, height, mode.RefreshRate);
+            "window to a fullscreen request at %ux%u, %u Hz (fullscreen optimizations: %s)\n",
+            width, height, mode.RefreshRate,
+            FullscreenOptimizationsOff() ? FullscreenOptimizationsOff() : "on");
     HookLogFlush(); // on disk before the rebuild, in case that never ends
     fullscreenArmed.store(true);
     return true;
@@ -1659,7 +1677,8 @@ bool D3D9Ex_Initialize()
     HookLog("D3D9Ex: backend enabled; set [Graphics] ExperimentalD3D9Ex=0 to revert\n");
     if (!stageBuffers) HookLog("D3D9Ex: static buffers are created on the GPU directly\n");
     plainPresent = !path[0] || GetPrivateProfileIntA("Graphics", "D3D9ExPlainPresent", 1, path) != 0;
-    fullscreenAllowed = !path[0] || GetPrivateProfileIntA("Graphics", "D3D9ExFullscreen", 1, path) != 0;
+    fullscreenAllowed = kFullscreenOffered && path[0] &&
+        GetPrivateProfileIntA("Graphics", "D3D9ExFullscreen", 0, path) != 0;
     deferTextures = !path[0] || GetPrivateProfileIntA("Graphics", "D3D9ExDeferTextures", 1, path) != 0;
     const int shadowSetting = path[0] ? GetPrivateProfileIntA("Graphics", "D3D9ExShadowBuffers", 1, path) : 1;
     shadowBuffers = shadowSetting != 0;
@@ -1677,6 +1696,13 @@ bool D3D9Ex_Initialize()
 bool D3D9Ex_Enabled() { return enabled; }
 
 bool D3D9Ex_Fullscreen() { return fullscreenActive.load(std::memory_order_relaxed); }
+bool D3D9Ex_FullscreenAvailable() { return kFullscreenOffered && exDevice && !FullscreenRuledOut(); }
+bool D3D9Ex_FullscreenAllowed() { return fullscreenAllowed.load(); }
+void D3D9Ex_AllowFullscreen(bool allowed)
+{
+    fullscreenAllowed.store(allowed);
+    if (!allowed) fullscreenArmed.store(false);
+}
 
 void D3D9Ex_FallBack()
 {

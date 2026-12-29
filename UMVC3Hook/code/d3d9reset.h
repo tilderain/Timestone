@@ -30,6 +30,11 @@ bool D3D9Reset_GetResolution(UINT& width, UINT& height);
 bool D3D9Reset_SetResolution(UINT width, UINT height);
 bool D3D9Reset_IsFullscreen();
 bool D3D9Reset_SetFullscreen(bool enabled);
+// The game's FullScreen setting is on for the last two of these; the last is
+// refused where D3D9Ex_FullscreenAvailable() says no.
+enum class DisplayMode { Windowed, Borderless, Fullscreen };
+DisplayMode D3D9Reset_GetDisplayMode();
+bool D3D9Reset_SetDisplayMode(DisplayMode mode);
 bool D3D9Reset_SetVsync(bool enabled);
 
 void D3D9ResetDiagnostics_RecordGraphicsSync();
