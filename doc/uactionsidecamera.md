@@ -243,6 +243,16 @@ differences at 7314/7315. This is retained diagnostic evidence, not a reproducti
 performed on October 26. Do not infer the old shorter destination range from the
 earlier missing-joint discussion.
 
+### Field of View (2026-12-28)
+
+`uCamera::mFov` at `+0x4C` was captured but not restored: the scalar table began
+at `+0x50`. A cinematic writes it (`cMayaMotionWork__advance`, `0x140015EC0`),
+and the slot-0 side planes are built from it. In `4b8e25c05c071a21-g6` a
+rollback restored frame 8146 with the zoom of frame 8147's hyper (24.0 for
+32.0), so the planes were wrong for one replayed frame and `uZombie__tick`
+(`0x1400FAC60`) parked a zombie on 8147 instead of 8148. It is restored now.
+It needs a rollback of two frames or more across the start of a zoom.
+
 ### View Attachments
 
 `uActionSideCamera__getViewMatrix @ 0x14001A700` directly reads position
