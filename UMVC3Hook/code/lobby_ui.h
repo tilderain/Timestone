@@ -5,6 +5,7 @@
 
 #include "lobby_canvas.h"
 #include "lobby_model.h"
+#include "hotkeys.h"
 
 #include <vector>
 
@@ -82,6 +83,10 @@ struct SettingsSource {
     // What to show for a setting's current value in place of ON or OFF
     // ("AUTO (ON)"); null, or returning null, for those.
     const char* (*valueText)(Setting setting);
+    // The KEYBOARD SHORTCUTS list (hotkeys.h).
+    HotkeyName (*hotkeyName)(Hotkey hotkey);
+    HotkeyChange (*setHotkey)(Hotkey hotkey, int vk, Hotkey* swapped);
+    bool (*resetHotkeys)(); // false when they could not be saved
 };
 
 // One saved replay, as the REPLAYS screen lists it.
@@ -124,6 +129,9 @@ public:
 
     // True while keyboard characters should be routed to Input::typed.
     bool TextEntryActive() const { return textTarget_ != TextTarget::None; }
+    // True while the next key pressed is to be a hotkey's: it goes to
+    // Input::key, and nothing else comes from the keyboard.
+    bool WantsKey() const;
     // The end of the text being typed, in UI space (valid while it is drawn).
     void TextCaret(float* x, float* y) const { *x = caretX_; *y = caretY_; }
 
@@ -227,10 +235,12 @@ private:
     void DeleteReplay();
     void UpdateResolutionList(const Input& input);
     void DrawResolutionList(Canvas& canvas) const;
+    void UpdateHotkeys(const Input& input);
+    const char* DrawHotkeys(Canvas& canvas) const; // returns footer help
     bool SettingOn(Setting setting) const;
     int SettingLevel(Level setting) const; // 0..2
     bool SettingAvailable(Setting setting) const;
-    bool SettingsRowOpensList() const;
+    const char* SettingsRowOpens() const; // the prompt for it, or null
     void UpdateCharPicker(const Input& input);
     void UpdateColorPicker(const Input& input);
     // Texture for a player's lobby icon: their Steam picture or a portrait.
@@ -337,6 +347,10 @@ private:
     float settingsScrollShown_ = 0.0f; // where the scroll bar's thumb is, easing to it
     bool resolutionOpen_ = false; // the display's modes, on the settings screen's RESOLUTION row
     int resolutionCursor_ = 0;
+    bool hotkeysOpen_ = false;   // the hotkey list, in place of the settings' own rows
+    int hotkeyCursor_ = 0;       // a Hotkey, then RESET TO DEFAULTS
+    bool hotkeyPicking_ = false; // the next key pressed is the one under the cursor's
+    char hotkeyNote_[128] = {};  // what the last change came to, until the cursor moves
     bool charPickerOpen_ = false; // character dropdown on a team member row
     int charPickerCursor_ = 0;    // roster index highlighted in it; the roster's count is RANDOM
     int charPickerColumn_ = 0;    // column the cursor left the roster from, to go back up to

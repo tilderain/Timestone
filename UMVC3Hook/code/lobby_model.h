@@ -400,6 +400,10 @@ struct Input {
     // shown after the text, not yet part of it.
     const char* composing;
     bool backspace;
+    // The key that went down this frame while a hotkey's new key is waited
+    // for (LobbyUi::WantsKey), as a virtual key code; 0 for none. The
+    // keyboard gives nothing else meanwhile.
+    int key;
 };
 
 // Length of the set a fighting member is in: the room's unless the host has

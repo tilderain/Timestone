@@ -596,6 +596,30 @@ bool FakeReplayItem(int index, ReplayItem* item)
 }
 const ReplaySource kFakeReplays = {FakeReplayCount, FakeReplayItem, nullptr, nullptr};
 
+// Hotkeys that hold, named as Windows would on a US keyboard.
+int g_fakeHotkeys[kHotkeyCount] = {'0', 0x72, 0x73, 0x7A, 0x77, 0x78, 0xDB, 0xDD, 'P'};
+HotkeyName FakeHotkeyName(Hotkey hotkey)
+{
+    HotkeyName name = {};
+    const int vk = g_fakeHotkeys[static_cast<int>(hotkey)];
+    if (vk >= 0x70 && vk <= 0x87) snprintf(name.text, sizeof(name.text), "F%d", vk - 0x6F);
+    else snprintf(name.text, sizeof(name.text), "%c", vk == 0xDB ? '[' : vk == 0xDD ? ']' : vk);
+    return name;
+}
+HotkeyChange FakeSetHotkey(Hotkey hotkey, int vk, Hotkey* swapped)
+{
+    *swapped = Hotkey::Count;
+    if (vk == 0x70) return HotkeyChange::Reserved; // F1
+    int& key = g_fakeHotkeys[static_cast<int>(hotkey)];
+    for (int i = 0; i < kHotkeyCount; ++i) {
+        if (i == static_cast<int>(hotkey) || g_fakeHotkeys[i] != vk) continue;
+        g_fakeHotkeys[i] = key;
+        *swapped = static_cast<Hotkey>(i);
+    }
+    key = vk;
+    return *swapped == Hotkey::Count ? HotkeyChange::Set : HotkeyChange::Swapped;
+}
+
 const SettingsSource kFakeSettings = {
     [](Setting setting) { return g_fakeSwitches[static_cast<int>(setting)]; },
     [](Setting setting, bool on) { g_fakeSwitches[static_cast<int>(setting)] = on; return true; },
@@ -610,6 +634,7 @@ const SettingsSource kFakeSettings = {
     [](int index) { g_fakeMode = index; return true; },
     [](Level setting) { return g_fakeLevels[static_cast<int>(setting)]; },
     [](Level setting, int level) { g_fakeLevels[static_cast<int>(setting)] = level; return true; },
+    nullptr, nullptr, FakeHotkeyName, FakeSetHotkey, []() { return true; },
 };
 
 UiPrefs DefaultPrefs()
@@ -1044,6 +1069,7 @@ int main(int argc, char** argv)
         ui.Update(Press(&Input::right)); // relay only
         Settle(ui, 2);
         ok &= Capture(ui, directory, "settings");
+        ui.Update(Press(&Input::down)); // DEFAULT DELAY
         ui.Update(Press(&Input::down)); // NETWORK STATS, with its preview
         Settle(ui, 2);
         ok &= Capture(ui, directory, "settings_net_stats_compact");
@@ -1062,9 +1088,27 @@ int main(int argc, char** argv)
         ui.Update(Press(&Input::right));
         Settle(ui, 2);
         ok &= Capture(ui, directory, "settings_spectator_none");
-        for (int i = 0; i < 4; ++i) ui.Update(Press(&Input::down)); // the last row, scrolled to
+        for (int i = 0; i < 6; ++i) ui.Update(Press(&Input::down)); // KEYBOARD SHORTCUTS, scrolled to
         Settle(ui, 12);
         ok &= Capture(ui, directory, "settings_scrolled");
+        ui.Update(Press(&Input::confirm));
+        Settle(ui, 2);
+        ok &= Capture(ui, directory, "settings_hotkeys");
+        ui.Update(Press(&Input::confirm)); // PERFORMANCE TEST waits for a key
+        Settle(ui, 2);
+        ok &= Capture(ui, directory, "settings_hotkeys_waiting");
+        {
+            Input key = {};
+            key.key = 0x70;                // F1 is a debug key
+            ui.Update(key);
+            Settle(ui, 2);
+            ok &= Capture(ui, directory, "settings_hotkeys_reserved");
+            key.key = 0x77;                // CHARACTER SELECT's
+            ui.Update(key);
+        }
+        Settle(ui, 2);
+        ok &= Capture(ui, directory, "settings_hotkeys_swapped");
+        ui.Update(Press(&Input::cancel));
     }
     {   // Team setup.
         FakeService service;

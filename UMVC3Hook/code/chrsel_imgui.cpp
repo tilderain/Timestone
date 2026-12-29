@@ -8,6 +8,7 @@
 #include "assist_names.h"
 #include "chr_colors.h"
 #include "framestepper.h"
+#include "hotkeys.h"
 #include "mk10utils.h"
 #include "netplay.h"
 #include "savedata.h"
@@ -974,15 +975,15 @@ void ChrSelImGui_Update()
     // A room match goes to the game's own character select, shared by both
     // players; this selector and its randomizer are for matches outside one.
     if (LobbyFlow_InRoomMatch()) {
-        if (KeyPressed(VK_F8))
+        if (Hotkey_Pressed(Hotkey::CharacterSelect))
             FrameStepper_RequestSelectRestart();
         return;
     }
 
-    if (KeyPressed(VK_F8) && !g_open)
+    if (Hotkey_Pressed(Hotkey::CharacterSelect) && !g_open)
         RequestOpen();
 
-    if (KeyPressed(VK_F9))
+    if (Hotkey_Pressed(Hotkey::RandomTeams))
         BeginRandomizeAndRestart();
 }
 

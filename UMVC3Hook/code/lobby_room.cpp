@@ -300,7 +300,7 @@ void SteamRoomService::AnnounceAdvanced()
 {
     const RoomSettings& settings = room_.settings;
     static const char* const kNames[] = {
-        "Character select only", "No rematch timer", "Hotkeys (F11, F8, [ ])",
+        "Character select only", "No rematch timer", "Hotkeys (restart, character select, delay)",
         "Wacky teams (None, Galactus, same character)",
     };
     const uint32_t active = (settings.charSelectOnly ? 1u : 0) | (settings.noRematchTimer ? 2u : 0) |
@@ -313,7 +313,13 @@ void SteamRoomService::AnnounceAdvanced()
     int used = snprintf(line, sizeof(line), "Advanced settings active for this room: ");
     bool first = true;
     for (size_t i = 0; i < sizeof(kNames) / sizeof(kNames[0]); ++i) {
-        if (!(active & (1u << i)) || used < 0 || used >= static_cast<int>(sizeof(line))) continue;
+        if (!(active & (1u << i))) continue;
+        // More than one chat line holds: the rest goes on the next.
+        if (!first && used + 2 + strlen(kNames[i]) >= sizeof(line)) {
+            PostSystemLine(line);
+            used = 0;
+            first = true;
+        }
         used += snprintf(line + used, sizeof(line) - used, "%s%s", first ? "" : ", ", kNames[i]);
         first = false;
     }
