@@ -203,7 +203,6 @@
     <ClInclude Include="utils\DelimStringReader.h" />
     <ClInclude Include="utils\HookInit.hpp" />
     <ClInclude Include="utils\LateStaticInit.h" />
-    <ClInclude Include="utils\Patterns.h" />
     <ClInclude Include="utils\Trampoline.h" />
     <ClInclude Include="code\rollback_cleanup.h" />
     <ClInclude Include="code\rollback_character_restore.h" />

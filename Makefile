@@ -154,8 +154,7 @@ CPP_SRC   := \
 	$(SRCDIR)/imgui/imgui_impl_dx9.cpp \
 	$(SRCDIR)/imgui/imgui_impl_dx11.cpp \
 	$(SRCDIR)/imgui/imgui_impl_win32.cpp \
-	$(SRCDIR)/kiero/kiero.cpp \
-	$(SRCDIR)/utils/Patterns.cpp
+	$(SRCDIR)/kiero/kiero.cpp
 
 C_SRC     := \
 	$(SRCDIR)/third_party/stb_vorbis.c \

@@ -120,9 +120,6 @@
     <ClInclude Include="utils\LateStaticInit.h">
       <Filter>Header Files\utils</Filter>
     </ClInclude>
-    <ClInclude Include="utils\Patterns.h">
-      <Filter>Header Files\utils</Filter>
-    </ClInclude>
     <ClInclude Include="utils\Trampoline.h">
       <Filter>Header Files\utils</Filter>
     </ClInclude>
@@ -274,9 +271,6 @@
     </ClCompile>
     <ClCompile Include="code\umvc3.cpp">
       <Filter>Header Files\code</Filter>
-    </ClCompile>
-    <ClCompile Include="utils\Patterns.cpp">
-      <Filter>Header Files\utils</Filter>
     </ClCompile>
     <ClCompile Include="imgui\imgui_impl_dx11.cpp">
       <Filter>Header Files\imgui</Filter>
