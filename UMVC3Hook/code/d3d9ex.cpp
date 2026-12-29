@@ -2130,6 +2130,8 @@ void D3D9Ex_PictureSize(IDirect3DDevice9* device, D3DPRESENT_PARAMETERS& effecti
     effective.BackBufferHeight = desc.Height;
 }
 
+bool D3D9Ex_PresentingPicture() { return presentingPicture; }
+
 bool D3D9Ex_ChainSizeOwed(const D3DPRESENT_PARAMETERS& request)
 {
     if (!exDevice || !chainWidth) return false;

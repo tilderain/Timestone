@@ -1434,6 +1434,11 @@ static bool OverlayFrameDue()
 
 long __stdcall hkEndScene(LPDIRECT3DDEVICE9 pDevice)
 {
+	// Another overlay's EndScene inside Present (Steam's). Ours is in the
+	// picture already; drawn again here, it came out at the monitor's size or
+	// the picture's by turns, and flickered (1600x900 on 1080p, 2026-12-29).
+	if (D3D9Ex_PresentingPicture())
+		return oEndScene(pDevice);
 	// The overlay below saves and restores device state behind the constant
 	// hooks; start the next frame's constants from scratch.
 	ShaderConstants_Forget();

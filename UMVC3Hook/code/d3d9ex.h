@@ -17,6 +17,9 @@ void D3D9Ex_PictureSize(IDirect3DDevice9* device, D3DPRESENT_PARAMETERS& effecti
 // Whether that real back buffer would be another size for this request, so a
 // Reset is needed though nothing the game asks for has changed.
 bool D3D9Ex_ChainSizeOwed(const D3DPRESENT_PARAMETERS& request);
+// This thread is presenting a picture stretched onto a back buffer of another
+// size. An EndScene now is another program's overlay, drawing on the latter.
+bool D3D9Ex_PresentingPicture();
 HRESULT D3D9Ex_Reset(IDirect3DDevice9* device, D3DPRESENT_PARAMETERS* parameters);
 HRESULT D3D9Ex_Check(IDirect3DDevice9* device);
 // The Ex device is in fullscreen as Windows presents it, not in the mod's
