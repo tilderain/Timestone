@@ -90,7 +90,9 @@ addresses. The separate portable kernel restores actor playback and movement
 history while preserving resource pointers, parent identity and intrusive links.
 
 Kobun movement includes both float-pair/byte movement records at `1470` and
-`147C`, tuning/history `1490..14CB`, and completion byte `14CD`. Linlin also
+`147C`, tuning/history `1490..14CB`, the latch at `14CC` (Kobun has answered
+its parent's hyper; Linlin's animation change; restored since 2026-12-28, see
+`cb1f7e09a3a6e1ac-g3`), and completion byte `14CD`. Linlin also
 restores its active byte `14CE`. No character constraints/ability offsets are
 applied to these actors. Pose and visibility are reapplied after reconstruction
 because King Kobun setup changes its retained helper. External work allocations

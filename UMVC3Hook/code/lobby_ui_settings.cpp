@@ -276,7 +276,7 @@ const char* LobbyUi::DrawSettings(Canvas& canvas) const
         p.Fill(barX + 1.0f, thumbY, kBarW - 2.0f, thumbH, kDim);
     }
 
-    const char* const labels[SETTINGS_ROWS] = {"RESOLUTION", "FULLSCREEN", "VSYNC",
+    const char* const labels[SETTINGS_ROWS] = {"RESOLUTION", "DISPLAY MODE", "VSYNC",
                                                "STEAM ROUTING", "DEFAULT DELAY",
                                                "NETWORK STATS",
                                                "SPECTATOR OVERLAY", "SCORE DISPLAY",
@@ -325,7 +325,7 @@ const char* LobbyUi::DrawSettings(Canvas& canvas) const
         return nullptr;
     }
     const char* const help[SETTINGS_ROWS] = {
-        "Choose the game's resolution from the ones your display offers.",
+        "Choose the game's resolution.",
         "Fill the screen, or play in a window.",
         "On makes frame pacing consistent in exchange for adding input lag.",
         "Relay only hides your IP from your opponent. Automatic can be faster.",

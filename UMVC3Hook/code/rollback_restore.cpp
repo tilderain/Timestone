@@ -160,6 +160,10 @@ static void RestoreCharacterCollisionParentReferences(RollbackSnapshotSlot& slot
 using SnapshotRange = RollbackSnapshotRange;
 using SnapshotSlot = RollbackSnapshotSlot;
 static constexpr SnapshotRange UACTION_CAMERA_SCALAR_RESTORE_RANGES[] = {
+    // uCamera::mFov. A cinematic (a hyper's zoom) sets it, and the side planes
+    // that say who has left the screen are built from it: left at the abandoned
+    // frames' value, a replay parked Frank West's zombie a frame early.
+    {0x4C, 0x04},
     // Camera transform/view state; retain the unit header and ownership links.
     {0x50, 0x50},
     {0x80, 0x30},

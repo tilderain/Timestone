@@ -4,8 +4,10 @@
 #include <cmath>
 #include "../pch.h"
 #include "controller.h"
+#include "environment_log.h"
 #include "input_latch.h"
 #include "input_suggest.h"
+#include "skip_press.h"
 #include "escmenu_imgui.h"
 #include "lobby_flow.h"
 #include "lag_diagnostics.h"
@@ -830,6 +832,7 @@ static void LogGameNetSummary()
     Rollback_LogSoundSummary(realGame);
     if (!realGame) return;
     FramePacing_LogGameSummary();
+    EnvironmentLog_Screens();
     InputDropCheck_LogGameSummary();
     LogTakeBackSummary();
     const double toMs = 1000.0 / static_cast<double>(g_qpcFrequency);
@@ -1411,8 +1414,9 @@ extern "C" void Controller_NoteTickStart(int32_t frame)
 }
 
 // A bit of the timeline's input word that no logical action uses: "an attack
-// is held", for the intro and outro skip. It travels with the inputs (packets,
-// snapshots, the spectator log) and is stripped before a character sees them.
+// was pressed", for the intro and outro skip. It travels with the inputs
+// (packets, snapshots, the spectator log) and is stripped before a character
+// sees them.
 static constexpr uint32_t TIMELINE_SKIP_FLAG = 0x80000000u;
 
 struct FrameInputRemapContext {
@@ -2118,9 +2122,11 @@ extern "C" uint32_t Controller_CaptureOpeningMember()
 // rollback can move the frame the intro or the outro ends on. Only a press
 // counts, not a button held since the loading.
 // What is read there is a bit of its own (TIMELINE_SKIP_FLAG, declared with
-// the timeline), set while the local player holds an attack and never given
-// to a character. The attacks themselves must not be added to the timeline
-// here: with no input delay the local characters are simulated from what
+// the timeline), set on the frame the local player presses an attack and never
+// given to a character. It was set for as long as one was held until
+// 2026-12-28: a player holding a button for a charge kept it set, and no
+// press of either player's could be told from it. The attacks themselves must
+// not be added to the timeline here: with no input delay the local characters are simulated from what
 // their own input hook read, before anything added here, while the other
 // peer and every replay would get the added bits (the outro desync of
 // 2026-11-24, where the winner acted on them on one side only).
@@ -2162,7 +2168,8 @@ static void CaptureLocalSkipInput()
 {
     if (g_isResimulating || Spectate_IsViewing())
         return;
-    if (ReadLocalLogicalInput() & SKIP_ACTIONS)
+    static SkipPress press;
+    if (press.Sample(GetGameFrameCount(), ReadLocalLogicalInput() & SKIP_ACTIONS))
         g_localPending |= TIMELINE_SKIP_FLAG;
 }
 

@@ -13,7 +13,8 @@ question after a crash (which sends the crash log and that game's replay).
 
 **What.** A copy of the log with player and lobby names, Steam IDs, IP
 addresses and personal folder names removed. What remains is what the game
-did, your PC's hardware, the overlays loaded into the game and, for a crash,
+did, your PC's hardware and monitors, the overlays loaded into the game, the names
+of programs with a window over the game as a netplay game ends and, for a crash,
 the game's memory at the crash. That includes game stats for netplay games:
 the teams and stage picked, and how each game ended (which side won, or that
 it was left, restarted or disconnected). To see exactly what was sent, open

@@ -28,6 +28,7 @@ extern "C" void Controller_NoteTickStart(int32_t frame);
 #include "gameplay_hooks.h"
 #include "../utils/Trampoline.h"
 #include "xinput_discovery.h"
+#include "dinput_hid_stringfix.h"
 #include "input_latch.h"
 #include "mouse_disable.h"
 
@@ -635,7 +636,6 @@ struct TimedBackendCall {
     }
 };
 using XCapsTiming = TimedBackendCall<LagMetric::XInputCaps, uint64_t, uint64_t, uint64_t>;
-using DInputFindTiming = TimedBackendCall<LagMetric::DirectInputFind, uint8_t, uint64_t, uint64_t>;
 using PlaybackTiming = TimedNativeCall<LagMetric::RenderPlayback, uint64_t>;
 static void(__fastcall* oRenderGpuFence)(uint64_t) = nullptr;
 static void __fastcall hkRenderGpuFence(uint64_t render)
@@ -1367,6 +1367,7 @@ void Rollback_InitMainHooks(RollbackMainMoveFn* originalMove)
 {
     RollbackUnit_Install();
     XInputDiscovery_Init();
+    DInputHidStringFix_Init(); // Also owns sPad::initJoyPad and its timing.
     InputLatch_Init(); // Also owns sKeyboard::updateState and its timing.
     if (!DisableNativeNetworkFrameUpdates())
         HookLog("Native network: component/agent/ranking/room frame updates patch FAILED\n");
@@ -1458,8 +1459,6 @@ void Rollback_InitMainHooks(RollbackMainMoveFn* originalMove)
                    "Timing: stage move", "Timing: stage move failed (%d)\n");
         EnableHook(0x140514450, (void*)&XCapsTiming::Invoke, (void**)&XCapsTiming::original,
                    "Timing: XInput capabilities", "Timing: XInput capabilities failed (%d)\n");
-        EnableHook(0x140513f10, (void*)&DInputFindTiming::Invoke, (void**)&DInputFindTiming::original,
-                   "Timing: DirectInput discovery", "Timing: DirectInput discovery failed (%d)\n");
         EnableHook(0x140541030, (void*)&hkRenderSyncTiming, (void**)&oRenderSyncTiming,
                    "Timing: render sync", "Timing: render sync failed (%d)\n");
         EnableHook(0x14053a660, (void*)&PlaybackTiming::Invoke, (void**)&PlaybackTiming::original,

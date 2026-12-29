@@ -389,3 +389,26 @@ own stencil latch (`+0x8A8 & 0x10000000`, `updateOwnerState 0x14013B700`); a
 phantom X-Factor can leave such a model at `0x69`, visible only as an outline
 during the opponent's X-Factor. Sounds requested at activation go through the
 sound layer and were not audited.
+
+## A deferred character reset goes through vfn +0x438 (2026-12-21)
+
+Static analysis, Ghidra 8192; not yet confirmed in a running match.
+
+Firebrand's Luminous Body is a texture swap, not a colour job:
+`uRedArremer__local_1400bcbc0` replaces two textures on every material of the
+model, and the flag is byte `+0x68FD`. Any material reset rebuilds the
+materials with the stock textures, so his vfn `+0x438`
+(`uFirebrand__resetHitbox` `0x1400BEB90`, misnamed) is the base
+`uCharacter__resetMaterialsIfAlive` followed by the swap again while the flag
+is set. The carried-out deferred reset called `uBaseModel__resetAllMaterial`
+directly, so the swap was lost and he stayed in his normal colours until the
+install ended. It now calls vfn `+0x438` for a character on either team list.
+
+The other overrides of `+0x438`: `uRedArremerSh` `0x1400C06D0` (shadow
+textures, flag `+0x6908`), `uHsienKo` and `uShumaGorath` (ability 0xE / 7
+active: set the material colours and skip the reset), `uPhoenixWright`
+(weapon textures for body type 7 outside Japanese).
+
+Not covered: a restore that takes the install away or brings it back writes
+`+0x68FD` directly, and nothing swaps the textures to match until the next
+reset.

@@ -12,6 +12,7 @@
 #include "connect_roster.h"
 #include "controller.h"
 #include "slow_section.h" // DIAGNOSTIC: see that file.
+#include "d3d9ex.h"
 #include "d3d9reset.h"
 #include "LaunchMenu_settings.h"
 #include "framestepper.h"
@@ -837,7 +838,9 @@ bool SettingGet(lobby::Setting setting)
 bool SettingSet(lobby::Setting setting, bool on)
 {
     switch (setting) {
-    case lobby::Setting::Fullscreen: return D3D9Reset_SetFullscreen(on);
+    case lobby::Setting::Fullscreen: // DISPLAY MODE: on to the next one
+        return D3D9Reset_SetDisplayMode(static_cast<DisplayMode>(
+            (static_cast<int>(D3D9Reset_GetDisplayMode()) + 1) % (D3D9Ex_FullscreenAvailable() ? 3 : 2)));
     case lobby::Setting::Vsync: return D3D9Reset_SetVsync(on);
     case lobby::Setting::RelayOnly: return SteamLobby_SetRelayOnly(on);
     case lobby::Setting::ScoreDisplay: return LobbyFlow_SetScoreDisplay(on);
@@ -919,6 +922,9 @@ bool LevelSet(lobby::Level setting, int level)
 // TEXT FILTER on auto says what that comes to: whether Steam is filtering.
 const char* ValueText(lobby::Setting setting)
 {
+    static const char* const displayModes[] = {"WINDOWED", "BORDERLESS", "FULLSCREEN"};
+    if (setting == lobby::Setting::Fullscreen)
+        return displayModes[static_cast<int>(D3D9Reset_GetDisplayMode())];
     if (setting != lobby::Setting::TextFilter || TextFilter_GetMode() != TextFilterMode::Auto)
         return nullptr;
     const int filters = TextFilter_SteamFilters();

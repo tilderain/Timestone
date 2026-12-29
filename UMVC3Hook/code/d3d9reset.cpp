@@ -18,6 +18,7 @@
 #include "../imgui/imgui.h"
 #include "../imgui/imgui_impl_dx9.h"
 #include "../kiero/minhook/include/MinHook.h"
+#include "method_hook.h"
 
 #include <Windows.h>
 #include <tlhelp32.h>
@@ -314,13 +315,16 @@ void RememberActive(IDirect3DDevice9* device,
         result = chain->GetPresentParameters(&effective);
         chain->Release();
         if (SUCCEEDED(result)) {
+            D3D9Ex_PictureSize(device, effective);
             g_effective = effective;
             g_haveActive = true;
         }
     }
     g_deviceOperational = true;
+    // In a window the Ex device is only ever given a FLIPEX swapchain; in
+    // fullscreen (d3d9ex.cpp) it has the ordinary kind.
     if (D3D9Ex_IsDevice(device) && (!g_haveActive ||
-        g_effective.SwapEffect != D3DSWAPEFFECT_FLIPEX || !g_effective.Windowed))
+        (g_effective.Windowed && g_effective.SwapEffect != D3DSWAPEFFECT_FLIPEX)))
         D3D9Reset_AbortStartup("D3D9Ex device did not report a windowed FLIPEX swapchain");
     // Said when anything in it is new: a transition that changes nothing
     // (most of them, one at every game's start) remembers the same device.
@@ -420,7 +424,7 @@ void ServiceUIJob()
             (result == D3D_OK || result == D3DERR_DEVICENOTRESET)) {
             AcquireSRWLockExclusive(&g_deviceLock);
             const bool redundant = result == D3D_OK && g_deviceOperational &&
-                MatchesEffective(g_job.request);
+                MatchesEffective(g_job.request) && !D3D9Ex_ChainSizeOwed(g_job.request);
             const bool valid = ValidRequest(g_job.request);
             if (!redundant)
                 g_deviceOperational = false;
@@ -950,6 +954,10 @@ void __fastcall HookApplyGraphics(void* render, uintptr_t a2, uintptr_t a3, uint
     ULONGLONG retryStart = start;
     HookLog("D3D9: native graphics transition dirty=0x%X requested=%ux%u\n",
         dirty, Field<uint32_t>(render, 0x8676E0), Field<uint32_t>(render, 0x8676E4));
+    // Written out now: a transition that hangs took its own lines with it
+    // (2026-12-20, a fullscreen toggle on a second monitor; the log sent
+    // ended before the toggle).
+    HookLogFlush();
     for (;;) {
         g_originalApplyGraphics(render, a2, a3, a4);
         if (Field<uint32_t>(render, dirtyOffset) == 0)
@@ -1436,16 +1444,12 @@ bool InstallDeviceHook(IDirect3DDevice9* device)
         ReleaseSRWLockExclusive(&g_deviceLock);
         return true;
     }
-    void* target = (*reinterpret_cast<void***>(device))[16];
-    MH_STATUS status = MH_CreateHook(target, reinterpret_cast<void*>(&HookResetDevice),
+    void** vtable = *reinterpret_cast<void***>(device);
+    void* target = vtable[16];
+    MH_STATUS status = MethodHook_Create(vtable, 16, reinterpret_cast<void*>(&HookResetDevice),
         reinterpret_cast<void**>(&g_originalReset));
-    if (status == MH_OK) {
-        status = MH_EnableHook(target);
-        if (status == MH_OK)
-            g_resetTarget = target;
-        else
-            MH_RemoveHook(target);
-    }
+    if (status == MH_OK)
+        g_resetTarget = target;
     ReleaseSRWLockExclusive(&g_deviceLock);
     if (status != MH_OK)
         HookLog("D3D9: install device Reset hook %p FAILED status=%d\n", target, (int)status);
@@ -1561,6 +1565,28 @@ bool D3D9Reset_SetFullscreen(bool enabled)
     return true;
 }
 
+DisplayMode D3D9Reset_GetDisplayMode()
+{
+    if (!D3D9Reset_IsFullscreen()) return DisplayMode::Windowed;
+    return D3D9Ex_FullscreenAvailable() && D3D9Ex_FullscreenAllowed()
+        ? DisplayMode::Fullscreen : DisplayMode::Borderless;
+}
+
+bool D3D9Reset_SetDisplayMode(DisplayMode mode)
+{
+    const bool filled = mode != DisplayMode::Windowed, fullscreen = mode == DisplayMode::Fullscreen;
+    if (filled && D3D9Ex_FullscreenAvailable()) {
+        char path[MAX_PATH] = {};
+        LaunchMenuUtils::GetSettingsPath(path, sizeof(path));
+        if (!IniSafe_WriteString("Graphics", "D3D9ExFullscreen", fullscreen ? "1" : "0", path))
+            return false;
+        D3D9Ex_AllowFullscreen(fullscreen);
+    } else if (fullscreen) {
+        return false;
+    }
+    return filled == D3D9Reset_IsFullscreen() || D3D9Reset_SetFullscreen(filled);
+}
+
 bool D3D9Reset_SetVsync(bool enabled)
 {
     void* render = *reinterpret_cast<void**>(_addr(0x140E179A8));
@@ -1627,7 +1653,10 @@ void D3D9ResetDiagnostics_LogAllThreads(const char* why)
     if (dumps.fetch_add(1) >= 4) return;
     HookLog("D3D9: thread listing (%s); game thread %lu, this thread %lu\n", why,
             g_gameThreadId.load(std::memory_order_relaxed), GetCurrentThreadId());
-    D3D9Ex_LogState();
+    // What has been injected since the last time it was said: an overlay's
+    // DLL can arrive long after start-up (2026-12-20: Discord's was on the
+    // stuck game thread's stack and in no list).
+    EnvironmentLog_Modules();
     HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
     if (snapshot != INVALID_HANDLE_VALUE) {
         // Ids first: nothing is held open while threads are stopped in turn.
@@ -1643,6 +1672,12 @@ void D3D9ResetDiagnostics_LogAllThreads(const char* why)
         for (int i = 0; i < count; ++i) LogThreadBacktrace(ids[i], "listed");
     }
     HookLog("D3D9: end of thread listing\n");
+    HookLogFlush();
+    // Last, and after the listing is on disk: this asks the device for its
+    // state, and a thread stuck inside Direct3D holds the device's lock, so
+    // the question may never be answered (2026-12-20: a listing that ended
+    // at its first line, which this was then).
+    D3D9Ex_LogState();
     HookLogFlush();
 }
 

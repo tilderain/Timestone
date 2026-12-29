@@ -1,5 +1,6 @@
 #include "shader_constants.h"
 #include "../kiero/minhook/include/MinHook.h"
+#include "method_hook.h"
 
 #include <Windows.h>
 #include <atomic>
@@ -71,10 +72,9 @@ HRESULT STDMETHODCALLTYPE SetPixelConstants(IDirect3DDevice9* device, UINT first
 
 bool Hook(IDirect3DDevice9* device, int slot, void* detour, SetConstants* original, const char* name)
 {
-    void* target = (*reinterpret_cast<void***>(device))[slot];
-    MH_STATUS status = MH_CreateHook(target, detour, reinterpret_cast<void**>(original));
-    if (status == MH_OK)
-        status = MH_EnableHook(target);
+    void** vtable = *reinterpret_cast<void***>(device);
+    void* target = vtable[slot];
+    MH_STATUS status = MethodHook_Create(vtable, slot, detour, reinterpret_cast<void**>(original));
     if (status != MH_OK)
         HookLog("ShaderConstants: hook %s %p FAILED status=%d\n", name, target, (int)status);
     return status == MH_OK;

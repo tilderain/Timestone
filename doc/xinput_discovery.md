@@ -268,6 +268,36 @@ The search line has the `CreateDevice` calls, how many failed and the last
 error; the rescan line has what each slot holds and what the empty ones had;
 and the log says at startup which commit the search code is from.
 
+## HID devices that do not answer their name request (2026-12-21)
+
+Uploaded logs showed start-up frozen for minutes on the game thread in
+`sPad::initJoyPad` -> `EnumDevices` -> `hid.dll HidD_GetProductString`: 19 of
+1088 users, 10 to 49 s per search, four searches at the lobby's start. One was
+traced to a keyboard with a display in it. The base game has the same wait,
+for fewer searches.
+
+`UMVC3Hook/code/dinput_hid_stringfix.cpp` hooks `sPad::initJoyPad`
+(`0x140513f10`, which also keeps the DirectInput discovery timing) and
+`HidD_GetProductString`, `HidD_GetManufacturerString` and
+`HidD_GetSerialNumberString`. Only while the calling thread is inside
+`initJoyPad`:
+
+- a device whose top-level usage is not generic desktop joystick, gamepad or
+  multi-axis controller is refused without the request being sent;
+- a controller's request is sent, and a watchdog thread calls
+  `CancelSynchronousIo` on the game thread once it is 250 ms old;
+- a controller that was cut off or slow is not asked again in the session and
+  gets the answer it gave earlier, if any: `initJoyPad` compares the opened
+  pad's product name with the saved `JOYPAD/ProductName` and rewrites it when
+  they differ.
+
+Each device is logged once (`Input: DirectInput asked HID device ...`,
+`Input: HID controller ... did not answer ...`). The lobby
+(`Native_EnsurePadSlotsActive`) no longer searches DirectInput for the slots
+above one that came back empty. Built only; not run. Open: whether the stuck
+interface is refused by usage or needs the cancel, and whether its driver
+honours the cancel. If it does not, the wait is paid once a session.
+
 ## Diagnostics And Validation
 
 With `LAG_BACKEND_TIMING_ENABLED`:

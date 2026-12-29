@@ -322,7 +322,7 @@ void CharData_Draw()
     ImDrawList* draw = ImGui::GetForegroundDrawList();
     ImFont* font = ImGui::GetFont();
     const float unit = io.DisplaySize.y / 720.0f; // sizes are for a 720-line picture
-    float size = 30.0f * unit;
+    float size = 15.0f * unit;
     ImVec2 firstSize = font->CalcTextSizeA(size, FLT_MAX, 0.0f, first);
     // Whatever the font, the longer line fits the picture.
     const float most = io.DisplaySize.x - 60.0f * unit;
@@ -331,12 +331,12 @@ void CharData_Draw()
         firstSize = font->CalcTextSizeA(size, FLT_MAX, 0.0f, first);
     }
     const ImVec2 secondSize = font->CalcTextSizeA(size, FLT_MAX, 0.0f, second);
-    const float pad = 12.0f * unit, gap = 4.0f * unit, top = 24.0f * unit;
+    const float pad = 6.0f * unit, gap = 2.0f * unit, top = 24.0f * unit;
     const float width = (firstSize.x > secondSize.x ? firstSize.x : secondSize.x) + 2.0f * pad;
     const float centre = io.DisplaySize.x * 0.5f;
     draw->AddRectFilled(ImVec2(centre - width * 0.5f, top),
                         ImVec2(centre + width * 0.5f, top + 2.0f * pad + 2.0f * size + gap),
-                        IM_COL32(0, 0, 0, 170), 6.0f * unit);
+                        IM_COL32(0, 0, 0, 170), 3.0f * unit);
     const ImU32 white = IM_COL32(255, 255, 255, 255), yellow = IM_COL32(255, 220, 90, 255);
     draw->AddText(font, size, ImVec2(centre - firstSize.x * 0.5f, top + pad), white, first);
     draw->AddText(font, size, ImVec2(centre - secondSize.x * 0.5f, top + pad + size + gap), yellow,

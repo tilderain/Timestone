@@ -154,6 +154,24 @@ static bool IsLiveCharacterModel(uint64_t model)
     return false;
 }
 
+// A fighter or helper on either team's list, not one of its weapons.
+static bool IsLiveCharacter(uint64_t model)
+{
+    const uint64_t sCharacter = *(uint64_t*)_addr(PTR_SCHARACTER);
+    if (!model || !sCharacter)
+        return false;
+    for (int team = 0; team < 2; ++team) {
+        uint64_t node = sCharacter + TEAM_OFFSETS[team] +
+            TEAM_FIRST_NODE_OFFSET;
+        for (int safety = 0; node && safety < 64; ++safety) {
+            if (*(uint64_t*)(node + NODE_CHARACTER_OFFSET) == model)
+                return true;
+            node = *(uint64_t*)(node + NODE_NEXT_OFFSET);
+        }
+    }
+    return false;
+}
+
 static bool IsValidCachedMaterial(uint64_t material)
 {
     if (!material || !HasVirtualMethod(material, 0x28))
@@ -415,7 +433,23 @@ static bool RepairPendingMaterialCache(uint64_t model)
     // with uCharacter vfn +0x438 in uCharacter__updateTeamMaterialEffect
     // 0x1400419D0). Skipping it left the character at the job's last colour
     // for good whenever X-Factor ended in a replayed frame.
-    hkResetMaterials(model);
+    //
+    // A character's reset goes through vfn +0x438 as the game's own does.
+    // The base is uCharacter__resetMaterialsIfAlive (14004CD80), and four
+    // classes add what the plain reset would wipe: Firebrand (1400BEB90) and
+    // his shadow (1400C06D0) put the Luminous Body textures back while it is
+    // on, Hsien-Ko (uHsienKo__resetHitbox) and Shuma-Gorath keep their
+    // ability colours in place of the reset, Wright re-applies his weapon
+    // textures. Calling the plain reset here left Firebrand in his normal
+    // colours for the rest of the install after any reset in a replayed frame.
+    // Hsien-Ko's and Shuma-Gorath's walk the material entries and may not
+    // reset at all, so a cache that fails validation gets the plain reset
+    // first, which is the one that clears bad entries.
+    const bool character = IsLiveCharacter(model) && HasVirtualMethod(model, 0x438);
+    if (!character || !IsMaterialCacheReady(model))
+        hkResetMaterials(model);
+    if (character)
+        ((void(__fastcall*)(uint64_t))(*(uint64_t**)model)[0x438 / 8])(model);
     if (!IsMaterialCacheReady(model))
         return false;
 
