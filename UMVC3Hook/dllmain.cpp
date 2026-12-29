@@ -1311,10 +1311,47 @@ void PrepareD3D9NativeCreate(HWND focusWindow, D3DPRESENT_PARAMETERS* parameters
 bool D3D9LogicalFullscreenRequested() { return g_borderlessPresentationRequested; }
 bool D3D9BorderlessOnly() { return g_serializeD3D9CreateDevice; }
 
+// The game opens its window where it last closed ([Window] MainX/MainY in its
+// config.ini) and never checks that a monitor is still there: with a second
+// monitor turned off since, only the taskbar button was to be seen
+// (2026-12-29). A window whose title bar can be reached is left alone.
+static void BringWindowOnScreen(HWND hwnd)
+{
+	RECT rect = {};
+	if (IsIconic(hwnd) || !GetWindowRect(hwnd, &rect))
+		return;
+	// The middle of the title bar, less its ends: a sliver at a monitor's
+	// edge is not enough to drag the window by.
+	const LONG titleY = rect.top + GetSystemMetrics(SM_CYFIXEDFRAME) +
+		GetSystemMetrics(SM_CYCAPTION) / 2;
+	const RECT title = { rect.left + 64, titleY, rect.right - 64, titleY + 1 };
+	if (MonitorFromRect(&title, MONITOR_DEFAULTTONULL))
+		return;
+
+	MONITORINFO info = { sizeof(info) };
+	if (!GetMonitorInfoA(MonitorFromPoint(POINT{ 0, 0 }, MONITOR_DEFAULTTOPRIMARY), &info))
+		return;
+	const RECT& work = info.rcWork;
+	const LONG width = rect.right - rect.left, height = rect.bottom - rect.top;
+	// One larger than the screen keeps its top left corner, and title bar, on it.
+	const LONG spareX = work.right - work.left - width, spareY = work.bottom - work.top - height;
+	const LONG x = work.left + (spareX > 0 ? spareX / 2 : 0);
+	const LONG y = work.top + (spareY > 0 ? spareY / 2 : 0);
+	const BOOL moved = SetWindowPos(hwnd, nullptr, x, y, 0, 0,
+		SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+	HookLog("D3D9: window was off screen at %ld,%ld size=%ldx%ld; %s %ld,%ld\n",
+		rect.left, rect.top, width, height, moved ? "moved to" : "could not move it to", x, y);
+}
+
+// After every graphics transition, the start-up one included.
 void ApplyD3D9BorderlessWindow()
 {
-	if (!g_borderlessPresentationRequested || !g_d3d9FocusWindow)
+	if (!g_d3d9FocusWindow)
 		return;
+	if (!g_borderlessPresentationRequested) {
+		BringWindowOnScreen(g_d3d9FocusWindow);
+		return;
+	}
 	// In fullscreen the window is Direct3D's to place.
 	if (D3D9Ex_Fullscreen())
 		return;
