@@ -1,5 +1,6 @@
 #include "../pch.h"
 #include "xinput_discovery.h"
+#include "dinput_hid_stringfix.h"
 #include "gameplay_hooks.h"
 #include "lag_diagnostics.h"
 #include "mk10utils.h"
@@ -227,7 +228,7 @@ bool NewDirectInputPad()
     if (listed == static_cast<UINT>(-1)) {
         // More than fit: count now holds how many there are, of any kind.
         found = count != lastOverflow;
-        changed = true;
+        changed |= found;
         lastOverflow = count;
         listedForDirectInput.store(-1);
     } else {
@@ -290,6 +291,7 @@ void ListControllers()
     if (!object || !listControllers.exchange(false)) return;
     static ControllerLists lists;
     const double start = NowMs();
+    const DInputHidSearch guarded; // a device that does not answer would hold this thread
     const auto enumerate = reinterpret_cast<EnumDevicesFn>(MethodsOf(object)[4]);
     const auto pass = [&](InstanceList& list, DWORD flags) {
         list.count = 0;
@@ -876,7 +878,10 @@ uint8_t __fastcall Redetect(uintptr_t pad, uint32_t slot, uint32_t flags)
         slot = SlotForPad(pad, asking, xinput);
         ChooseSlot(pad, slot);
         const uint32_t stored = *reinterpret_cast<const uint32_t*>(pad + SlotFlagsOffset + slot * 0x2E0);
-        flags = slot != asking ? stored : flags | (stored & SearchDirectInput);
+        // The stored bit only when a search is owed: every slot starts with
+        // it, and the lobby asks for the upper ones without it on purpose.
+        flags = slot != asking ? stored
+                               : flags | (newPadUnsearched ? stored & SearchDirectInput : 0);
     }
     SearchDirectInputAgain(pad, slot, flags, now);
     checksFromList = checksFromWindows = passesFromList = 0;

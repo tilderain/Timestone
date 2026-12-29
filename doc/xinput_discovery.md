@@ -280,12 +280,14 @@ for fewer searches.
 (`0x140513f10`, which also keeps the DirectInput discovery timing) and
 `HidD_GetProductString`, `HidD_GetManufacturerString` and
 `HidD_GetSerialNumberString`. Only while the calling thread is inside
-`initJoyPad`:
+`initJoyPad`, or is the discovery worker listing the controllers ahead of it
+(`DInputHidSearch`; without it a silent device would hold the worker, and with
+it every XInput pad waiting to be found, for as long as it used to hold the game):
 
 - a device whose top-level usage is not generic desktop joystick, gamepad or
   multi-axis controller is refused without the request being sent;
 - a controller's request is sent, and a watchdog thread calls
-  `CancelSynchronousIo` on the game thread once it is 250 ms old;
+  `CancelSynchronousIo` on that thread once it is 250 ms old;
 - a controller that was cut off or slow is not asked again in the session and
   gets the answer it gave earlier, if any: `initJoyPad` compares the opened
   pad's product name with the saved `JOYPAD/ProductName` and rewrites it when

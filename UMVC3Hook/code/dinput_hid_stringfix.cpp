@@ -19,7 +19,8 @@ extern void HookLog(const char* fmt, ...);
 // device that stays silent holds the call for about ten seconds, on every pass
 // of every search. The game has no use for the name.
 //
-// While the game thread is inside initJoyPad, a name request
+// While a thread searches (the game's in initJoyPad, or the worker of
+// xinput_discovery.cpp, which lists the devices ahead of it), a name request
 //  - for a device that is no joystick, gamepad or multi-axis controller is not
 //    sent: it fails at once, as it would have after the wait;
 //  - for a controller is sent, and cancelled from a watchdog thread
@@ -51,7 +52,7 @@ GetPreparsedFn getPreparsed = nullptr;
 FreePreparsedFn freePreparsed = nullptr;
 GetCapsFn getCaps = nullptr;
 
-thread_local int searchDepth = 0;       // inside sPad::initJoyPad on this thread
+thread_local int searchDepth = 0;       // this thread is searching
 thread_local HANDLE ownThread = nullptr; // a real handle to this thread
 
 // What Windows itself knows of the device; reading it does not reach the device.
@@ -65,7 +66,8 @@ struct DeviceKey {
     }
 };
 
-// Game thread only (the one thread that searches).
+// Under tableLock: the game thread and the worker can both be searching.
+SRWLOCK tableLock = SRWLOCK_INIT;
 DeviceKey refused[48]; // not controllers; kept so each is logged once
 unsigned refusedCount = 0;
 struct Controller {
@@ -77,15 +79,16 @@ struct Controller {
 Controller controllers[16];
 unsigned controllerCount = 0;
 
-// The request the watchdog looks after. `lock` is held by the watchdog across
+// The requests the watchdog looks after, one a searching thread. `lock` is held by the watchdog across
 // the cancel and taken by the caller before it leaves, so a cancel can never
 // land on a later, unrelated call of that thread.
 SRWLOCK lock = SRWLOCK_INIT;
 HANDLE wakeEvent = nullptr;
-std::atomic<bool> watchBusy{false};
-bool inRequest = false;
-HANDLE requestThread = nullptr;
-ULONGLONG requestStarted = 0;
+struct Request {
+    HANDLE thread = nullptr; // null: free
+    ULONGLONG started = 0;
+};
+Request requests[2];
 
 DeviceKey ReadKey(HANDLE device)
 {
@@ -129,11 +132,14 @@ DWORD WINAPI Watchdog(void*)
         WaitForSingleObject(wakeEvent, INFINITE);
         for (;;) {
             AcquireSRWLockExclusive(&lock);
-            const bool active = inRequest;
-            if (active && GetTickCount64() - requestStarted >= RequestLimitMs) {
+            bool active = false;
+            for (const Request& request : requests) {
+                if (!request.thread) continue;
+                active = true;
                 // Repeated until the call returns: the first may come before
                 // the thread has entered the kernel.
-                CancelSynchronousIo(requestThread);
+                if (GetTickCount64() - request.started >= RequestLimitMs)
+                    CancelSynchronousIo(request.thread);
             }
             ReleaseSRWLockExclusive(&lock);
             if (!active) break;
@@ -149,25 +155,30 @@ BOOLEAN Guarded(unsigned which, HANDLE device, PVOID buffer, ULONG length)
 
     const DeviceKey key = ReadKey(device);
     if (key.known && !IsController(key)) {
-        bool logged = false;
+        AcquireSRWLockExclusive(&tableLock);
+        bool logged = refusedCount == std::size(refused);
         for (unsigned i = 0; i < refusedCount && !logged; ++i) logged = refused[i] == key;
-        if (!logged && refusedCount < std::size(refused)) {
-            refused[refusedCount++] = key;
+        if (!logged) refused[refusedCount++] = key;
+        ReleaseSRWLockExclusive(&tableLock);
+        if (!logged)
             HookLog("Input: DirectInput asked HID device %04X:%04X (usage %X/%X) for its name; "
                     "not a game controller, so the request is not sent\n",
                     key.vendor, key.product, key.usagePage, key.usage);
-        }
         SetLastError(ERROR_GEN_FAILURE);
         return FALSE;
     }
+    AcquireSRWLockExclusive(&tableLock);
     Controller* controller = key.known ? FindController(key) : nullptr;
-    if (controller && controller->silent) {
-        if (controller->answered[which] && buffer && length >= sizeof(wchar_t)) {
-            const size_t room = length / sizeof(wchar_t);
-            wcsncpy(static_cast<wchar_t*>(buffer), controller->answer[which], room);
-            static_cast<wchar_t*>(buffer)[room - 1] = L'\0';
-            return TRUE;
-        }
+    const bool silent = controller && controller->silent;
+    const bool kept = silent && controller->answered[which] && buffer && length >= sizeof(wchar_t);
+    if (kept) {
+        const size_t room = length / sizeof(wchar_t);
+        wcsncpy(static_cast<wchar_t*>(buffer), controller->answer[which], room);
+        static_cast<wchar_t*>(buffer)[room - 1] = L'\0';
+    }
+    ReleaseSRWLockExclusive(&tableLock);
+    if (silent) {
+        if (kept) return TRUE;
         SetLastError(ERROR_GEN_FAILURE);
         return FALSE;
     }
@@ -176,29 +187,37 @@ BOOLEAN Guarded(unsigned which, HANDLE device, PVOID buffer, ULONG length)
         !DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &ownThread,
                          0, FALSE, DUPLICATE_SAME_ACCESS))
         ownThread = nullptr;
-    // One request is watched at a time; there is one searching thread.
-    const bool watched = ownThread && !watchBusy.exchange(true);
     const ULONGLONG started = GetTickCount64();
-    if (watched) {
+    Request* watched = nullptr;
+    if (ownThread) {
         AcquireSRWLockExclusive(&lock);
-        inRequest = true;
-        requestThread = ownThread;
-        requestStarted = started;
+        for (Request& request : requests)
+            if (!watched && !request.thread) watched = &request;
+        if (watched) *watched = {ownThread, started};
         ReleaseSRWLockExclusive(&lock);
-        SetEvent(wakeEvent);
+        if (watched) SetEvent(wakeEvent);
     }
     const BOOLEAN result = original(device, buffer, length);
     const DWORD error = GetLastError();
     if (watched) {
         AcquireSRWLockExclusive(&lock);
-        inRequest = false;
+        watched->thread = nullptr;
         ReleaseSRWLockExclusive(&lock);
-        watchBusy.store(false);
     }
     const ULONGLONG took = GetTickCount64() - started;
+    AcquireSRWLockExclusive(&tableLock);
     if (took >= RequestLimitMs) {
         // Slow even when the cancel did nothing: not asked again either way.
         if (controller) controller->silent = true;
+    } else if (result && controller && buffer && length >= sizeof(wchar_t)) {
+        wchar_t* answer = controller->answer[which];
+        const size_t count = std::min<size_t>(length / sizeof(wchar_t), std::size(controller->answer[which]));
+        wcsncpy(answer, static_cast<const wchar_t*>(buffer), count);
+        answer[count - 1] = L'\0';
+        controller->answered[which] = true;
+    }
+    ReleaseSRWLockExclusive(&tableLock);
+    if (took >= RequestLimitMs)
         HookLog("Input: HID controller %04X:%04X (usage %X/%X) did not answer %s for %llu ms "
                 "(%s, result %u)%s\n",
                 key.vendor, key.product, key.usagePage, key.usage, StringNames[which],
@@ -207,13 +226,6 @@ BOOLEAN Guarded(unsigned which, HANDLE device, PVOID buffer, ULONG length)
                                                                      : "the cancel did not end it at once",
                 static_cast<unsigned>(result),
                 controller ? "; it is not asked again this session" : "");
-    } else if (result && controller && buffer && length >= sizeof(wchar_t)) {
-        wchar_t* kept = controller->answer[which];
-        const size_t count = std::min<size_t>(length / sizeof(wchar_t), std::size(controller->answer[which]));
-        wcsncpy(kept, static_cast<const wchar_t*>(buffer), count);
-        kept[count - 1] = L'\0';
-        controller->answered[which] = true;
-    }
     SetLastError(error);
     return result;
 }
@@ -227,12 +239,13 @@ BOOLEAN __stdcall GuardedString(HANDLE device, PVOID buffer, ULONG length)
 uint8_t __fastcall SearchDirectInput(uint64_t pad, uint64_t argument)
 {
     LagDiagnosticScope diagnostic(LagMetric::DirectInputFind);
-    ++searchDepth;
-    const uint8_t result = originalInitJoyPad(pad, argument);
-    --searchDepth;
-    return result;
+    const DInputHidSearch search;
+    return originalInitJoyPad(pad, argument);
 }
 } // namespace
+
+DInputHidSearch::DInputHidSearch() { ++searchDepth; }
+DInputHidSearch::~DInputHidSearch() { --searchDepth; }
 
 void DInputHidStringFix_Init()
 {

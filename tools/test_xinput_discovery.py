@@ -97,6 +97,8 @@ std::vector<RawDevice> rawDevices{{(void*)0x10, RIM_TYPEMOUSE, Desktop, 2},
                                   {(void*)0x20, RIM_TYPEHID, Consumer, 1}};
 int rawListCalls = 0;
 bool listingOnWorker = false;
+int hidSearches = 0; // DInputHidSearch objects alive
+struct DInputHidSearch { DInputHidSearch() { ++hidSearches; } ~DInputHidSearch() { --hidSearches; } };
 UINT GetRawInputDeviceList(RAWINPUTDEVICELIST* list, UINT* count, UINT) {
     assert(listingOnWorker); // Never on the game thread.
     ++rawListCalls;
@@ -147,6 +149,7 @@ void* fakeMethods[11] = {nullptr, (void*)&FakeAddRef, nullptr, (void*)&FakeCreat
 struct { void** methods; } fakeDirectInput{fakeMethods};
 long FakeEnum(void* self, DWORD type, EnumCallback callback, void* context, DWORD flags) {
     assert(self == &fakeDirectInput && type == 4 && (flags & 1) && !listLock);
+    assert(!listingOnWorker || hidSearches == 1); // guarded against silent HID devices
     ++(listingOnWorker ? enumsOnWorker : enumsOnGame);
     if (flags & 0x100) return 0;
     for (const auto& device : rawDevices) {
@@ -328,6 +331,12 @@ int main() {
     assert(Redetect(object, 0, 0x08) == 42 && flagsOf(0) == 0x08);
     const int wakesNow = wakes;
     assert(Redetect(object, 0, 0x08) == 42 && wakes == wakesNow); // asks once a second
+    // The lobby asks for an upper slot without a DirectInput search: the bit
+    // every slot starts with does not bring it back.
+    pad[0x68 + 2 * 0x2E0] = 0x18;
+    assert(!newPadUnsearched && Redetect(object, 2, 0x08) == 42);
+    clearBits();
+    Redetect(object, 0, 0x08);
     runWorker();
     assert(rawListCalls == listCalls + 1); // and the worker lists only when asked
     // Steam has a pad but the lobby has none, without a HID list change.
