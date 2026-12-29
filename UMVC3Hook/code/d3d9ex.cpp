@@ -1395,6 +1395,140 @@ void __fastcall WindowRedraw(void* render)
     inWindowRedraw = false;
 }
 
+// ---------------------------------------------------------------------------
+// The borderless window's picture at the monitor's size (2026-12-28).
+// Windows shows a window's frames without its compositor only when they are
+// the monitor's own size: in the uploaded logs 6 of 111 installs with a
+// borderless picture of another size had that, against 146 of 272 at the
+// monitor's. So the swapchain is made the monitor's size, and the game is
+// given a surface of its own size for its back buffer, which is stretched
+// onto the real one just before each Present (the compositor did it before,
+// to the same shape).
+//
+// Everything outside this file goes on seeing the game's size. An overlay
+// drawing in Present sees the game's surface if its hook runs before
+// PresentFrame, and the real back buffer if it runs inside it.
+// ---------------------------------------------------------------------------
+bool scalePicture = true;              // [Graphics] D3D9ExScalePicture
+IDirect3DSurface9* picture = nullptr;  // null while the two are the same size
+UINT chainWidth = 0, chainHeight = 0;  // the real back buffer
+thread_local bool presentingPicture = false;
+
+using GetBackBufferFn = HRESULT(WINAPI*)(IDirect3DDevice9*, UINT, UINT, D3DBACKBUFFER_TYPE,
+                                         IDirect3DSurface9**);
+GetBackBufferFn originalGetBackBuffer = nullptr;
+HRESULT WINAPI GetBackBuffer(IDirect3DDevice9* device, UINT chain, UINT index,
+                             D3DBACKBUFFER_TYPE type, IDirect3DSurface9** out)
+{
+    if (device != exDevice || !picture || presentingPicture || chain || index || !out)
+        return originalGetBackBuffer(device, chain, index, type, out);
+    picture->AddRef();
+    *out = picture;
+    return D3D_OK;
+}
+
+// The back buffer a request is to have: the monitor's size for a borderless
+// window, the request's own otherwise.
+void ChainSize(const D3DPRESENT_PARAMETERS& p, HWND window, UINT& width, UINT& height)
+{
+    width = p.BackBufferWidth;
+    height = p.BackBufferHeight;
+    if (!scalePicture || !p.Windowed || !width || !height || !D3D9LogicalFullscreenRequested() ||
+        D3D9BorderlessOnly())
+        return;
+    // The monitor ApplyD3D9BorderlessWindow puts the window on.
+    MONITORINFO info = {};
+    info.cbSize = sizeof(info);
+    if (!GetMonitorInfoA(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &info)) return;
+    width = info.rcMonitor.right - info.rcMonitor.left;
+    height = info.rcMonitor.bottom - info.rcMonitor.top;
+}
+
+// After the device was made or reset with a back buffer of ChainSize: the
+// game's own surface, when that is another size. False if it cannot be had.
+bool MakePicture(IDirect3DDevice9* device, const D3DPRESENT_PARAMETERS& asked, UINT width, UINT height)
+{
+    if (width != asked.BackBufferWidth || height != asked.BackBufferHeight) {
+        IDirect3DSurface9* surface = nullptr;
+        const HRESULT made = device->CreateRenderTarget(asked.BackBufferWidth, asked.BackBufferHeight,
+            asked.BackBufferFormat, D3DMULTISAMPLE_NONE, 0, FALSE, &surface, nullptr);
+        if (FAILED(made)) {
+            HookLog("D3D9Ex: no surface for the %ux%u picture (0x%08X); the back buffer keeps its "
+                    "size in this run\n", asked.BackBufferWidth, asked.BackBufferHeight, (unsigned)made);
+            scalePicture = false;
+            return false;
+        }
+        device->ColorFill(surface, nullptr, D3DCOLOR_XRGB(0, 0, 0));
+        picture = surface;
+        HookLog("D3D9Ex: the %ux%u picture is stretched onto a %ux%u back buffer, the monitor's size\n",
+                asked.BackBufferWidth, asked.BackBufferHeight, width, height);
+    }
+    chainWidth = width;
+    chainHeight = height;
+    return true;
+}
+
+void DropPicture()
+{
+    if (picture) picture->Release();
+    picture = nullptr;
+    chainWidth = chainHeight = 0;
+}
+
+// A ResetEx to a window. `parameters` has the game's size before and after.
+HRESULT ResetToWindow(D3DPRESENT_PARAMETERS* parameters)
+{
+    const D3DPRESENT_PARAMETERS asked = *parameters;
+    UINT width = 0, height = 0;
+    ChainSize(asked, deviceWindow, width, height);
+    parameters->BackBufferWidth = width;
+    parameters->BackBufferHeight = height;
+    HRESULT result = exDevice->ResetEx(parameters, nullptr);
+    if (result == D3D_OK && !MakePicture(exDevice, asked, width, height)) {
+        *parameters = asked;
+        result = exDevice->ResetEx(parameters, nullptr);
+        if (result == D3D_OK) MakePicture(exDevice, asked, asked.BackBufferWidth, asked.BackBufferHeight);
+    }
+    parameters->BackBufferWidth = asked.BackBufferWidth;
+    parameters->BackBufferHeight = asked.BackBufferHeight;
+    return result;
+}
+
+// Around a Present: the picture onto the real back buffer, which is the render
+// target meanwhile for the overlays that draw there. The game's state is put
+// back after, as its renderer remembers what it has set.
+struct PicturePresent {
+    IDirect3DSurface9 *back = nullptr, *target = nullptr, *depth = nullptr;
+    D3DVIEWPORT9 viewport = {};
+    RECT scissor = {};
+    explicit PicturePresent(IDirect3DDevice9* device)
+    {
+        if (device != exDevice || !picture ||
+            FAILED(originalGetBackBuffer(device, 0, 0, D3DBACKBUFFER_TYPE_MONO, &back)) || !back)
+            return;
+        device->StretchRect(picture, nullptr, back, nullptr, D3DTEXF_LINEAR);
+        device->GetRenderTarget(0, &target);
+        device->GetDepthStencilSurface(&depth);
+        device->GetViewport(&viewport);
+        device->GetScissorRect(&scissor);
+        device->SetDepthStencilSurface(nullptr);
+        device->SetRenderTarget(0, back);
+        presentingPicture = true;
+    }
+    ~PicturePresent()
+    {
+        if (!back) return;
+        presentingPicture = false;
+        if (target) exDevice->SetRenderTarget(0, target);
+        exDevice->SetDepthStencilSurface(depth);
+        exDevice->SetViewport(&viewport);
+        exDevice->SetScissorRect(&scissor);
+        if (depth) depth->Release();
+        if (target) target->Release();
+        back->Release();
+    }
+};
+
 HRESULT WINAPI PresentFrame(IDirect3DDevice9* device, const RECT* src, const RECT* dst,
     HWND window, const RGNDATA* dirty)
 {
@@ -1433,6 +1567,7 @@ HRESULT WINAPI PresentFrame(IDirect3DDevice9* device, const RECT* src, const REC
         WarmTextures();
         LogTextureStats();
     }
+    const PicturePresent shown(device); // before the hold, which allows for the work
     const int64_t pacing = FramePacing_BeforePresent(device);
     {
         // This hook owns Present on an Ex device, so the backend timing that
@@ -1679,6 +1814,7 @@ bool D3D9Ex_Initialize()
     plainPresent = !path[0] || GetPrivateProfileIntA("Graphics", "D3D9ExPlainPresent", 1, path) != 0;
     fullscreenAllowed = kFullscreenOffered && path[0] &&
         GetPrivateProfileIntA("Graphics", "D3D9ExFullscreen", 0, path) != 0;
+    scalePicture = !path[0] || GetPrivateProfileIntA("Graphics", "D3D9ExScalePicture", 1, path) != 0;
     deferTextures = !path[0] || GetPrivateProfileIntA("Graphics", "D3D9ExDeferTextures", 1, path) != 0;
     const int shadowSetting = path[0] ? GetPrivateProfileIntA("Graphics", "D3D9ExShadowBuffers", 1, path) : 1;
     shadowBuffers = shadowSetting != 0;
@@ -1868,6 +2004,11 @@ HRESULT D3D9Ex_Create(UINT adapter, D3DDEVTYPE type, HWND window, DWORD behavior
     // not have the flag gets the device without it.
     constexpr DWORD kEnablePresentStats = 0x00004000; // D3DCREATE_ENABLE_PRESENTSTATS
     IDirect3DDevice9Ex* device = nullptr;
+    const D3DPRESENT_PARAMETERS game = *parameters;
+    UINT width = 0, height = 0;
+    ChainSize(game, game.hDeviceWindow ? game.hDeviceWindow : window, width, height);
+    parameters->BackBufferWidth = width;
+    parameters->BackBufferHeight = height;
     const D3DPRESENT_PARAMETERS asked = *parameters;
     result = core->CreateDeviceEx(adapter, type, window, behavior | kEnablePresentStats,
                                   parameters, nullptr, &device);
@@ -1897,6 +2038,12 @@ HRESULT D3D9Ex_Create(UINT adapter, D3DDEVTYPE type, HWND window, DWORD behavior
         device->Release();
         return result;
     }
+    if (!MakePicture(device, game, width, height)) {
+        device->Release();
+        return E_FAIL;
+    }
+    parameters->BackBufferWidth = game.BackBufferWidth;
+    parameters->BackBufferHeight = game.BackBufferHeight;
     exDevice = device;
     deviceWindow = parameters->hDeviceWindow ? parameters->hDeviceWindow : window;
     auto** vtable = *reinterpret_cast<void***>(device);
@@ -1904,11 +2051,13 @@ HRESULT D3D9Ex_Create(UINT adapter, D3DDEVTYPE type, HWND window, DWORD behavior
         {vtable[26], (void*)CreateVertex, (void**)&originalVertexCreate},
         {vtable[27], (void*)CreateIndex, (void**)&originalIndexCreate},
         {vtable[17], (void*)PresentFrame, (void**)&originalPresent},
+        {vtable[18], (void*)GetBackBuffer, (void**)&originalGetBackBuffer},
         {vtable[65], (void*)SetTexture, (void**)&originalSetTexture},
     };
     if (!Install(hooks, sizeof(hooks) / sizeof(hooks[0]))) {
         exDevice = nullptr;
         deviceWindow = nullptr;
+        DropPicture();
         device->Release();
         return E_FAIL;
     }
@@ -1958,9 +2107,26 @@ HRESULT D3D9Ex_Create(UINT adapter, D3DDEVTYPE type, HWND window, DWORD behavior
     return D3D_OK;
 }
 
+void D3D9Ex_PictureSize(IDirect3DDevice9* device, D3DPRESENT_PARAMETERS& effective)
+{
+    D3DSURFACE_DESC desc = {};
+    if (!D3D9Ex_IsDevice(device) || !picture || FAILED(picture->GetDesc(&desc))) return;
+    effective.BackBufferWidth = desc.Width;
+    effective.BackBufferHeight = desc.Height;
+}
+
+bool D3D9Ex_ChainSizeOwed(const D3DPRESENT_PARAMETERS& request)
+{
+    if (!exDevice || !chainWidth) return false;
+    UINT width = 0, height = 0;
+    ChainSize(request, deviceWindow, width, height);
+    return width != chainWidth || height != chainHeight;
+}
+
 HRESULT D3D9Ex_Reset(IDirect3DDevice9* device, D3DPRESENT_PARAMETERS* parameters)
 {
     if (!D3D9Ex_IsDevice(device)) return D3DERR_INVALIDCALL;
+    DropPicture();
     HRESULT result;
     if (!parameters->Windowed) {
         // Fullscreen in the mode D3D9Ex_Prepare chose. The mode's
@@ -1993,10 +2159,10 @@ HRESULT D3D9Ex_Reset(IDirect3DDevice9* device, D3DPRESENT_PARAMETERS* parameters
             parameters->FullScreen_RefreshRateInHz = 0;
             parameters->SwapEffect = D3DSWAPEFFECT_FLIPEX;
             parameters->BackBufferCount = 2;
-            result = exDevice->ResetEx(parameters, nullptr);
+            result = ResetToWindow(parameters);
         }
     } else {
-        result = exDevice->ResetEx(parameters, nullptr);
+        result = ResetToWindow(parameters);
     }
     if (result == D3D_OK) {
         fullscreenActive.store(!parameters->Windowed);

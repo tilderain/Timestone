@@ -9,8 +9,10 @@
 #include "mod_heap.h"
 #include "mk10utils.h" // _addr
 #include "thread_watch.h" // THREAD_WATCH
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
+#include <dwmapi.h>
 #include <cstring>
 
 extern void HookLog(const char* fmt, ...);
@@ -19,6 +21,7 @@ namespace {
 
 // The processor line as written at start-up, kept for the crash report.
 char g_processorLine[256] = "processor: not read yet";
+std::atomic<HWND> g_gameWindow {nullptr}; // the one last given to EnvironmentLog_Display
 
 void LogProcessor()
 {
@@ -538,6 +541,7 @@ void EnvironmentLog_Modules()
 void EnvironmentLog_Display(HWND window, unsigned width, unsigned height, bool windowed,
                             bool vsync)
 {
+    g_gameWindow.store(window);
     static SRWLOCK lock = SRWLOCK_INIT;
     static char last[192];
     struct Guard {
@@ -569,6 +573,132 @@ void EnvironmentLog_Display(HWND window, unsigned width, unsigned height, bool w
     if (strcmp(text, last) == 0) return;
     memcpy(last, text, sizeof(last));
     HookLog("Environment: display %s\n", text);
+}
+
+namespace {
+
+struct Text { // cut short rather than overrun
+    char data[1024];
+    size_t used;
+    void Add(const char* format, ...)
+    {
+        va_list args;
+        va_start(args, format);
+        const int n = vsnprintf(data + used, sizeof(data) - used, format, args);
+        va_end(args);
+        if (n > 0) used = used + n < sizeof(data) ? used + n : sizeof(data) - 1;
+    }
+};
+
+// "on", "off", or "?" for the monitor Windows calls `device` (\\.\DISPLAY1).
+const char* HdrState(const wchar_t* device)
+{
+    static DISPLAYCONFIG_PATH_INFO paths[16];
+    static DISPLAYCONFIG_MODE_INFO modes[64];
+    UINT32 pathCount = 16, modeCount = 64;
+    if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &pathCount, paths, &modeCount, modes, nullptr) !=
+        ERROR_SUCCESS)
+        return "?";
+    for (UINT32 i = 0; i < pathCount; ++i) {
+        DISPLAYCONFIG_SOURCE_DEVICE_NAME name = {};
+        name.header = {DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, sizeof(name),
+                       paths[i].sourceInfo.adapterId, paths[i].sourceInfo.id};
+        if (DisplayConfigGetDeviceInfo(&name.header) != ERROR_SUCCESS ||
+            wcscmp(name.viewGdiDeviceName, device) != 0)
+            continue;
+        DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO color = {};
+        color.header = {DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO, sizeof(color),
+                        paths[i].targetInfo.adapterId, paths[i].targetInfo.id};
+        if (DisplayConfigGetDeviceInfo(&color.header) != ERROR_SUCCESS) return "?";
+        return color.advancedColorEnabled ? "on" : "off";
+    }
+    return "?";
+}
+
+BOOL CALLBACK AddMonitor(HMONITOR monitor, HDC, LPRECT, LPARAM param)
+{
+    Text& text = *reinterpret_cast<Text*>(param);
+    MONITORINFOEXW info = {};
+    info.cbSize = sizeof(info);
+    DEVMODEW mode = {};
+    mode.dmSize = sizeof(mode);
+    if (!GetMonitorInfoW(monitor, &info) ||
+        !EnumDisplaySettingsW(info.szDevice, ENUM_CURRENT_SETTINGS, &mode))
+        return TRUE;
+    text.Add("%s%lux%lu at %lu Hz HDR %s%s%s%s", text.used ? ", " : "", mode.dmPelsWidth,
+             mode.dmPelsHeight, mode.dmDisplayFrequency, HdrState(info.szDevice),
+             info.dwFlags & MONITORINFOF_PRIMARY ? " primary" : "",
+             mode.dmDisplayOrientation != DMDO_DEFAULT ? " rotated" : "",
+             monitor == MonitorFromWindow(g_gameWindow.load(), MONITOR_DEFAULTTONEAREST)
+                 ? " (the game's)" : "");
+    return TRUE;
+}
+
+// The windows above the game's that share screen with it, by program: no
+// titles, which can say what somebody is doing.
+void AddWindowsOver(HWND game, Text& text)
+{
+    RECT own = {};
+    GetWindowRect(game, &own);
+    unsigned found = 0;
+    using GetAttribute = HRESULT(WINAPI*)(HWND, DWORD, PVOID, DWORD); // on demand, as elsewhere
+    const HMODULE dwm = LoadLibraryW(L"dwmapi.dll");
+    const auto getAttribute = dwm ? reinterpret_cast<GetAttribute>(
+        reinterpret_cast<void*>(GetProcAddress(dwm, "DwmGetWindowAttribute"))) : nullptr;
+    HWND window = GetWindow(game, GW_HWNDPREV);
+    for (int i = 0; window && i < 1000; ++i, window = GetWindow(window, GW_HWNDPREV)) {
+        RECT rect = {}, shared = {};
+        DWORD process = 0, cloaked = 0;
+        GetWindowThreadProcessId(window, &process);
+        if (!IsWindowVisible(window) || IsIconic(window) || process == GetCurrentProcessId() ||
+            !GetWindowRect(window, &rect) || !IntersectRect(&shared, &rect, &own) ||
+            (getAttribute && SUCCEEDED(getAttribute(window, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) &&
+             cloaked)) // cloaked: Windows calls it visible and does not show it
+            continue;
+        if (++found > 8) continue;
+        char path[MAX_PATH] = {};
+        DWORD size = sizeof(path);
+        if (HANDLE handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, process)) {
+            if (!QueryFullProcessImageNameA(handle, 0, path, &size)) path[0] = '\0';
+            CloseHandle(handle);
+        }
+        const char* slash = strrchr(path, '\\');
+        const LONG_PTR style = GetWindowLongPtrA(window, GWL_EXSTYLE);
+        text.Add("%s%s %ldx%ld%s%s", found > 1 ? ", " : "", slash ? slash + 1 : "?",
+                 shared.right - shared.left, shared.bottom - shared.top,
+                 style & WS_EX_LAYERED ? " layered" : "",
+                 style & WS_EX_TRANSPARENT ? " click-through" : "");
+    }
+    if (!found) text.Add("none");
+    else if (found > 8) text.Add(" and %u more", found - 8);
+}
+
+DWORD WINAPI ScreensThread(void*)
+{
+    static std::atomic<bool> running {false};
+    if (running.exchange(true)) return 0;
+    static Text last, monitors, over;
+    monitors = over = Text{};
+    const HWND game = g_gameWindow.load();
+    EnumDisplayMonitors(nullptr, nullptr, AddMonitor, reinterpret_cast<LPARAM>(&monitors));
+    AddWindowsOver(game, over);
+    Text now = {};
+    now.Add("%d monitors: %s | game %s, windows over it: %s", GetSystemMetrics(SM_CMONITORS),
+            monitors.data, GetForegroundWindow() == game ? "in front" : "not in front", over.data);
+    if (strcmp(now.data, last.data) != 0) {
+        last = now;
+        HookLog("Environment: screens: %s\n", now.data);
+    }
+    running.store(false);
+    return 0;
+}
+} // namespace
+
+void EnvironmentLog_Screens()
+{
+    if (!g_gameWindow.load()) return;
+    if (HANDLE thread = CreateThread(nullptr, 0, ScreensThread, nullptr, 0, nullptr))
+        CloseHandle(thread);
 }
 
 namespace {

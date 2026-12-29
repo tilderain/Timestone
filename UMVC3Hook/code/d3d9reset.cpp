@@ -314,6 +314,7 @@ void RememberActive(IDirect3DDevice9* device,
         result = chain->GetPresentParameters(&effective);
         chain->Release();
         if (SUCCEEDED(result)) {
+            D3D9Ex_PictureSize(device, effective);
             g_effective = effective;
             g_haveActive = true;
         }
@@ -422,7 +423,7 @@ void ServiceUIJob()
             (result == D3D_OK || result == D3DERR_DEVICENOTRESET)) {
             AcquireSRWLockExclusive(&g_deviceLock);
             const bool redundant = result == D3D_OK && g_deviceOperational &&
-                MatchesEffective(g_job.request);
+                MatchesEffective(g_job.request) && !D3D9Ex_ChainSizeOwed(g_job.request);
             const bool valid = ValidRequest(g_job.request);
             if (!redundant)
                 g_deviceOperational = false;

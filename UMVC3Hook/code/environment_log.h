@@ -34,6 +34,12 @@ void EnvironmentLog_Controllers();
 void EnvironmentLog_Display(HWND window, unsigned width, unsigned height, bool windowed,
                             bool vsync);
 
+// What could keep Windows from showing the game's frames directly: every
+// monitor with its mode and whether HDR is on, and the windows of other
+// programs over the game's. Written only when it changes, from a thread of its
+// own; called as a netplay game ends.
+void EnvironmentLog_Screens();
+
 // How much memory the process and its picture are using, in one line: asked
 // for wherever a long session might be growing (each game's boot, each return
 // to the lobby), so a log shows whether a figure climbs from game to game.

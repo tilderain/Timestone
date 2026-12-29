@@ -4,6 +4,7 @@
 #include <cmath>
 #include "../pch.h"
 #include "controller.h"
+#include "environment_log.h"
 #include "input_latch.h"
 #include "input_suggest.h"
 #include "skip_press.h"
@@ -831,6 +832,7 @@ static void LogGameNetSummary()
     Rollback_LogSoundSummary(realGame);
     if (!realGame) return;
     FramePacing_LogGameSummary();
+    EnvironmentLog_Screens();
     InputDropCheck_LogGameSummary();
     LogTakeBackSummary();
     const double toMs = 1000.0 / static_cast<double>(g_qpcFrequency);

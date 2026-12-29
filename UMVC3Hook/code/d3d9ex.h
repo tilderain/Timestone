@@ -11,6 +11,12 @@ void D3D9Ex_Prepare(D3DPRESENT_PARAMETERS& parameters);
 HRESULT D3D9Ex_Create(UINT adapter, D3DDEVTYPE type, HWND window, DWORD behavior,
     D3DPRESENT_PARAMETERS* parameters, IDirect3DDevice9** output);
 bool D3D9Ex_IsDevice(IDirect3DDevice9* device);
+// The game's size into a swapchain's parameters, where the real back buffer is
+// the monitor's size and the game has a surface of its own (d3d9ex.cpp).
+void D3D9Ex_PictureSize(IDirect3DDevice9* device, D3DPRESENT_PARAMETERS& effective);
+// Whether that real back buffer would be another size for this request, so a
+// Reset is needed though nothing the game asks for has changed.
+bool D3D9Ex_ChainSizeOwed(const D3DPRESENT_PARAMETERS& request);
 HRESULT D3D9Ex_Reset(IDirect3DDevice9* device, D3DPRESENT_PARAMETERS* parameters);
 HRESULT D3D9Ex_Check(IDirect3DDevice9* device);
 // The Ex device is in fullscreen as Windows presents it, not in the mod's
