@@ -109,7 +109,7 @@ void UMVC3Menu::Draw()
 
 void UMVC3Menu::UpdateControls()
 {
-	if (KeyPressed(VK_F1))
+	if (DebugKeyPressed(VK_F1) && !FrameStepper_DebugControlsDisabled())
 	{
 		m_bIsActive ^= 1;
 	}

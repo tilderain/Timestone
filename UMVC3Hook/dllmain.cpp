@@ -1207,6 +1207,11 @@ LRESULT __stdcall WndProc(const HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lPar
         }
     }
 
+    // F10 can be a hotkey. Windows would open the window's menu with it, and
+    // this thread, which Steam's callbacks run on, would wait in there.
+    if ((uMsg == WM_SYSKEYDOWN || uMsg == WM_SYSKEYUP) && wParam == VK_F10)
+        return 0;
+
     return CallWindowProc(oWndProc, hWnd, uMsg, wParam, lParam);
 }
 bool init = false;

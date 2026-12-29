@@ -317,9 +317,11 @@ place, so the name is asked for by scan code (`KeyboardInput_ScanCode`). The res
 (`LobbyUi::WantsKey`): it comes from the game's own keyboard read, the one
 `KeyPressed` uses, not from the lobby's menu keys, so what is picked is what a
 match will see. The menu gets nothing else from the keyboard until that key is
-let go. A key another hotkey has is swapped with it. The debug keys (F1, F2,
-F5, F6, F7, F10), F12, Esc, Enter, Space, the arrows, Alt and Win are refused,
-and no key is taken while Alt or Win is down (Alt+Tab).
+let go. A key another hotkey has is swapped with it. Esc, Enter, Space, the
+arrows, Alt and Win are refused, and no key is taken while Alt or Win is down
+(Alt+Tab). The debug keys (F1, F2, F5, F6, F7, F10) work only with
+`[Rollback] EnableSnapDumpWrites=1`, and a hotkey on one of them comes first
+(`DebugKeyPressed`).
 
 NETWORK STATS is the match's ping / delay / rollback readout, FULL, COMPACT
 or OFF, the same value F3 cycles in a match. Unset, it is COMPACT (it was

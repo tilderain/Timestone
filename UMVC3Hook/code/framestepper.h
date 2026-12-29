@@ -32,6 +32,12 @@ void UpdateKeyboardState();
 bool CopyKeyboardSnapshot(uint8_t (&state)[256], bool (&pressed)[256]);
 bool KeyDown(int vk);
 bool KeyPressed(int vk);
+// KeyPressed for the debug keys (F1, F2, F5, F6, F7, F10): never unless
+// Timestone.ini has [Rollback] EnableSnapDumpWrites=1, nor for a key the
+// player has put a hotkey on (hotkeys.h).
+bool DebugKeyPressed(int vk);
+// Netplay other than dual training and lobby test builds: no debug controls.
+bool FrameStepper_DebugControlsDisabled();
 extern "C" void FrameStepper_ScheduleAutoTestRestart(uint32_t roundSeed);
 extern "C" bool FrameStepper_ScheduleRosterRestart(int32_t targetFrame,
                                                     uint32_t roundSeed);

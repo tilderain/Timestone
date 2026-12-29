@@ -92,11 +92,18 @@ int main() {
     assert(ini["RestartMatch"] == "186" && ini["PerformanceTest"] == "122");
     assert(Hotkey_Set(Hotkey::PerformanceTest, VK_F11, &swapped) == HotkeyChange::Set);
 
-    for (int vk : {0, 1, (int)VK_F1, (int)VK_F2, (int)VK_F10, (int)VK_F12, (int)VK_ESCAPE,
+    for (int vk : {0, 1, (int)VK_ESCAPE,
                    (int)VK_RETURN, (int)VK_SPACE, (int)VK_LEFT, (int)VK_LMENU, (int)VK_RMENU,
                    (int)VK_LWIN, 0xFF, 1000})
         assert(Hotkey_Set(Hotkey::PerformanceTest, vk, &swapped) == HotkeyChange::Reserved);
     assert(Hotkey_Key(Hotkey::PerformanceTest) == VK_F11);
+
+    // The debug keys can be picked: they give way to a hotkey (Hotkey_Uses).
+    for (int vk : {(int)VK_F1, (int)VK_F2, (int)VK_F5, (int)VK_F6, (int)VK_F7, (int)VK_F10, (int)VK_F12}) {
+        assert(!Hotkey_Uses(vk));
+        assert(Hotkey_Set(Hotkey::PerformanceTest, vk, &swapped) == HotkeyChange::Set && Hotkey_Uses(vk));
+    }
+    assert(Hotkey_Set(Hotkey::PerformanceTest, VK_F11, &swapped) == HotkeyChange::Set && !Hotkey_Uses(VK_F12));
 
     // Presses: its own key, not while typing, not just after being picked.
     down = VK_F8; assert(!Hotkey_Pressed(Hotkey::PerformanceTest) && down == VK_F8);

@@ -36,13 +36,12 @@ std::atomic<int> g_keys[kHotkeyCount];
 std::atomic<uint64_t> g_holdOffUntil{0};
 constexpr uint64_t kHoldOffMs = 250;
 
-// Keys that keep what they do: the debug keys, Steam's screenshot key, and
-// what the menus are worked with. Restart Match on Enter would go off with
+// Keys that keep what they do: what the menus are worked with, and Windows'
+// own. Restart Match on Enter would go off with
 // every choice made in the pause menu, and on Alt with every Alt+Tab.
 bool Reserved(int vk)
 {
     switch (vk) {
-    case VK_F1: case VK_F2: case VK_F5: case VK_F6: case VK_F7: case VK_F10: case VK_F12:
     case VK_ESCAPE: case VK_RETURN: case VK_SPACE:
     case VK_UP: case VK_DOWN: case VK_LEFT: case VK_RIGHT:
     case VK_MENU: case VK_LMENU: case VK_RMENU: case VK_LWIN: case VK_RWIN:
@@ -96,6 +95,14 @@ bool Save()
 int Hotkey_Key(Hotkey hotkey)
 {
     return Keys()[static_cast<int>(hotkey)].load(std::memory_order_relaxed);
+}
+
+bool Hotkey_Uses(int vk)
+{
+    const std::atomic<int>* const keys = Keys();
+    for (int i = 0; i < kHotkeyCount; ++i)
+        if (keys[i].load(std::memory_order_relaxed) == vk) return true;
+    return false;
 }
 
 HotkeyName Hotkey_Name(Hotkey hotkey)

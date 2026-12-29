@@ -1757,7 +1757,7 @@ bool KeyDown(int vk)
         (g_processKeyboardState[vk] & 0x80) != 0;
 }
 
-static bool DebugControlsDisabledForNetplay()
+bool FrameStepper_DebugControlsDisabled()
 {
     // A lobby test build plays both sides on one machine: its matches keep
     // the debug keys, as dual training does.
@@ -1772,13 +1772,17 @@ bool KeyPressed(int vk)
         return false;
 
     g_processKeyboardPressed[vk] = false;
-
-    const bool debugKey = vk == VK_F1 || vk == VK_F5 || vk == VK_F6 ||
-                          vk == VK_F7 || vk == VK_F10;
-    if (debugKey && DebugControlsDisabledForNetplay())
-        return false;
-
     return true;
+}
+
+bool DebugKeyPressed(int vk)
+{
+#if ROLLBACK_SNAPDUMP_ENABLED
+    return SnapDump_WritesEnabled() && !Hotkey_Uses(vk) && KeyPressed(vk);
+#else
+    (void)vk;
+    return false;
+#endif
 }
 
 static void UnpauseFrameStepper()
@@ -1797,7 +1801,7 @@ static void ToggleFrameStepperPause()
     {
         UnpauseFrameStepper();
     }
-    else if (!DebugControlsDisabledForNetplay())
+    else if (!FrameStepper_DebugControlsDisabled())
     {
         isPaused = true;
         frameCounter = 0;
@@ -1917,7 +1921,7 @@ void FrameStepper_Process()
             HookLog("AutoTestSuite: command-line suite started after synchronized training readiness\n");
         }
     }
-    if (KeyPressed(VK_F10))
+    if (DebugKeyPressed(VK_F10) && !FrameStepper_DebugControlsDisabled())
     {
         const int32_t frame = Controller_GetNetFrameCount();
 #if ROLLBACK_SNAPDUMP_ENABLED
@@ -2109,8 +2113,8 @@ void FrameStepper_Process()
         // P remains available globally to leave a paused state.
         return;
     }
-    // Toggle pause
-    if (KeyPressed(KEY_PAUSE))
+    // Toggle pause (which refuses in netplay itself: it still unpauses there)
+    if (DebugKeyPressed(KEY_PAUSE))
         ToggleFrameStepperPause();
 
     // Advance one frame while paused
@@ -2127,16 +2131,17 @@ void FrameStepper_Process()
         auto sReplay = *(uint64_t*)_addr(0x140d4d9d8);
         int32_t curFrame = sReplay ? *(int32_t*)(sReplay + 0x54) : 0;
 
-        if (KeyPressed(VK_F5)) {
+        const bool allowed = !FrameStepper_DebugControlsDisabled();
+        if (DebugKeyPressed(VK_F5) && allowed) {
             Rollback_SaveSnapshot(curFrame);
             lastSaveFrame = curFrame;
             HookLog("Rollback: saved snapshot at game frame %d\n", curFrame);
         }
-        if (KeyPressed(VK_F6)) {
+        if (DebugKeyPressed(VK_F6) && allowed) {
             g_restoreRequestedFrame = lastSaveFrame;
             HookLog("Rollback: requesting restore to frame %d (deferred to frame boundary)\n", lastSaveFrame);
         }
-        if (KeyPressed(VK_F7)) {
+        if (DebugKeyPressed(VK_F7) && allowed) {
             g_f7State = 1;
             g_f7StartFrame = curFrame;
             g_f7Remaining = 8;
@@ -2543,7 +2548,7 @@ void FrameStepper_DrawAutoTest()
     static int playerIndex = 0;
     static bool facingLeft = false;
 
-    const bool pauseDisabled = !isPaused && DebugControlsDisabledForNetplay();
+    const bool pauseDisabled = !isPaused && FrameStepper_DebugControlsDisabled();
     if (pauseDisabled) ImGui::BeginDisabled();
     if (ImGui::SmallButton(isPaused ? "Unpause (F2)" : "Pause (F2)"))
         ToggleFrameStepperPause();

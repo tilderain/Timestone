@@ -131,6 +131,8 @@ work and has no snapdump history memory allocation.
 caches this setting on first use; missing values are written as `0` and capture
 is disabled. `SnapDump_WritesEnabled` uses the same gate. Compiled-in does not
 mean actively retaining history by default. Restart to change this cached value.
+The same setting turns on the debug keys: F1 (debug menu), F2 (pause), F5, F6,
+F7 (rollback tests) and F10 (manual snapdump).
 
 When capture is enabled, the plugin retains up to 255 packed snapshots. At the
 normal confirmed-checksum desync trigger, both

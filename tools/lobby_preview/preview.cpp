@@ -609,7 +609,7 @@ HotkeyName FakeHotkeyName(Hotkey hotkey)
 HotkeyChange FakeSetHotkey(Hotkey hotkey, int vk, Hotkey* swapped)
 {
     *swapped = Hotkey::Count;
-    if (vk == 0x70) return HotkeyChange::Reserved; // F1
+    if (vk == 0x20) return HotkeyChange::Reserved; // Space
     int& key = g_fakeHotkeys[static_cast<int>(hotkey)];
     for (int i = 0; i < kHotkeyCount; ++i) {
         if (i == static_cast<int>(hotkey) || g_fakeHotkeys[i] != vk) continue;
@@ -1099,7 +1099,7 @@ int main(int argc, char** argv)
         ok &= Capture(ui, directory, "settings_hotkeys_waiting");
         {
             Input key = {};
-            key.key = 0x70;                // F1 is a debug key
+            key.key = 0x20;                // Space works the menus
             ui.Update(key);
             Settle(ui, 2);
             ok &= Capture(ui, directory, "settings_hotkeys_reserved");
