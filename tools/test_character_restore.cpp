@@ -170,8 +170,7 @@ int main()
         ExpectBytes(live, 0x1450, 0x20, 0x5A); // model and motion resource owners
         ExpectBytes(live, 0x1488, 8, 0x5A); // parent identity
         ExpectBytes(live, 0x1490, 0x3C, 0xA5);
-        ExpectBytes(live, 0x14CC, 1, 0x5A);
-        ExpectBytes(live, 0x14CD, 1, 0xA5);
+        ExpectBytes(live, 0x14CC, 2, 0xA5); // parent-action and completion latches
         ExpectBytes(live, 0x14D0, live.size() - 0x14D0, 0x5A);
         ExpectBytes(live, 0x10, 4, 0xA5);   // visibility
         ExpectBytes(live, 0x50, 0x10, 0xA5); // pose

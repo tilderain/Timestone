@@ -332,7 +332,12 @@ CharacterRestoreStatus Rollback_RestoreAuxiliaryActor(
     Copy<0x1470, 9>(live, saved); // horizontal velocity, acceleration, crossing latch
     Copy<0x147C, 9>(live, saved); // vertical equivalents; +1488 parent stays live
     Copy<0x1490, 0x3C>(live, saved); // tuning, timers, state and parent-action history
-    Copy<0x14CD, 1>(live, saved); // animation-completion latch
+    // +14CC: Kobun has answered the hyper its parent is in
+    // (uKobun::syncParentAnimationState, 14009E1E0); Linlin's animation change.
+    // Left live, a rollback over the first frame of King Servbot kept it set and
+    // the replay never sent Kobun to Tron (desync of 2026-12-24).
+    // +14CD: animation-completion latch.
+    Copy<0x14CC, 2>(live, saved);
     if (dti == 0x140D45638) Copy<0x14CE, 1>(live, saved); // Linlin active latch
     return CharacterRestoreStatus::ReviewedSubset;
 }
