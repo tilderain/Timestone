@@ -180,7 +180,8 @@ void EscMenuImGui_Update()
     const bool toggle = selecting
         ? Hotkey_Pressed(Hotkey::NetStats) || (g_open && (KeyPressed(VK_ESCAPE) || padToggle))
         : netplay ? (KeyPressed(VK_ESCAPE) || padToggle)
-        : (Hotkey_Pressed(Hotkey::NetStats) && !FrameStepper_IsPaused()) ||
+        // Paused first: asking takes the press, and F3 is then the stepper's.
+        : (!FrameStepper_IsPaused() && Hotkey_Pressed(Hotkey::NetStats)) ||
           (g_open && padToggle); // not Esc: offline that is the game's own pause
     if (toggle) {
         if (g_open)

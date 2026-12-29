@@ -122,6 +122,15 @@ bool KeyboardInput_Held(bool (&held)[256])
     return true;
 }
 
+int KeyboardInput_ScanCode(int vk)
+{
+    // The table is filled before the device is published, and never again.
+    if (vk <= 0 || vk >= 256 || !g_device.load(std::memory_order_acquire)) return 0;
+    for (int scan = 1; scan < 256; ++scan)
+        if (g_vkTable[scan] == vk) return scan;
+    return 0;
+}
+
 bool KeyboardInput_Read(BYTE (&state)[256], bool (&pressed)[256], bool frozen)
 {
     // Owned by the serialized render callback, shared by hotkeys and ImGui.

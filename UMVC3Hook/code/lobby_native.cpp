@@ -1425,7 +1425,9 @@ int ReadWantedKey(bool keyWanted, bool foreground)
         return 0;
     }
     int key = 0;
-    if (g_keyWasWanted && foreground) {
+    // With Alt or Win down it is a shortcut of Windows' (Alt+Tab, Alt+F4).
+    const bool shortcut = held[VK_LMENU] || held[VK_RMENU] || held[VK_LWIN] || held[VK_RWIN];
+    if (g_keyWasWanted && foreground && !shortcut) {
         for (int vk = VK_BACK; vk < 0xFF && !key; ++vk) {
             // Shift, Ctrl and Alt are their left and right keys.
             if (vk == VK_SHIFT || vk == VK_CONTROL || vk == VK_MENU) continue;

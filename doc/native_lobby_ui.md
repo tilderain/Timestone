@@ -311,13 +311,15 @@ the status bar. It has no preview on the settings
 screen.
 
 KEYBOARD SHORTCUTS lists the keys players may move (`hotkeys.h`), each named as Windows
-names it, and RESET TO DEFAULTS. The rest of these docs name the defaults:
+names it, and RESET TO DEFAULTS. The game's key codes are a US keyboard's by
+place, so the name is asked for by scan code (`KeyboardInput_ScanCode`). The rest of these docs name the defaults:
 0, F3, F4, F11, F8, F9, `[`, `]` and P. Confirm on one waits for a key
 (`LobbyUi::WantsKey`): it comes from the game's own keyboard read, the one
 `KeyPressed` uses, not from the lobby's menu keys, so what is picked is what a
 match will see. The menu gets nothing else from the keyboard until that key is
 let go. A key another hotkey has is swapped with it. The debug keys (F1, F2,
-F5, F6, F7, F10), F12, Esc, Enter, Space and the arrows are refused.
+F5, F6, F7, F10), F12, Esc, Enter, Space, the arrows, Alt and Win are refused,
+and no key is taken while Alt or Win is down (Alt+Tab).
 
 NETWORK STATS is the match's ping / delay / rollback readout, FULL, COMPACT
 or OFF, the same value F3 cycles in a match. Unset, it is COMPACT (it was

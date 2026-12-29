@@ -17,8 +17,8 @@ HARNESS = r'''
 #include <map>
 #include <string>
 using DWORD = unsigned; using LONG = int; using WCHAR = wchar_t; using UINT = unsigned;
-constexpr int MAX_PATH = 260, MAPVK_VK_TO_VSC = 0;
-enum { VK_BACK = 8, VK_RETURN = 13, VK_ESCAPE = 27, VK_SPACE, VK_PRIOR = 0x20 + 1, VK_HOME = 0x24,
+constexpr int MAX_PATH = 260;
+enum { VK_BACK = 8, VK_RETURN = 13, VK_MENU = 0x12, VK_LMENU = 0xA4, VK_ESCAPE = 27, VK_SPACE, VK_PRIOR = 0x20 + 1, VK_HOME = 0x24,
        VK_LEFT, VK_UP, VK_RIGHT, VK_DOWN, VK_INSERT = 0x2D, VK_DELETE, VK_LWIN = 0x5B, VK_RWIN,
        VK_APPS, VK_NUMPAD0 = 0x60, VK_DIVIDE = 0x6F, VK_F1, VK_F2, VK_F3, VK_F4, VK_F5, VK_F6, VK_F7,
        VK_F8, VK_F9, VK_F10, VK_F11, VK_F12, VK_F24 = 0x87, VK_NUMLOCK = 0x90, VK_RCONTROL = 0xA3,
@@ -38,10 +38,21 @@ bool IniSafe_WriteBatch(const IniSafe_Entry* entries, size_t count, const char*)
     if (canSave) for (size_t i = 0; i < count; ++i) ini[entries[i].key] = entries[i].value;
     return canSave;
 }
-UINT MapVirtualKeyW(UINT vk, UINT) { return vk == VK_HOME || vk == VK_NUMPAD0 ? 0x47 : vk == 0xBA ? 0x27 : 0; }
-int GetKeyNameTextW(LONG value, WCHAR* out, int size) {
-    if ((value >> 16 & 0xFF) == 0x27) { wcscpy(out, L"\u00D6"); return 1; } // a German keyboard
-    const WCHAR* name = value & 1 << 24 ? L"Home" : L"Num 7";
+// As the game's table has them: a US keyboard's codes, by place.
+int KeyboardInput_ScanCode(int vk) {
+    switch (vk) {
+    case VK_HOME: return 0xC7; case VK_NUMPAD0 + 7: return 0x47; case 0xBA: return 0x27;
+    case 'Y': return 0x15; case 'K': return 0x25; case VK_NUMLOCK: return 0x45; case 0x13: return 0xC5;
+    }
+    return 0;
+}
+int GetKeyNameTextW(LONG value, WCHAR* out, int size) { // a German keyboard
+    const WCHAR* name = L"";
+    switch (value >> 16) {
+    case 0x27: name = L"\u00D6"; break; case 0x15: name = L"Z"; break; case 0x25: name = L"K"; break;
+    case 0x147: name = L"Home"; break; case 0x47: name = L"Num 7"; break;
+    case 0x145: name = L"Num Lock"; break; case 0x45: name = L"Pause"; break;
+    }
     assert(size > 5); wcscpy(out, name); return wcslen(name);
 }
 void HookLog(const char*, ...) {}
@@ -62,8 +73,15 @@ int main() {
     assert(Hotkey_Set(Hotkey::PerformanceTest, VK_HOME, &swapped) == HotkeyChange::Set);
     assert(swapped == Hotkey::Count && Is(Hotkey::PerformanceTest, "Home"));
     assert(ini["PerformanceTest"] == "36");
-    assert(Hotkey_Set(Hotkey::PerformanceTest, VK_NUMPAD0, &swapped) == HotkeyChange::Set);
+    assert(Hotkey_Set(Hotkey::PerformanceTest, VK_NUMPAD0 + 7, &swapped) == HotkeyChange::Set);
     assert(Is(Hotkey::PerformanceTest, "Num 7"));
+    // Named by its place: what a US keyboard has as Y is marked Z.
+    assert(Hotkey_Set(Hotkey::PerformanceTest, 'Y', &swapped) == HotkeyChange::Set);
+    assert(Is(Hotkey::PerformanceTest, "Z"));
+    assert(Hotkey_Set(Hotkey::PerformanceTest, VK_NUMLOCK, &swapped) == HotkeyChange::Set);
+    assert(Is(Hotkey::PerformanceTest, "Num Lock"));
+    assert(Hotkey_Set(Hotkey::PerformanceTest, 0x13, &swapped) == HotkeyChange::Set);
+    assert(Is(Hotkey::PerformanceTest, "Pause"));
     // A name the fonts cannot show.
     assert(Hotkey_Set(Hotkey::PerformanceTest, 0xBA, &swapped) == HotkeyChange::Set);
     assert(Is(Hotkey::PerformanceTest, "Key 186"));
@@ -75,7 +93,8 @@ int main() {
     assert(Hotkey_Set(Hotkey::PerformanceTest, VK_F11, &swapped) == HotkeyChange::Set);
 
     for (int vk : {0, 1, (int)VK_F1, (int)VK_F2, (int)VK_F10, (int)VK_F12, (int)VK_ESCAPE,
-                   (int)VK_RETURN, (int)VK_SPACE, (int)VK_LEFT, 0xFF, 1000})
+                   (int)VK_RETURN, (int)VK_SPACE, (int)VK_LEFT, (int)VK_LMENU, (int)VK_RMENU,
+                   (int)VK_LWIN, 0xFF, 1000})
         assert(Hotkey_Set(Hotkey::PerformanceTest, vk, &swapped) == HotkeyChange::Reserved);
     assert(Hotkey_Key(Hotkey::PerformanceTest) == VK_F11);
 

@@ -1,5 +1,6 @@
 #include "hotkeys.h"
 #include "framestepper.h"
+#include "keyboard_input.h"
 #include "lobby_flow.h"
 #include "../IniSafe.h"
 #include "../imgui/imgui.h"
@@ -37,13 +38,14 @@ constexpr uint64_t kHoldOffMs = 250;
 
 // Keys that keep what they do: the debug keys, Steam's screenshot key, and
 // what the menus are worked with. Restart Match on Enter would go off with
-// every choice made in the pause menu.
+// every choice made in the pause menu, and on Alt with every Alt+Tab.
 bool Reserved(int vk)
 {
     switch (vk) {
     case VK_F1: case VK_F2: case VK_F5: case VK_F6: case VK_F7: case VK_F10: case VK_F12:
     case VK_ESCAPE: case VK_RETURN: case VK_SPACE:
     case VK_UP: case VK_DOWN: case VK_LEFT: case VK_RIGHT:
+    case VK_MENU: case VK_LMENU: case VK_RMENU: case VK_LWIN: case VK_RWIN:
         return true;
     }
     return vk < VK_BACK || vk >= 0xFF; // mouse buttons and no key at all
@@ -100,23 +102,19 @@ HotkeyName Hotkey_Name(Hotkey hotkey)
 {
     HotkeyName name = {};
     const int vk = Hotkey_Key(hotkey);
-    if ((vk >= '0' && vk <= '9') || (vk >= 'A' && vk <= 'Z')) {
-        name.text[0] = static_cast<char>(vk);
-        return name;
-    }
     if (vk >= VK_F1 && vk <= VK_F24) {
         snprintf(name.text, sizeof(name.text), "F%d", vk - VK_F1 + 1);
         return name;
     }
-    // These share a scan code with a numpad key, or with the left-hand key of
-    // a pair; the extended bit tells them apart.
-    const bool extended = (vk >= VK_PRIOR && vk <= VK_HOME) || vk == VK_INSERT ||
-        vk == VK_DELETE || vk == VK_DIVIDE || vk == VK_NUMLOCK || vk == VK_RCONTROL ||
-        vk == VK_RMENU || vk == VK_LWIN || vk == VK_RWIN || vk == VK_APPS;
-    const LONG scan = static_cast<LONG>(MapVirtualKeyW(vk, MAPVK_VK_TO_VSC) & 0xFF);
+    // The game gives a key the code it has on a US keyboard, by where it is:
+    // 'Q' is the key marked A on a French one. So it is named by its place,
+    // not by its code, which the player's own layout has elsewhere.
+    int scan = KeyboardInput_ScanCode(vk);
+    // DirectInput has the extended bit of these two the other way round.
+    if (scan == 0x45 || scan == 0xC5) scan ^= 0x80;
     WCHAR wide[sizeof(name.text)] = {};
-    const int length = scan ? GetKeyNameTextW((scan << 16) | (extended ? 1 << 24 : 0), wide,
-                                              static_cast<int>(sizeof(name.text))) : 0;
+    const int length = scan ? GetKeyNameTextW(((scan & 0x7F) << 16) | (scan & 0x80 ? 1 << 24 : 0),
+                                              wide, static_cast<int>(sizeof(name.text))) : 0;
     // Windows names keys in its own language, and the fonts here may not
     // have the letters.
     bool plain = length > 0;
@@ -124,7 +122,13 @@ HotkeyName Hotkey_Name(Hotkey hotkey)
         plain = wide[i] >= 0x20 && wide[i] < 0x7F;
         name.text[i] = static_cast<char>(wide[i]);
     }
-    if (!plain) snprintf(name.text, sizeof(name.text), "Key %d", vk);
+    if (!plain) {
+        name = {};
+        if ((vk >= '0' && vk <= '9') || (vk >= 'A' && vk <= 'Z'))
+            name.text[0] = static_cast<char>(vk);
+        else
+            snprintf(name.text, sizeof(name.text), "Key %d", vk);
+    }
     return name;
 }
 
