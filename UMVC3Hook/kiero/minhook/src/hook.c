@@ -547,7 +547,6 @@ MH_STATUS WINAPI MH_Uninitialize(VOID)
 }
 
 //-------------------------------------------------------------------------
-//-------------------------------------------------------------------------
 // Timestone: under ARM64EC (Windows on Arm, Wine's ARM64EC build) system DLLs
 // are native Arm code. A jump written into one runs as an Arm instruction and
 // faults, so such targets are refused; see code/method_hook.h.
@@ -565,6 +564,7 @@ static BOOL IsNativeArmCode(LPVOID pTarget)
     return pIsEcCode != NULL && pIsEcCode((ULONG_PTR)pTarget);
 }
 
+//-------------------------------------------------------------------------
 MH_STATUS WINAPI MH_CreateHook(LPVOID pTarget, LPVOID pDetour, LPVOID *ppOriginal)
 {
     MH_STATUS status = MH_OK;

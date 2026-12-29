@@ -25,7 +25,7 @@ bool MethodHook_IsArmCode(const void* code);
 // MH_QueueEnableHook when `queue` is set and enabled now otherwise. On Arm
 // code the vtable slot is pointed at `detour` and *original receives the old
 // pointer; that takes effect at once, for every object that shares the
-// vtable.
+// vtable. On failure nothing is left behind, so there is nothing to remove.
 MH_STATUS MethodHook_Create(void** vtable, size_t index, void* detour, void** original,
                             bool queue = false);
 

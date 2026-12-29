@@ -1450,8 +1450,6 @@ bool InstallDeviceHook(IDirect3DDevice9* device)
         reinterpret_cast<void**>(&g_originalReset));
     if (status == MH_OK)
         g_resetTarget = target;
-    else
-        MethodHook_Remove(target);
     ReleaseSRWLockExclusive(&g_deviceLock);
     if (status != MH_OK)
         HookLog("D3D9: install device Reset hook %p FAILED status=%d\n", target, (int)status);

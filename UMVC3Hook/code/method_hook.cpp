@@ -63,8 +63,9 @@ MH_STATUS MethodHook_Create(void** vtable, size_t index, void* detour, void** or
     void* target = *slot;
     if (!MethodHook_IsArmCode(target)) {
         MH_STATUS status = MH_CreateHook(target, detour, original);
-        if (status == MH_OK)
-            status = queue ? MH_QueueEnableHook(target) : MH_EnableHook(target);
+        if (status != MH_OK) return status; // it may be somebody else's: left alone
+        status = queue ? MH_QueueEnableHook(target) : MH_EnableHook(target);
+        if (status != MH_OK) MH_RemoveHook(target);
         return status;
     }
 
