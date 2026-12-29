@@ -86,6 +86,7 @@ CPP_SRC   := \
 	$(SRCDIR)/code/chardata_check.cpp \
 	$(SRCDIR)/code/keyboard_input.cpp \
 	$(SRCDIR)/code/xinput_discovery.cpp \
+	$(SRCDIR)/code/dinput_hid_stringfix.cpp \
 	$(SRCDIR)/code/input_latch.cpp \
 	$(SRCDIR)/code/input_drop_check.cpp \
 	$(SRCDIR)/code/sanitize_log.cpp \
